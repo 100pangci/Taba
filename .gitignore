@@ -4,8 +4,7 @@
 /qa/
 **/*.pdb
 *.user
-*.exe
-*.tmp
+/*.tmp
 **/taba.settings.json
 
 __pycache__/
@@ -20,4 +19,4 @@ __pycache__/
 /third-party/rust/COPYRIGHT-library.html
 /.vscode/
 /.idea/
-*.log
+/*.log

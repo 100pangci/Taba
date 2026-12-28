@@ -125,6 +125,16 @@ jobs:
             dist/*.zip
             dist/*.zip.sha256
           if-no-files-found: error
+      - name: 保存复验记录
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: checks-native-${{ matrix.os }}
+          path: |
+            evidence/pe-imports.json
+            target/p2/verify.*/*.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: 检查工作树
         shell: bash
         run: test -z "$(git status --porcelain)"
@@ -182,6 +192,15 @@ jobs:
             dist/*.tar.gz.sha256
           if-no-files-found: error
           compression-level: 0
+          retention-days: 14
+      - name: 保存复验记录
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: checks-packages
+          path: |
+            target/p2/verify.*/*.json
+          if-no-files-found: warn
           retention-days: 14
       - name: 失败时输出构建日志末尾
         if: failure()

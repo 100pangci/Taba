@@ -1,6 +1,7 @@
 """Prepare pinned 7-Zip inputs before Cargo runs (Python 3.11+)."""
 import argparse
 import hashlib
+from http.client import IncompleteRead
 import os
 from pathlib import Path
 import shutil
@@ -36,7 +37,7 @@ def fetch(path):
                     with part.open("wb") as out:
                         shutil.copyfileobj(response, out)
                 break
-            except (OSError, EOFError) as error:
+            except (OSError, IncompleteRead) as error:
                 if attempt == 2:
                     raise
                 print(f"Retrying {path.name}: {error}")

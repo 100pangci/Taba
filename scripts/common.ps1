@@ -66,17 +66,15 @@ function Invoke-TabaLogged {
 }
 
 function Assert-TabaBackend {
-  $checks=@{
-    '7z.dll'='500DB9EB17F3C21B729BA41DD02ECFE1823DA05028C7E4BA129084CC74CC364E'
-    '7z2606-src.tar.xz'='A4E374C8F864F51DF48C2CFD0E1413EC3B2EA030DEAE852D6A655402EBB61AC4'
-    'License.txt'='519AC0A4BDED9C18EA02E0AFB71F663D8C47373BD9FACD3AC96A79F51D77765D'
-    'COPYING.txt'='1E7E6BAE5A5BDE32F1AE5A7C37A082D1AB03CF89354F7F936AC40BE9E39A6531'
-    'unRarLicense.txt'='17BD9FA4399092C777536FFF045B41DF76EC9D2AC4C9B8E7345D3B8B6CCC7976'
+  $checks = @{}
+  foreach ($line in Get-Content -LiteralPath '.github/engine.sha256') {
+    if ($line -cmatch '^([a-f0-9]{64})  engine/([^/]+)$') {
+      $checks[$Matches[2]] = $Matches[1]
+    }
   }
-  foreach ($pair in $checks.GetEnumerator()) {
-    if ((Get-FileHash -LiteralPath (Join-Path 'engine' $pair.Key)).Hash -ne $pair.Value){
-      throw "引擎或许可证不符 $($pair.Key)，请检查 scripts/backend.ps1"
+  foreach ($name in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt') {
+    if (!$checks.ContainsKey($name) -or (Get-FileHash -LiteralPath (Join-Path 'engine' $name)).Hash -ne $checks[$name]) {
+      throw "引擎或许可证不符 $name，请检查 scripts/backend.ps1"
     }
   }
 }
-
