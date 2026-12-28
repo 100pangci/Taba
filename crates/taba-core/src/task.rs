@@ -202,7 +202,9 @@ impl Control {
     }
     pub fn waiting_form(&self) {
         let mut s = self.lock();
-        s.change(Phase::Form);
+        if s.p.phase != Phase::Cancelling {
+            s.change(Phase::Form);
+        }
     }
     pub fn waiting_password(&self) {
         let mut s = self.lock();
@@ -210,24 +212,63 @@ impl Control {
             s.change(Phase::Password)
         }
     }
-    pub fn check(&self) -> Result<()> {
-        self.update(|_| {})
-    }
-    pub fn update(&self, change: impl FnOnce(&mut Progress)) -> Result<()> {
-        let mut s = self.lock();
-        if s.cancel_flag
+    /// Whether a noninteractive host has already asked us to stop.
+    fn cancel_requested(s: &State) -> bool {
+        s.cancel_flag
             .is_some_and(|flag| flag.load(Ordering::Acquire))
             && s.p.phase != Phase::Commit
             && !s.p.phase.terminal()
-        {
+    }
+    /// Adopt a pending external cancel signal. The task leaves any wait it is
+    /// parked in, so a waiter can drop out without another notification.
+    fn admit_cancel(s: &mut State) {
+        if Self::cancel_requested(s) {
             s.change(Phase::Cancelling);
+            s.p.collision = None;
         }
+    }
+    pub fn check(&self) -> Result<()> {
+        self.update(|_| {})
+    }
+    // 在同一把锁内处理暂停与下一次状态转移，避免 check 后到 commit/ask 前丢失请求。
+    fn checkpoint(&self) -> Result<std::sync::MutexGuard<'_, State>> {
+        let mut s = self.lock();
+        Self::admit_cancel(&mut s);
         if s.p.phase == Phase::Pausing {
             s.change(Phase::Paused);
         }
         while s.p.phase == Phase::Paused {
-            s = self.0.1.wait(s).unwrap_or_else(|e| e.into_inner());
+            // Resume()/cancel() notify immediately. The bounded wait also lets a
+            // paused noninteractive job observe its cancel flag, which is flipped
+            // by a host-close callback that must not take this lock to notify.
+            let (woken, _) = self
+                .0
+                .1
+                .wait_timeout(s, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
+            s = woken;
+            Self::admit_cancel(&mut s);
         }
+        if s.p.phase == Phase::Cancelling || s.p.phase.terminal() {
+            return Err(Error::cancelled());
+        }
+        Ok(s)
+    }
+    pub fn update(&self, change: impl FnOnce(&mut Progress)) -> Result<()> {
+        change(&mut self.checkpoint()?.p);
+        Ok(())
+    }
+    /// Record progress without taking a pause checkpoint.
+    ///
+    /// Unlike [`update`], `sample` never converts `Pausing` into `Paused` and
+    /// never waits on the pause condvar. Callers that poll an external process
+    /// (for example, summing output volumes of a running RAR child) must use
+    /// this for periodic byte/item counts so sampling cannot block: a pause
+    /// only takes effect at an explicit `check`/`update` once the child has
+    /// actually been stopped. Cancellation is still observed and returned.
+    pub fn sample(&self, change: impl FnOnce(&mut Progress)) -> Result<()> {
+        let mut s = self.lock();
+        Self::admit_cancel(&mut s);
         if s.p.phase == Phase::Cancelling || s.p.phase.terminal() {
             return Err(Error::cancelled());
         }
@@ -247,24 +288,24 @@ impl Control {
         Ok(())
     }
     pub fn commit(&self) -> Result<()> {
-        self.check()?;
-        let mut s = self.lock();
-        if s.p.phase == Phase::Cancelling {
-            return Err(Error::cancelled());
-        }
+        let mut s = self.checkpoint()?;
         s.change(Phase::Commit);
         Ok(())
     }
     pub fn ask(&self, collision: Collision) -> Result<(Conflict, bool)> {
-        self.check()?;
-        let mut s = self.lock();
-        if s.p.phase == Phase::Cancelling {
-            return Err(Error::cancelled());
-        }
+        let mut s = self.checkpoint()?;
         s.p.collision = Some(collision);
         s.change(Phase::Waiting);
         while s.p.phase == Phase::Waiting {
-            s = self.0.1.wait(s).unwrap_or_else(|e| e.into_inner())
+            // answer()/cancel() notify immediately; the bounded wait additionally
+            // lets a host-close cancel flag reach a noninteractive conflict wait.
+            let (woken, _) = self
+                .0
+                .1
+                .wait_timeout(s, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
+            s = woken;
+            Self::admit_cancel(&mut s);
         }
         s.answer.take().ok_or_else(Error::cancelled)
     }

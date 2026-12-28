@@ -70,7 +70,24 @@ with tempfile.TemporaryDirectory(prefix='taba-p2-') as tmp:
     (root/'bad.zip').write_bytes(b'not-a-zip')
     paths=['a.zip','b.7z','bad.zip']
     volumes=[]
+    assert not call('engines',override={'TABA_RAR':'./rar'})['rar']['available']
+    assert not call('engines',override={'TABA_RAR':'/usr/bin/false'})['rar']['available']
+    if os.getenv('TABA_REQUIRE_RAR')=='1':assert engine['rar']['available'],engine['rar']
     if engine['rar']['available']:
+        actual=engine['rar']
+        assert actual['version'] and actual['source'] and not actual['official']
+        assert call('engines',override={'TABA_RAR':actual['path']})['rar']['source']=='TABA_RAR'
+        other=root/'其他父目录'
+        other.mkdir()
+        named=other/'@ -中文 日本語.txt'
+        named.write_bytes(b'taba')
+        for level in ['store','fastest','fast','normal','good','max']:
+            archive=level+'.rar'
+            call('create',archive,'素材/空目录',named,'--level',level)
+            sp.run([actual['path'],'t','-cfg-','-idq','--',archive],cwd=root,env={'HOME':tmp,'LC_ALL':'C.UTF-8'},check=True,timeout=20,stdin=sp.DEVNULL,capture_output=True)
+            call('extract',archive,'--dest',level)
+            assert (root/level/'空目录').is_dir() and (root/level/named.name).read_bytes()==b'taba'
+            assert len(list((root/level).iterdir()))==2
         call('create','single.rar','素材','--format','rar','--level','normal')
         call('test','single.rar',override=missing)
         call('create','content.rar','说明.txt','--password-stdin',password=True)
@@ -94,11 +111,28 @@ with tempfile.TemporaryDirectory(prefix='taba-p2-') as tmp:
     for name in ['b']+(['single','set'] if volumes else []):
         for path,expected in sha.items():assert digest(root/'unpacked'/name/path)==expected
         assert (root/'unpacked'/name/'素材/空目录').is_dir()
+    good=root/'unpacked/b/素材/readme.txt'
+    def unchanged(p):return (p.stat().st_ino,p.stat().st_mtime_ns,digest(p))
+    before=unchanged(good)
     shutil.copyfile(fixture,root/'bad.zip')
     call('jobs','retry',job,'--failed-only',codes=(3,))
     retry=call('jobs','retry',job,'--failed-only','--confirm-changed')
     assert retry['parent']==job and len(wait(retry['job_id']))==1
     assert (root/'unpacked/bad/Drivers/x64/打印机.cat').exists()
+    assert unchanged(good)==before
+    for n,name in enumerate(['old','independent','old']):
+        with zipfile.ZipFile(root/f'm{n}.zip','w') as z:z.writestr(name,str(n))
+    merge=root/'merge';merge.mkdir();(merge/'old').write_bytes(b'protected')
+    mixed=call('batch','extract','m0.zip','m1.zip','m2.zip','--layout','merge','--dest','merge','--on-conflict','ask','--background')['job_id']
+    deadline=time.monotonic()+12
+    while not (merge/'independent').exists():
+        assert time.monotonic()<deadline,'同一目标内无重叠输出被阻塞'
+        time.sleep(.05)
+    assert (merge/'independent').read_bytes()==b'1' and (merge/'old').read_bytes()==b'protected'
+    rows=call('jobs','show',mixed)['children']
+    assert rows[0]['status']=='conflict' and rows[2]['status']=='queued'
+    call('jobs','cancel',mixed)
+    assert call('jobs','wait',mixed,'--timeout','20',codes=(4,130))['status'] in ['partial','cancelled']
     args=['extract','a.zip','--base','Drivers/x64','--entry','打印机.inf','--dest','selected','--on-conflict','ask','--background']
     job=call(*args)['job_id']
     req=wait(job,'conflict',4)[0]['request_id']
@@ -112,4 +146,4 @@ with tempfile.TemporaryDirectory(prefix='taba-p2-') as tmp:
     for path,expected in sha.items():assert digest(root/path)==expected
     for path in (root/'state').rglob('*'):
         if path.is_file():assert secret not in path.read_bytes() and path.stat().st_mode&0o077==0
-    print(json.dumps({'elf':digest(exe),'seed':42,'input':sha,'rar_volumes':[p.stat().st_size for p in volumes],'checks':checks,'state_secret_scan':'clean'},ensure_ascii=False,indent=2))
+    print(json.dumps({'rar':engine['rar'],'elf':digest(exe),'seed':42,'input':sha,'rar_volumes':[p.stat().st_size for p in volumes],'checks':checks,'state_secret_scan':'clean'},ensure_ascii=False,indent=2))

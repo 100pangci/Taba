@@ -130,6 +130,21 @@ pub(crate) fn destination(p: &Path) -> Option<PathBuf> {
     }
     Some(p.with_file_name(n.stem))
 }
+// 仅供残缺组预览去重。单卷或无法核对的伪装文件不能仅靠名称合并。
+#[cfg(target_os = "linux")]
+pub(crate) fn fragment_key(p: &Path) -> Option<(PathBuf, String, bool)> {
+    let n = name(p)?;
+    match inspect(p).ok()? {
+        Header::Volume(index) if index.is_none_or(|i| i == n.index) => {}
+        Header::Encrypted if n.width > 0 => {}
+        _ => return None,
+    }
+    Some((
+        p.parent()?.to_owned(),
+        n.stem.to_ascii_lowercase(),
+        n.width == 0,
+    ))
+}
 pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
     let Some(n) = name(p) else { return Ok(None) };
     let head = inspect(p)?;

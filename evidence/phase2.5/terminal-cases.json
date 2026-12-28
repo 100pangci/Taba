@@ -1,0 +1,136 @@
+{
+  "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+  "store": [
+    0,
+    null
+  ],
+  "store-read": [
+    0,
+    null
+  ],
+  "fastest": [
+    0,
+    null
+  ],
+  "fastest-read": [
+    0,
+    null
+  ],
+  "fast": [
+    0,
+    null
+  ],
+  "fast-read": [
+    0,
+    null
+  ],
+  "normal": [
+    0,
+    null
+  ],
+  "normal-read": [
+    0,
+    null
+  ],
+  "good": [
+    0,
+    null
+  ],
+  "good-read": [
+    0,
+    null
+  ],
+  "max": [
+    0,
+    null
+  ],
+  "max-read": [
+    0,
+    null
+  ],
+  "pseudo": [
+    0,
+    null
+  ],
+  "volumes": [
+    0,
+    null
+  ],
+  "missing-1": [
+    1,
+    "missing_volume"
+  ],
+  "missing-2": [
+    1,
+    "missing_volume"
+  ],
+  "missing-4": [
+    1,
+    "missing_volume"
+  ],
+  "width-1": [
+    0,
+    null
+  ],
+  "width-2": [
+    0,
+    null
+  ],
+  "width-3": [
+    0,
+    null
+  ],
+  "corrupt": [
+    1,
+    "corrupt"
+  ],
+  "protected": [
+    0,
+    null
+  ],
+  "wrong": [
+    1,
+    "wrong_password"
+  ],
+  "per-archive": [
+    4,
+    null
+  ],
+  "beside": [
+    4,
+    null
+  ],
+  "preserve": [
+    4,
+    null
+  ],
+  "merge": [
+    4,
+    null
+  ],
+  "special": [
+    0,
+    null
+  ],
+  "read-only": [
+    1,
+    "permission"
+  ],
+  "devices": [
+    60,
+    29
+  ],
+  "cross-device": [
+    0,
+    null
+  ],
+  "cache-extract": [
+    0,
+    null
+  ],
+  "blocked-state": [
+    1,
+    "io"
+  ],
+  "package_sha256": "0da983d32d1c250a4358db568a288036f384896a261c5f62f4ecd6b814168ae3"
+}

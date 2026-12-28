@@ -1,4 +1,4 @@
-//! RARLAB RAR 7.23：只允许新建，不对用户提供的归档执行更新命令。
+//! RARLAB RAR：只允许新建，不对用户提供的归档执行更新命令。
 use crate::{engine::FileItem, *};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,14 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-// 与 RARLAB 原始 rarlinux-x64-723.tar.gz 中 rar/rar 的 SHA-256 一致。
-const DIGEST: &str = "56c3c4fd46faa7a9f52264d30cb96813e19ec7c4587d9f18424d7e909cf78555";
-const HELP: &str =
-    "请独立安装 RARLAB RAR 7.23 Linux x64，或在选项 → 设置 → 压缩引擎选择已验证的绝对路径";
-struct Engine {
-    path: PathBuf,
-    file: File,
-}
+mod discovery;
+mod inputs;
+pub use discovery::probe;
+use discovery::{Engine, locate};
 fn configured() -> Option<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -44,71 +40,6 @@ fn configured() -> Option<PathBuf> {
     Some(PathBuf::from(
         v["rar_engine"].as_str().filter(|p| !p.is_empty())?,
     ))
-}
-fn locate() -> Result<Engine> {
-    let explicit = env::var_os("TABA_RAR")
-        .map(PathBuf::from)
-        .or_else(configured);
-    let paths = if let Some(p) = explicit {
-        if !p.is_absolute() {
-            return Err(Error::invalid(HELP));
-        }
-        vec![p]
-    } else {
-        let mut paths = vec![
-            PathBuf::from("/usr/local/bin/rar"),
-            PathBuf::from("/usr/bin/rar"),
-        ];
-        if let Some(search) = env::var_os("PATH") {
-            for dir in env::split_paths(&search) {
-                if dir.is_absolute()
-                    && dir
-                        .metadata()
-                        .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
-                    && dir != env::current_dir().unwrap_or_default()
-                {
-                    paths.push(dir.join("rar"))
-                }
-            }
-        }
-        paths
-    };
-    for p in paths {
-        let Ok(file) = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&p)
-        else {
-            continue;
-        };
-        let m = file.metadata()?;
-        if !m.is_file()
-            || m.mode() & 0o111 == 0
-            || m.mode() & 0o6022 != 0
-            || m.len() > 4 * 1024 * 1024
-        {
-            continue;
-        }
-        let mut hash = Sha256::new();
-        io::copy(&mut (&file).take(4 * 1024 * 1024), &mut hash)?;
-        if format!("{:x}", hash.finalize()) == DIGEST && cfg!(target_arch = "x86_64") {
-            return Ok(Engine { path: p, file });
-        }
-    }
-    Err(Error::new(
-        Code::MissingEngine,
-        format!("未找到可执行且摘要匹配的官方 RAR。{HELP}"),
-    ))
-}
-pub fn probe() -> Value {
-    match locate() {
-        Ok(e) => {
-            json!({"path":e.path,"sha256":DIGEST,"available":true,"version":"7.23","official":true,"message":"已核对 RARLAB 原始发行程序摘要","create":true,"volumes":true,"recovery_record":true,"solid":true,"encrypt_names":true,"delete":false})
-        }
-        Err(e) => {
-            json!({"available":false,"create":false,"official":false,"error":e.code,"message":e.message})
-        }
-    }
 }
 pub(crate) fn check_names(out: &Path, c: &Control) -> Result<()> {
     let parent = out
@@ -157,7 +88,7 @@ fn number(name: &str) -> Option<u32> {
 }
 fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
     let mut parts = Vec::new();
-    for entry in fs::read_dir(stage.path())? {
+    for entry in fs::read_dir(stage.checked_dir()?.anchor())? {
         let e = entry?;
         if let Some(n) = e.file_name().to_str().and_then(number) {
             let m = match e.metadata() {
@@ -168,7 +99,7 @@ fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
             if !m.is_file() || m.nlink() != 1 {
                 return Err(Error::new(Code::UnsafePath, "临时卷不是独立普通文件"));
             }
-            parts.push((n, e.path(), m.len()));
+            parts.push((n, stage.path().join(e.file_name()), m.len()));
             if parts.len() > 4096 {
                 return Err(Error::new(Code::Limit, "RAR 超过 4096 卷，请增大容量"));
             }
@@ -179,6 +110,34 @@ fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
 }
 struct Running(Option<Child>);
 impl Running {
+    // 只观察由当前 Child 持有的进程。退出事件留给 try_wait 回收。
+    fn stop(&self, c: &Control) -> Result<bool> {
+        self.signal(libc::SIGSTOP)?;
+        let pid = self.0.as_ref().unwrap().id();
+        let start = Instant::now();
+        loop {
+            c.sample(|_| {})?;
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    &mut info,
+                    libc::WNOHANG | libc::WSTOPPED | libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            if unsafe { info.si_pid() } != 0 {
+                return Ok(info.si_code == libc::CLD_STOPPED);
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err(Error::new(Code::Io, "等待 RAR 暂停确认超时"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
     fn signal(&self, sig: i32) -> Result<()> {
         let pid = self.0.as_ref().unwrap().id() as i32;
         if unsafe { libc::kill(-pid, sig) } != 0 {
@@ -201,24 +160,29 @@ impl Drop for Running {
     }
 }
 impl Engine {
-    fn command(&self, verb: &str, dir: &Path, stage: &Stage) -> Command {
-        // 执行已验过摘要的打开句柄，不在执行前重新解析路径或 PATH。
+    fn command(&self, verb: &str, dir: &File, stage: &DirGuard) -> Command {
+        // 执行已探测的打开句柄，不在执行前重新解析路径或 PATH。
         let mut cmd = Command::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()));
         cmd.arg0("rar")
             .arg(verb)
             .args(["-cfg-", "-@", "-ds"])
             .env_clear()
             .env("LC_ALL", "C.UTF-8")
-            .env("HOME", stage.path())
-            .current_dir(dir)
+            .env("HOME", stage.anchor())
+            .env("TMPDIR", stage.anchor())
+            .current_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
             .stdout(Stdio::null());
+        let output_fd = stage.leaf().as_raw_fd();
         let parent = std::process::id() as libc::pid_t;
         // 子进程不使用提交端的控制终端；worker 被强制停止时也不留下压缩进程。
         unsafe {
             cmd.pre_exec(move || {
-                if libc::setsid() < 0 || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                if libc::fcntl(output_fd, libc::F_SETFD, 0) < 0
+                    || libc::setsid() < 0
+                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0
+                {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::getppid() != parent {
@@ -294,7 +258,9 @@ impl Engine {
             }
             // check() 会在暂停时阻塞。先停进程组再进入确认暂停的检查点。
             if c.snapshot().phase == Phase::Pausing {
-                task.signal(libc::SIGSTOP)?;
+                if !task.stop(c)? {
+                    continue;
+                }
                 c.check()?;
                 task.signal(libc::SIGCONT)?;
                 last = Instant::now();
@@ -306,13 +272,13 @@ impl Engine {
                     last = Instant::now();
                     previous = bytes;
                 }
-                c.update(|p| {
+                c.sample(|p| {
                     p.bytes = p.bytes.max(bytes);
                     p.done = bytes;
                     p.items = parts.len() as u64;
                 })?;
             } else {
-                c.check()?;
+                c.sample(|_| {})?;
             }
             if last.elapsed() > Duration::from_secs(3600) {
                 return Err(Error::new(Code::Io, "RAR 长时间未完成，请检查磁盘和引擎"));
@@ -328,13 +294,26 @@ fn compress(
     opts: &CreateOptions,
     c: &Control,
 ) -> Result<Vec<PathBuf>> {
-    let root = files
-        .first()
-        .and_then(|f| f.disk.parent())
-        .ok_or_else(|| Error::invalid("来源位置无效"))?;
-    let output = tmp.path().join("taba.rar");
-    let mut cmd = engine.command("a", root, tmp);
-    cmd.args(["-r-", "-ol-", "-idq", "-o-", "-mt4"]);
+    let f = &engine.features;
+    for (requested, available, label) in [
+        (opts.solid, f.solid, "固实"),
+        (opts.volume.is_some(), f.volumes, "分卷"),
+        (opts.recovery_percent.is_some(), f.recovery, "恢复记录"),
+        (opts.encrypt_names, f.headers, "文件名加密"),
+        (opts.password.is_some(), f.password, "内容加密"),
+    ] {
+        if requested && !available {
+            return Err(Error::new(
+                Code::Unsupported,
+                format!("当前 rar 未提供{label}选项"),
+            ));
+        }
+    }
+    let guard = tmp.checked_dir()?;
+    let inputs = inputs::Tree::build(tmp, files, c)?;
+    let output = guard.anchor().join("taba.rar");
+    let mut cmd = engine.command("a", &inputs.root, guard);
+    cmd.args(["-r", "-ol-", "-idq", "-o-", "-mt4"]);
     cmd.arg(match opts.level {
         Level::Store => "-m0",
         Level::Fastest => "-m1",
@@ -355,18 +334,11 @@ fn compress(
     if opts.password.is_some() {
         cmd.arg(if opts.encrypt_names { "-hp" } else { "-p" });
     }
-    cmd.arg("--").arg(output);
-    for f in files {
-        if root.join(&f.path) != f.disk || f.path.contains(['*', '?', '\\', '\r', '\n']) {
-            return Err(Error::invalid(
-                "RAR 来源必须位于同一父目录，且名称不能包含通配符、反斜杠或换行",
-            )
-            .at(&f.disk));
-        }
-        cmd.arg(format!("./{}", f.path));
-    }
+    cmd.arg("--").arg(output).arg("*");
+    tmp.checked_dir()?;
     c.stage("RAR 官方引擎压缩（已输出字节）", None)?;
     let result = engine.run(cmd, opts.password.as_ref(), tmp, c, true);
+    drop(inputs);
     let entries = members(tmp)?;
     for (_, part, _) in &entries {
         let id = stamp(part)?.id;
@@ -394,7 +366,10 @@ fn compress(
         .ok_or_else(|| Error::new(Code::Corrupt, "RAR 未生成新包"))?;
     c.stage("从首卷执行官方 RAR 完整性测试", None)?;
     for verb in ["t", "lt"] {
-        let mut cmd = engine.command(verb, tmp.path(), tmp);
+        if verb == "lt" && !opts.solid && opts.recovery_percent.is_none() {
+            continue;
+        }
+        let mut cmd = engine.command(verb, guard.leaf(), tmp.checked_dir()?);
         if verb == "lt" {
             cmd.stdout(Stdio::piped());
         } else {
@@ -409,8 +384,13 @@ fn compress(
             let text = String::from_utf8_lossy(&info);
             let flags = text
                 .lines()
-                .find_map(|line| line.strip_prefix("Details: RAR 5"))
-                .ok_or_else(|| Error::new(Code::Unsupported, "无法确认官方 RAR 5 归档标记"))?;
+                .find_map(|line| {
+                    line.trim_start()
+                        .strip_prefix("Details:")
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("RAR"))
+                })
+                .ok_or_else(|| Error::new(Code::Unsupported, "无法确认 RAR 固实或恢复记录标记"))?;
             if flags.contains("recovery record") != opts.recovery_percent.is_some()
                 || flags.contains("encrypted headers") != opts.encrypt_names
                 || opts.solid && !flags.contains("solid")
@@ -424,13 +404,23 @@ fn compress(
     }
     Ok(parts)
 }
+pub(crate) fn selected_path() -> Result<PathBuf> {
+    Ok(locate(false)?.path)
+}
 pub(crate) fn encode(
     stage: &Stage,
     files: &[FileItem],
     opts: &CreateOptions,
     c: &Control,
+    expected: Option<&Path>,
 ) -> Result<Vec<PathBuf>> {
-    let engine = locate()?;
+    let engine = locate(false)?;
+    if expected.is_some_and(|p| p != engine.path) {
+        return Err(Error::new(
+            Code::Changed,
+            "后台与提交端的 rar 路径不一致，请在设置中选择同一系统绝对路径后重试",
+        ));
+    }
     let Some(cache) = opts.cache_dir.as_deref() else {
         return compress(&engine, stage, files, opts, c);
     };
@@ -451,6 +441,7 @@ pub(crate) fn encode(
         for path in parts {
             let to = stage.path().join(path.file_name().unwrap());
             let mut source = work.open_owned(&path, false)?;
+            let expected_len = source.metadata()?.len();
             let mut dest = stage.create(&to)?;
             let mut h = Sha256::new();
             loop {
@@ -466,6 +457,10 @@ pub(crate) fn encode(
                     p.done += n as u64
                 })?;
             }
+            if dest.metadata()?.len() != expected_len {
+                return Err(Error::new(Code::Changed, "缓存卷长度发生变化"));
+            }
+            work.open_owned(&path, false)?;
             dest.sync_all()?;
             drop(dest);
             stage.seal(&to)?;

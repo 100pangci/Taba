@@ -1,0 +1,23 @@
+{
+  "route": "tui-mouse",
+  "scenario": 3,
+  "status": "passed",
+  "host": "isolated PTY",
+  "elf": "22f6f166b3e32a521d6a987165cb797842aabb38e13e2b4f15cd7b37f13b61e2",
+  "checks": {
+    "sort_and_scroll": true,
+    "recursive_find": true,
+    "preview_and_locate": true,
+    "locate_single_extract": true,
+    "late_result_does_not_move": true,
+    "filter_all_hidden_not_written": true,
+    "invert_and_clear": true,
+    "anchor_range_extract": true
+  },
+  "missing": [
+    "loading_indicator_observed"
+  ],
+  "mouse": 57,
+  "keys": 0,
+  "text": 5
+}

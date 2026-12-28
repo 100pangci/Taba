@@ -2145,3 +2145,415 @@ fn scan_and_edit_logical_archive_plans() {
         assert!(!target.exists());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_budget_reports_each_specific_limit() {
+    use crate::batch::{
+        Budget, MAX_ARCHIVES, MAX_ENTRIES, MAX_EXPANDED_BYTES, MAX_MEMBERS, MAX_SOURCE_BYTES,
+        MAX_TARGETS,
+    };
+    let mut archives = Budget::default();
+    for _ in 0..MAX_ARCHIVES {
+        archives.add_archive().unwrap();
+    }
+    let e = archives.add_archive().unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("压缩包数量"), "{}", e.message);
+
+    let mut members = Budget::default();
+    members.add_members(MAX_MEMBERS, None).unwrap();
+    let e = members.add_members(1, None).unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("分卷总数"), "{}", e.message);
+
+    let mut bytes = Budget::default();
+    bytes.add_members(0, Some(MAX_SOURCE_BYTES)).unwrap();
+    let e = bytes.add_members(0, Some(1)).unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("来源总大小"), "{}", e.message);
+
+    let mut entries = Budget::default();
+    entries.add_entries(MAX_ENTRIES, None).unwrap();
+    let e = entries.add_entries(1, None).unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("总条目"), "{}", e.message);
+
+    let mut expanded = Budget::default();
+    expanded.add_entries(0, Some(MAX_EXPANDED_BYTES)).unwrap();
+    let e = expanded.add_entries(0, Some(1)).unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("展开总量"), "{}", e.message);
+
+    let mut targets = Budget::default();
+    for _ in 0..MAX_TARGETS {
+        targets.add_target().unwrap();
+    }
+    let e = targets.add_target().unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("输出映射"), "{}", e.message);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_safe_order_keeps_ancestor_before_descendant_and_unknown_mapping() {
+    use crate::batch::safe_order;
+    let p = |s: &str| Some(PathBuf::from(s));
+    // 输入顺序故意把后代放在祖先之前，并混入无关项、未知映射与重复目标。
+    let dests = vec![
+        p("/x/out/sub"),
+        p("/x/other"),
+        p("/x/out"),
+        None,
+        p("/x/out/sub"),
+    ];
+    let order = safe_order(&dests);
+    assert_eq!(order.len(), dests.len());
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, vec![0, 1, 2, 3, 4]);
+    let pos = |i: usize| order.iter().position(|&n| n == i).unwrap();
+    assert!(pos(2) < pos(0), "祖先必须先于后代执行: {order:?}");
+    assert!(pos(2) < pos(4), "祖先必须先于后代执行: {order:?}");
+    assert!(pos(0) < pos(4), "相同目标保持相对顺序: {order:?}");
+    assert_eq!(safe_order(&[p("/a/out/sub"), p("/a/out")]), vec![1, 0]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_dedup_collapses_volumes_of_the_same_group() {
+    let info = |source: &str, members: &[&str]| crate::batch::PlanInfo {
+        source: PathBuf::from(source),
+        members: members.iter().map(PathBuf::from).collect(),
+        selected: true,
+        summary: Vec::new(),
+        dest: None,
+        bytes: None,
+        diagnostic: None,
+    };
+    let mut infos = vec![
+        info(
+            "/a/vol.part1.rar",
+            &["/a/vol.part1.rar", "/a/vol.part2.rar"],
+        ),
+        info(
+            "/a/vol.part2.rar",
+            &["/a/vol.part1.rar", "/a/vol.part2.rar"],
+        ),
+        info("/a/other.rar", &["/a/other.rar"]),
+    ];
+    crate::batch::dedup_members(&mut infos);
+    assert!(infos[0].selected);
+    assert!(!infos[1].selected);
+    assert!(
+        infos[1]
+            .diagnostic
+            .as_deref()
+            .is_some_and(|d| d.contains("去重")),
+        "{:?}",
+        infos[1].diagnostic
+    );
+    assert!(infos[2].selected);
+    assert!(infos[2].diagnostic.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_preview_collapses_multi_selected_volumes_of_one_group() {
+    let temp = sandbox();
+    let dir = temp.path().canonicalize().unwrap();
+    // 用真实 7z 后端生成数字分卷，再同时选中同组多个卷验证预览只产生一个逻辑包。
+    let source = dir.join("分卷数据.bin");
+    let mut state = 0x1234_5678u32;
+    let mut data = vec![0u8; 4096];
+    for b in &mut data {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        *b = (state >> 24) as u8;
+    }
+    fs::write(&source, &data).unwrap();
+    let output = dir.join("分卷组.7z");
+    create(
+        &output,
+        &[source],
+        &CreateOptions {
+            format: Format::Seven,
+            volume: Some(1024),
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    let mut volumes: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("分卷组.7z."))
+        })
+        .collect();
+    volumes.sort();
+    assert!(volumes.len() >= 2, "应生成多卷: {volumes:?}");
+    let mut ui = run(&dir, true);
+    ui.batch_form(volumes.clone(), false);
+    let start = Instant::now();
+    while !ui.batch_ready() {
+        ui.poll();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(1));
+    }
+    let plans = ui.batch_plans().unwrap();
+    assert_eq!(plans.infos.len(), 1, "同组多卷应合并为一个逻辑包");
+    assert_eq!(plans.plans.len(), 1);
+    assert_eq!(plans.infos[0].members, volumes);
+    assert_eq!(plans.infos[0].source, volumes[0]);
+}
+
+#[test]
+fn deleting_paused_large_archive_cancels_without_changing_source() {
+    for terminal in [true, false] {
+        let temp = sandbox();
+        let root = temp.path().canonicalize().unwrap();
+        let big = root.join("大文件.bin");
+        let small = root.join("小文件.txt");
+        let mut data = vec![0u8; 8 * 1024 * 1024];
+        let mut state = 0x9e37_79b9u32;
+        for b in &mut data {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (state >> 24) as u8;
+        }
+        fs::write(&big, &data).unwrap();
+        fs::write(&small, b"keep").unwrap();
+        let archive = root.join("删除测试.zip");
+        create(
+            &archive,
+            &[big, small],
+            &CreateOptions {
+                level: Level::Store,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
+        let before = fs::read(&archive).unwrap();
+        let mut ui = run(&archive, terminal);
+        focus(&mut ui, "小文件.txt");
+        keys(&mut ui, "space delete");
+        settle(&mut ui);
+        assert!(matches!(ui.dialogs[0].sheet, Sheet::Delete { .. }));
+        keys(&mut ui, "tab enter tab enter");
+        let c = ui.job.as_ref().unwrap().control.clone();
+        let first = Instant::now();
+        loop {
+            let p = c.snapshot();
+            if p.stage == "制作同卷临时副本" && p.bytes > 0 {
+                c.pause();
+            }
+            if p.phase == Phase::Paused {
+                break;
+            }
+            assert!(
+                !ui.job
+                    .as_ref()
+                    .unwrap()
+                    .thread
+                    .as_ref()
+                    .unwrap()
+                    .is_finished(),
+                "missed pause checkpoint: {p:?}"
+            );
+            assert!(first.elapsed() < Duration::from_secs(10));
+            thread::yield_now();
+        }
+        ui.press(Button::Cancel);
+        settle(&mut ui);
+        assert_eq!(c.snapshot().phase, Phase::Cancelled);
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".taba-")
+        }));
+        eprintln!("paused delete cancelled cleanly (terminal={terminal})");
+    }
+}
+
+#[test]
+fn deleting_entries_updates_disk_and_view() {
+    for terminal in [true, false] {
+        let temp = sandbox();
+        let root = temp.path().canonicalize().unwrap();
+        let keep = root.join("保留.bin");
+        let drop = root.join("移除.txt");
+        fs::write(&keep, b"keep").unwrap();
+        fs::write(&drop, b"drop").unwrap();
+        let archive = root.join("删除成功.zip");
+        create(
+            &archive,
+            &[keep, drop],
+            &CreateOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let mut ui = run(&archive, terminal);
+        focus(&mut ui, "移除.txt");
+        keys(&mut ui, "space delete");
+        settle(&mut ui);
+        assert!(matches!(ui.dialogs[0].sheet, Sheet::Delete { .. }));
+        keys(&mut ui, "tab enter tab enter");
+        settle(&mut ui);
+        let listed = list(&archive, None, &Control::default()).unwrap();
+        assert!(
+            !listed.entries.iter().any(|e| e.path == "移除.txt"),
+            "removed entry still present on disk"
+        );
+        assert!(listed.entries.iter().any(|e| e.path == "保留.bin"));
+        assert!(
+            !ui.browser
+                .view
+                .catalog
+                .rows
+                .iter()
+                .any(|r| r.id == "移除.txt"),
+            "view still lists the removed entry"
+        );
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".taba-")
+        }));
+        eprintln!("delete applied to disk and view (terminal={terminal})");
+    }
+}
+
+#[test]
+fn dropping_the_window_while_a_job_is_paused_cancels_and_joins() {
+    for terminal in [true, false] {
+        let temp = sandbox();
+        let root = temp.path().canonicalize().unwrap();
+        let big = root.join("大文件.bin");
+        let small = root.join("小文件.txt");
+        let mut data = vec![0u8; 8 * 1024 * 1024];
+        let mut state = 0x1234_5678u32;
+        for b in &mut data {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (state >> 24) as u8;
+        }
+        fs::write(&big, &data).unwrap();
+        fs::write(&small, b"keep").unwrap();
+        let archive = root.join("退出删除.zip");
+        create(
+            &archive,
+            &[big, small],
+            &CreateOptions {
+                level: Level::Store,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
+        let before = fs::read(&archive).unwrap();
+        let mut ui = run(&archive, terminal);
+        focus(&mut ui, "小文件.txt");
+        keys(&mut ui, "space delete");
+        settle(&mut ui);
+        keys(&mut ui, "tab enter tab enter");
+        let c = ui.job.as_ref().unwrap().control.clone();
+        let first = Instant::now();
+        loop {
+            let p = c.snapshot();
+            if p.stage == "制作同卷临时副本" && p.bytes > 0 {
+                c.pause();
+            }
+            if p.phase == Phase::Paused {
+                break;
+            }
+            assert!(
+                first.elapsed() < Duration::from_secs(10),
+                "never paused: {p:?}"
+            );
+            thread::yield_now();
+        }
+        drop(ui);
+        assert_eq!(c.snapshot().phase, Phase::Cancelled);
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".taba-")
+        }));
+        eprintln!("drop while paused cancelled and cleaned up (terminal={terminal})");
+    }
+}
+
+#[test]
+fn stress_randomized_delete_cancel_keeps_the_archive_consistent() {
+    for round in 0..40u64 {
+        let temp = sandbox();
+        let root = temp.path().canonicalize().unwrap();
+        let keep = root.join("保留.bin");
+        let drop = root.join("移除.txt");
+        fs::write(&keep, b"keep").unwrap();
+        fs::write(&drop, b"drop").unwrap();
+        let archive = root.join("压力.zip");
+        create(
+            &archive,
+            &[keep, drop],
+            &CreateOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let before = fs::read(&archive).unwrap();
+        let mut ui = run(&archive, true);
+        focus(&mut ui, "移除.txt");
+        keys(&mut ui, "space delete");
+        settle(&mut ui);
+        keys(&mut ui, "tab enter tab enter");
+        let c = ui.job.as_ref().unwrap().control.clone();
+        // Cancel at a randomized point inside the delete.
+        let mut state = round.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let spins = next() % 400;
+        for _ in 0..spins {
+            if next() % 3 == 0 {
+                std::thread::yield_now();
+            }
+        }
+        c.cancel();
+        settle(&mut ui);
+        let phase = c.snapshot().phase;
+        let after = fs::read(&archive).unwrap();
+        let listed = list(&archive, None, &Control::default()).unwrap();
+        let has_drop = listed.entries.iter().any(|e| e.path == "移除.txt");
+        // Either the delete was cancelled before the swap (source unchanged) or
+        // it completed (entry gone). Never a broken or half-written package.
+        if phase == Phase::Cancelled {
+            assert_eq!(after, before, "round {round}: cancelled but source changed");
+            assert!(has_drop, "round {round}: cancelled but entry vanished");
+        } else {
+            assert_eq!(
+                phase,
+                Phase::Completed,
+                "round {round}: unexpected phase {phase:?}"
+            );
+            assert!(!has_drop, "round {round}: completed but entry survived");
+        }
+        assert!(
+            !fs::read_dir(&root).unwrap().any(|e| {
+                e.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".taba-")
+            }),
+            "round {round}: staging left behind"
+        );
+    }
+}

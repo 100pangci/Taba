@@ -328,7 +328,7 @@ pub(crate) fn replace(
         }
     }
     #[cfg(target_os = "linux")]
-    linux::publish(from, to, verified, Some((before, saved)))?;
+    linux::publish(from, to, verified, Some((before, saved)), None)?;
     #[cfg(not(any(windows, target_os = "linux")))]
     return Err(Error::new(Code::Unsupported, "此系统不支持安全替换"));
     Ok(())
@@ -679,7 +679,7 @@ pub fn extract(
                         if let Some(old) = &d.old {
                             stage.swap(&temp, &d.out, old, &backup)?;
                         } else {
-                            stage.publish(&temp, &d.out)?;
+                            stage.publish_to(&temp, &d.out, Some(&_parents))?;
                         }
                     }
                     Ok(())
