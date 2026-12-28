@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import random
 import shlex
+import secrets
 import socket
 import subprocess as sp
 import sys
@@ -59,6 +60,28 @@ PermitUserRC no
                 raise RuntimeError('SSH 登录失败，退出码 '+str(out.returncode))
             return json.loads(out.stdout)['data']
         remote('engines')
+        # 申请和重接使用 TTY；口令只经不分配终端的独立 stdin 通道。
+        password=secrets.token_hex(16).encode()
+        def send_secret(*args):
+            argv=[ssh[0],'-T',*ssh[2:],prefix+command(*args,'--password-stdin')]
+            result=sp.run(argv,input=password+b'\n',capture_output=True,timeout=60)
+            assert password not in result.stdout+result.stderr
+            assert result.returncode==0,result.returncode
+            return json.loads(result.stdout)['data']
+        (root/'note').write_bytes(b'reconnect sample')
+        send_secret('create','locked.7z','note','--encrypt-names')
+        locked=remote('extract','locked.7z','--dest','unlocked','--background')['job_id']
+        q=remote('jobs','wait',locked,'--timeout','30')
+        assert q['status']=='password' and q['attempt']==1
+        request=q['children'][0]['request_id']
+        again=remote('jobs','show',locked)
+        assert again['job_id']==locked and again['children'][0]['request_id']==request
+        send_secret('jobs','password',locked,'--request',request)
+        done=remote('jobs','wait',locked,'--timeout','30')
+        assert done['status']=='completed' and done['attempt']==1
+        assert (root/'unlocked/note').read_bytes()==(root/'note').read_bytes()
+        for path in (root/'state').rglob('*'):
+            if path.is_file():assert password not in path.read_bytes()
         data = random.Random(42).randbytes(64*1024*1024)
         (root/'input').write_bytes(data)
         proc=sp.Popen([*ssh,prefix+command('create','job.zip','input','--level','max','--background')+' && sleep 90'],stdout=sp.PIPE,stderr=sp.DEVNULL)
@@ -93,7 +116,7 @@ PermitUserRC no
         assert remote('jobs','wait',pending,'--timeout','60')['status']=='completed'
         assert (root/'dest/input').read_bytes()==b'old'
         assert any(p.read_bytes()==data for p in (root/'dest').iterdir())
-        print(json.dumps({'ssh':'127.0.0.1','normal_exit_conflict_reconnect':True,'tty':True,'before':before,'after':after,'status':status,'sha256':hashlib.sha256(data).hexdigest()}))
+        print(json.dumps({'elf':hashlib.sha256(exe.read_bytes()).hexdigest(),'password_reconnect':True,'ssh':'127.0.0.1','normal_exit_conflict_reconnect':True,'tty':True,'before':before,'after':after,'status':status,'sha256':hashlib.sha256(data).hexdigest()}))
     finally:
         daemon.terminate()
         daemon.wait(timeout=5)

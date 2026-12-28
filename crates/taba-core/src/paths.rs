@@ -84,6 +84,7 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         return Err(Error::new(Code::Unsupported, "只支持 7z 数字分卷").at(path));
     }
     let mut max = 0;
+    let mut indexed = std::collections::BTreeMap::new();
     let parent = path
         .parent()
         .ok_or_else(|| Error::invalid("请给出完整的分卷位置"))?;
@@ -105,13 +106,19 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         if i == 0 || i > 4096 || format!("{i:03}") != n {
             return Err(Error::new(Code::Ambiguous, "分卷编号无效或超出 4096 卷限制").at(path));
         }
+        if indexed.insert(i, parent.join(name)).is_some() {
+            return Err(Error::new(Code::Ambiguous, "数字分卷编号重复").at(path));
+        }
         max = max.max(i);
     }
     let mut files = Vec::new();
     let mut bytes = 0u64;
     for i in 1..=max.max(1) {
         c.check()?;
-        let name = path.with_extension(format!("{i:03}"));
+        let name = indexed.remove(&i).ok_or_else(|| {
+            Error::new(Code::MissingVolume, "缺少数字分卷")
+                .at(path.with_extension(format!("{i:03}")))
+        })?;
         let m = fs::symlink_metadata(&name).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Error::new(Code::MissingVolume, "缺少分卷，请将整组分卷放在同一目录").at(&name)
@@ -128,6 +135,9 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         files.push(name);
     }
     let mut start = [0u8; 32];
+    #[cfg(target_os = "linux")]
+    let mut head = linux::open(&files[0], libc::O_RDONLY | libc::O_NONBLOCK)?;
+    #[cfg(not(target_os = "linux"))]
     let mut head = File::open(&files[0])?;
     if head.read_exact(&mut start).is_ok() && start.starts_with(b"7z\xbc\xaf\x27\x1c") {
         let want = 32u64
@@ -483,7 +493,7 @@ pub(crate) mod linux {
             _ => Error::io(e, path),
         }
     }
-    fn child(parent: &File, n: &OsStr, path: &Path, flags: i32) -> Result<File> {
+    pub(crate) fn child(parent: &File, n: &OsStr, path: &Path, flags: i32) -> Result<File> {
         let n = name(n)?;
         let fd = unsafe {
             libc::openat(
@@ -502,7 +512,7 @@ pub(crate) mod linux {
     fn leaf(path: &Path) -> Result<&OsStr> {
         path.file_name().ok_or_else(|| unsafe_name(path))
     }
-    pub(super) fn mkdir(parent: &File, path: &Path) -> Result<()> {
+    pub(crate) fn mkdir(parent: &File, path: &Path) -> Result<()> {
         let n = name(leaf(path)?)?;
         if unsafe { libc::mkdirat(parent.as_raw_fd(), n.as_ptr(), 0o700) } != 0 {
             return Err(err(path));
@@ -602,10 +612,16 @@ pub(crate) mod linux {
         to: &Path,
         verified: &File,
         before: Option<(&Stamp, &Path)>,
+        expected: Option<&DirGuard>,
     ) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let a = parent(from)?;
         let b = parent(to)?;
+        if let Some(guard) = expected
+            && file_identity(guard.leaf(), to)? != file_identity(b.leaf(), to)?
+        {
+            return Err(Error::new(Code::Changed, "交付目录被替换").at(to));
+        }
         let origin = child(
             a.leaf(),
             leaf(from)?,
@@ -629,6 +645,7 @@ pub(crate) mod linux {
             target_dir.try_lock().map_err(|_| Error::conflict(to))?;
         }
         origin.sync_all()?;
+        b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
         if let Some((expected, saved)) = before {
             if saved.parent() != from.parent() || stamp(to)? != *expected {
                 return Err(Error::conflict(to));

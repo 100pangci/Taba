@@ -1,0 +1,43 @@
+{
+  "columns": [
+    "cpu_ticks",
+    "output_bytes",
+    "progress_bytes"
+  ],
+  "samples": [
+    [
+      11,
+      94,
+      94
+    ],
+    [
+      11,
+      94,
+      94
+    ],
+    [
+      11,
+      94,
+      94
+    ],
+    [
+      11,
+      94,
+      94
+    ],
+    [
+      11,
+      94,
+      94
+    ]
+  ],
+  "resumed": [
+    49,
+    3932846,
+    3932846
+  ],
+  "cancelled": true,
+  "secret_scan": "clean",
+  "elf": "22f6f166b3e32a521d6a987165cb797842aabb38e13e2b4f15cd7b37f13b61e2",
+  "package_sha256": "10a8c1ea47d553a2c739d7cf9120d4998fb5d096a846feea8aa889f61cec6265"
+}

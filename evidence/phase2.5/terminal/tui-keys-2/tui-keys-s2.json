@@ -1,0 +1,22 @@
+{
+  "route": "tui-keys",
+  "scenario": 2,
+  "status": "passed",
+  "host": "isolated PTY",
+  "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+  "checks": {
+    "zip_create": true,
+    "zip_entries_match": true,
+    "zip_ui_test_info_open": true,
+    "zip_ui_extract_tree": true,
+    "7z_create": true,
+    "7z_ui_test_info_open": true,
+    "7z_ui_extract_tree": true,
+    "duplicate_rejected": true,
+    "rename_after_conflict": true
+  },
+  "missing": [],
+  "mouse": 0,
+  "keys": 98,
+  "text": 3
+}

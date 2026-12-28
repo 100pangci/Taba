@@ -2,7 +2,7 @@
 
 解开后保留 `engine/7z.so` 与程序的相对位置。终端包运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径`；含桌面的包另有 `./taba-desktop /路径`。全屏终端需要真实 TTY，建议至少 80×24，中文等宽字体。无显示会话时使用终端版。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
 
-当前仅识别已核对摘要的 RARLAB Linux x64 7.23。`engines` 的 `seven_zip.read` 和 `seven_zip.create` 由随包动态库的实际格式接口探测得出。官方编码程序独立探测。多源创建 RAR 需在同一父目录选择。跨盘缓存先完成整套卷，再逐卷校验转存，需为两份卷组预留空间。首卷最后发布，多文件交付可能部分完成。请勿在任务运行时移动工作目录或替换其父目录。
+系统 `rar` 不限版本、摘要或 CPU 名。使用顺序：`TABA_RAR`、设置中的绝对路径、安全 PATH、标准安装目录。指定错误时不静默回退；移除环境变量或清空引擎路径、保存并重开设置复检。安装路径、链接链和程序须归 root 所有，普通目录及程序不得允许组或其他用户写入。不从当前目录运行编码器。`engines --json` 的 `rar.available` 表示小样创建、测试和独立读回成功；兼容字段 `official:false` 表示没有验证发行签名，不表示程序一定非官方。`engines` 的 `seven_zip.read` 和 `seven_zip.create` 由随包动态库的实际格式接口探测得出。官方编码程序独立探测。多源 RAR 按各根名称保留层级，重名时需先消歧。暂存盘需要同时容纳来源快照与完整卷组（含恢复记录），可在高级选项更改缓存目录。任务意外中断可能留下未加密来源快照，请在确认身份后清理。跨盘缓存先完成整套卷，再逐卷校验转存，需为两份卷组预留空间。首卷最后发布，多文件交付可能部分完成。请勿在任务运行时移动工作目录或替换其父目录。
 
 ## 使用
 
@@ -26,7 +26,7 @@
 
 传目录时用 `--scan` 仅扫当前层，或 `--recursive` 递归。`per-archive` 独立子目录，`beside` 放在原包旁，`preserve` 保留扫描根下相对层级，`merge` 显式合并。冲突默认 `fail`，另有 `skip`、`rename`、`overwrite`，后台还可选 `ask`。授权覆盖会改变目标普通文件，先核对来源和目标。建包不覆盖。预览不写目标，不锁定此后可能变化的文件。
 
-任务管理：`jobs pause ID`、`jobs resume ID`、`jobs cancel ID [--child 编号]`、`jobs resolve ID --request 请求ID --action rename`、`jobs password ID --request 请求ID --password-stdin`、`jobs retry ID --failed-only`、`jobs retry ID --child 编号`。请求 ID 取自 `jobs show` 的 `children[].request_id`，不是父任务提交去重键。来源变更后检查替换物，确认再加 `--confirm-changed`。不要对不明的部分交付直接重试。`jobs clear ID` 只清除完成记录。`--password-stdin` 必须从非终端输入 UTF-8 首行，保留首尾空格；用能通过匿名管道交付秘密的调用方，不要在命令行、脚本、环境或历史中写密码。
+任务管理：`jobs pause ID`、`jobs resume ID`、`jobs cancel ID [--child 编号]`、`jobs resolve ID --request 请求ID --action rename`、`jobs password ID --request 请求ID --password-stdin`、`jobs retry ID --failed-only`、`jobs retry ID --child 编号`。请求 ID 取自 `jobs show` 的 `children[].request_id`，不是父任务提交去重键。来源变更后检查替换物，确认再加 `--confirm-changed`。不要对不明的部分交付直接重试。`jobs clear ID` 仅清除已结束任务的记录和交付日志，不删除成品。`jobs show` 中的 `review` 是中断恢复时定位到的待复核路径；未找到的位置仍需人工核对。`--password-stdin` 必须从非终端输入 UTF-8 首行，保留首尾空格；用能通过匿名管道交付秘密的调用方，不要在命令行、脚本、环境或历史中写密码。
 
 JSON v1 保持 `schema_version / command / status / data / error`。退出 0 成功或提交成功，1 操作失败，2 参数错误，3 冲突或变更，4 部分完成、警告或等待需要输入/超时，130 取消。`jobs wait` 不会因超时取消任务；`jobs show` 成功指成功查询，操作结果读 `data.status`。
 

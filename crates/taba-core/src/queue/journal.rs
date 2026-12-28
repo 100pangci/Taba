@@ -4,13 +4,18 @@ use serde_json::json;
 use std::{
     cell::RefCell,
     fs::{File, OpenOptions},
-    io::Write,
+    io::{BufRead, BufReader, Write},
     os::unix::fs::OpenOptionsExt,
 };
 thread_local! {
     static LOG: RefCell<Option<File>> = const { RefCell::new(None) };
 }
+/// 单个交付清单的最大体积，超出即视为不可信记录。
+const MAX_LOG: u64 = 64 * 1024 * 1024;
 
+pub(super) fn path(dir: &Path, job: &str, item: usize) -> PathBuf {
+    dir.join(format!("{job}-{item}.delivery"))
+}
 pub(super) fn scoped<T>(file: File, work: impl FnOnce() -> T) -> T {
     LOG.set(Some(file));
     let result = work();
@@ -18,13 +23,12 @@ pub(super) fn scoped<T>(file: File, work: impl FnOnce() -> T) -> T {
     result
 }
 pub(super) fn open(dir: &Path, job: &str, item: usize) -> Result<File> {
-    let path = dir.join(format!("{job}-{item}.delivery"));
     let log = OpenOptions::new()
         .append(true)
         .create(true)
         .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
-        .open(path)?;
+        .open(path(dir, job, item))?;
     let m = log.metadata()?;
     if !m.is_file() || m.nlink() != 1 || m.len() != 0 || m.mode() & 0o077 != 0 {
         return Err(Error::new(Code::Changed, "发现旧交付记录，禁止重放"));
@@ -38,6 +42,41 @@ fn record(log: &mut File, event: &str, target: &Path, source: &Path) -> Result<(
     writeln!(log, "{row}")?;
     log.sync_data()?;
     Ok(())
+}
+/// 逐项交付清单中的一行。只保存目标路径摘要和文件身份，不保存解密后的名称。
+#[derive(Deserialize)]
+pub(super) struct Row {
+    pub event: String,
+    pub target_sha256: String,
+    pub device: u64,
+    pub inode: u64,
+    pub bytes: u64,
+    pub ctime: [i64; 2],
+}
+/// 读取按尝试记录的交付清单。中断可能截断最后一行，只采用此前完整可解析的记录。
+pub(super) fn load(dir: &Path, job: &str, item: usize) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path(dir, job, item))
+    else {
+        return rows;
+    };
+    let Ok(m) = file.metadata() else {
+        return rows;
+    };
+    if !m.is_file() || m.nlink() != 1 || m.mode() & 0o077 != 0 || m.len() > MAX_LOG {
+        return rows;
+    }
+    for line in BufReader::new(file).lines() {
+        let Ok(line) = line else { break };
+        match serde_json::from_str::<Row>(&line) {
+            Ok(row) => rows.push(row),
+            Err(_) => break,
+        }
+    }
+    rows
 }
 /// 仅持久化目标路径摘要；目录索引和解密后的名称不落盘。
 pub(crate) fn deliver(from: &Path, to: &Path, apply: impl FnOnce() -> Result<()>) -> Result<()> {

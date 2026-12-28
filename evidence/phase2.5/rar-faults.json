@@ -1,0 +1,21 @@
+{
+  "elf": "22f6f166b3e32a521d6a987165cb797842aabb38e13e2b4f15cd7b37f13b61e2",
+  "over_argv_count": 10382,
+  "cross_bytes": [
+    2097152,
+    2097152,
+    2097152,
+    2097152,
+    2097152,
+    2097152,
+    2097152,
+    2097152,
+    595516
+  ],
+  "case_padding": true,
+  "missing_restored": true,
+  "parent": "not_found",
+  "source": "changed",
+  "collision": "conflict",
+  "package_sha256": "10a8c1ea47d553a2c739d7cf9120d4998fb5d096a846feea8aa889f61cec6265"
+}

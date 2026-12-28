@@ -1,0 +1,12 @@
+{
+  "route": "tui-mouse",
+  "flow": 4,
+  "returncode": 1,
+  "seconds": 23.44,
+  "elf": "22f6f166b3e32a521d6a987165cb797842aabb38e13e2b4f15cd7b37f13b61e2",
+  "error": [
+    "1441",
+    "1144",
+    "148"
+  ]
+}

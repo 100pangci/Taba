@@ -222,6 +222,17 @@ pub fn create(
     opts: &CreateOptions,
     c: &Control,
 ) -> Result<Report> {
+    create_checked(output, sources, opts, c, None)
+}
+pub(crate) fn create_checked(
+    output: &Path,
+    sources: &[PathBuf],
+    opts: &CreateOptions,
+    c: &Control,
+    expected_rar: Option<&Path>,
+) -> Result<Report> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = expected_rar;
     let mut out = normal(output)?;
     opts.validate(&out)?;
     if out.extension().is_none() {
@@ -261,7 +272,7 @@ pub fn create(
         let parts = if opts.format == Format::Rar {
             #[cfg(target_os = "linux")]
             {
-                rar::encode(tmp, &files, opts, c)?
+                rar::encode(tmp, &files, opts, c, expected_rar)?
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -350,7 +361,9 @@ pub fn create(
         let _guard = DirGuard::take(dir, new_dir)?;
         #[cfg(target_os = "linux")]
         let _group = {
-            let f = fs::File::open(dir)?;
+            _parent_guard.verify(&parent)?;
+            _guard.verify(dir)?;
+            let f = fs::File::open(_guard.anchor())?;
             f.try_lock()
                 .map_err(|_| Error::new(Code::Conflict, "目标目录已有任务正在提交").at(dir))?;
             f
@@ -379,7 +392,7 @@ pub fn create(
             } else {
                 out.clone()
             };
-            if let Err(mut e) = tmp.publish(part, &target) {
+            if let Err(mut e) = tmp.publish_to(part, &target, Some(&_guard)) {
                 report.failed.push(target.display().to_string());
                 e.partial = Some(Box::new(report));
                 return Err(e);
