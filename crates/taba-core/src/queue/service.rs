@@ -1,6 +1,7 @@
 //! 单写者：所有状态转换、答复和持久化均由同一事件循环串行处理。
 use super::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -60,8 +61,8 @@ fn socket() -> Result<PathBuf> {
     } else {
         private(PathBuf::from(format!("/tmp/taba-{}", uid())))?
     };
-    let hash = Sha256::digest(state()?.as_os_str().as_encoded_bytes());
-    Ok(d.join(format!("v1-{}.sock", &format!("{hash:x}")[..16])))
+    let hash = sha256_hex(state()?.as_os_str().as_encoded_bytes());
+    Ok(d.join(format!("v1-{}.sock", &hash[..16])))
 }
 fn peer(s: &UnixStream) -> Result<()> {
     let mut u: libc::ucred = unsafe { std::mem::zeroed() };
@@ -730,10 +731,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
         if r.id.is_empty() || r.id.len() > 128 || r.plans.is_empty() || r.plans.len() > 10000 {
             return Err(Error::invalid("无可执行项或任务超过上限"));
         }
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&r.plans).map_err(io::Error::other)?)
-        );
+        let fingerprint = sha256_hex(&serde_json::to_vec(&r.plans).map_err(io::Error::other)?);
         if let Some(j) = db.values().find(|j| j.key == r.id) {
             if fingerprint != j.fingerprint {
                 return Err(Error::invalid("请求 ID 已被不同计划使用"));

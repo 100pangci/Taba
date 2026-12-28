@@ -388,7 +388,8 @@ fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     }
     // The same open handle is used for inspection and removal. No path
     // lookup follows the identity check. Directories must already be empty.
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // windows-sys 0.101 起 DeleteFile 是 BOOL 的原始字节，不再是 bool。
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),

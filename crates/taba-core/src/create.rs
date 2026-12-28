@@ -173,11 +173,11 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
 /// its only handle is closed, even if the process is interrupted.
 #[cfg(windows)]
 fn claim_parts(out: &Path) -> Result<fs::File> {
-    use sha2::{Digest, Sha256};
+    use crate::digest::sha256_hex;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::*;
-    let hash = Sha256::digest(key(&out.file_name().unwrap().to_string_lossy()));
-    let lock = out.with_file_name(format!(".taba-{hash:x}.lock"));
+    let hash = sha256_hex(key(&out.file_name().unwrap().to_string_lossy()).as_bytes());
+    let lock = out.with_file_name(format!(".taba-{hash}.lock"));
     fs::File::options()
         .create_new(true)
         .write(true)
