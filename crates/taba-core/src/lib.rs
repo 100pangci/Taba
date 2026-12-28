@@ -21,6 +21,8 @@ mod stats;
 pub use nav::*;
 mod create;
 pub use create::*;
+mod digest;
+pub use digest::*;
 mod modify;
 pub use modify::*;
 mod preview;

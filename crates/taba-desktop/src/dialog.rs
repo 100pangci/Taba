@@ -12,7 +12,7 @@ mod platform {
             System::Com::*,
             UI::Shell::*,
         },
-        core::{HRESULT, HSTRING, Result},
+        core::{HSTRING, Result},
     };
     pub fn parent(window: &gpui::Window) -> Option<isize> {
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
@@ -52,7 +52,8 @@ mod platform {
                         dlg.SetFolder(&item)?;
                     }
                     if let Err(e) = dlg.Show(owner.map(|h| HWND(h as _))) {
-                        if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                        // windows 0.101 移除了 HRESULT::from_win32，改由 WIN32_ERROR 转换。
+                        if e.code() == ERROR_CANCELLED.to_hresult() {
                             return Ok(None);
                         }
                         return Err(e);
