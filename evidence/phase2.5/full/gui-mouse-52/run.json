@@ -1,0 +1,19 @@
+{
+  "route": "gui-mouse",
+  "flow": 52,
+  "returncode": 0,
+  "seconds": 6.24,
+  "elf": "fab75b1060df9f46f3410c919118f213bbab9e2cb7b7ce47b4cd5efb3c515475",
+  "result": {
+    "checks": {
+      "7z_create": true,
+      "7z_independent_readback": true
+    },
+    "created": true,
+    "mouse": 9,
+    "keys": 0,
+    "text": 0,
+    "elf": "fab75b1060df9f46f3410c919118f213bbab9e2cb7b7ce47b4cd5efb3c515475",
+    "elapsed": 5.208239646999573
+  }
+}

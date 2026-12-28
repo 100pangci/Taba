@@ -90,7 +90,9 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
             signal.pidfd_send_signal(fd,signal.SIGKILL)
         finally:os.close(fd)
         time.sleep(.15)
-    manager='systemd' if '.service' in Path(f'/proc/{worker_pid()}/cgroup').read_text() else 'independent'
+    # user@UID.service 同时也是普通桌面进程的祖先，仅检查叶 unit。
+    group=Path(f'/proc/{worker_pid()}/cgroup').read_text().strip().rsplit('/',1)[-1]
+    manager='systemd' if group.startswith('run-') and group.endswith('.service') else 'independent'
     (root/'note').write_bytes(b'sample')
     cli('create','locked.7z','note','--password-stdin','--encrypt-names')
     locked=cli('test','locked.7z','--background')['job_id']
@@ -120,6 +122,90 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     interrupt()
     sample(writing,'interrupted')
     assert not list(root.glob('writing*.rar'))
+    # 中断后按逐项交付清单和实际文件身份核对成品，不重放也不覆盖已完成项。
+    row=cli('jobs','show',many)['children'][0]
+    assert row['status']=='partial' and '已确认交付' in (row.get('error') or '')
+    victim=sorted(kept)[0]
+    victim.write_bytes(b'edited')
+    interrupt()
+    row=cli('jobs','show',many)['children'][0]
+    assert row['status']=='partial'
+    review=row.get('review') or []
+    assert str(victim) in review,(review,victim)
+    # 交付日志尾部被截断时仍按此前的完整记录核对。
+    log=next((root/'state/taba/jobs-v1').glob(f'{many}-1.delivery'))
+    with open(log,'ab') as f:f.write(b'{"event":"published","target_sha256":"trunc')
+    interrupt()
+    row=cli('jobs','show',many)['children'][0]
+    assert row['status']=='partial' and str(victim) in (row.get('review') or [])
+    # 被移走的成品不再算作原地成品，列入待复核。
+    if len(kept)>1:
+        moved=sorted(kept)[1]
+        target=moved.with_name('moved-'+moved.name)
+        os.replace(moved,target)
+        interrupt()
+        row=cli('jobs','show',many)['children'][0]
+        assert str(target) in (row.get('review') or []),(row.get('review'),target)
+    # 输出目录里的链接目录不得被跟随。
+    outside=root/'outside'
+    outside.mkdir()
+    (outside/'secret.txt').write_bytes(b'secret')
+    os.symlink(outside,root/'many/link')
+    interrupt()
+    row=cli('jobs','show',many)['children'][0]
+    assert not any('secret.txt' in p for p in (row.get('review') or []))
+    # 清除任务记录不得删除已产出的成品。
+    cli('jobs','clear',many)
+    assert len(list((root/'many').glob('*.txt')))==len(kept)
+    # 响应丢失后的重复提交按提交键去重，仍是同一个任务。
+    assert cli('test','sample.zip','--background','--request-id','same')['job_id']==ids[0]
+    # 版本不符或损坏的任务记录保留原文件并跳过，其余任务仍可使用。
+    interrupt()
+    unknown=root/'state/taba/jobs-v1'/('b'*32+'.json')
+    unknown.write_text('{"version":9,"job_id":"'+'b'*32+'","key":"k","fingerprint":"f","attempt":1,"parent":null,"created":0,"paused":false,"children":[]}')
+    broken=root/'state/taba/jobs-v1'/('c'*32+'.json')
+    broken.write_text('{ broken')
+    keep=unknown.read_bytes()
+    rows=cli('jobs','list')
+    assert any(r['job_id']==ids[0] for r in rows)
+    assert unknown.read_bytes()==keep and broken.read_text()=='{ broken'
+    unknown.unlink()
+    broken.unlink()
+    # 两个客户端同时答复同一个冲突请求时只接受一个。
+    with zipfile.ZipFile(root/'one.zip','w') as z:z.writestr('x.txt',b'x')
+    cli('extract','one.zip','--dest','out')
+    conflict=cli('extract','one.zip','--dest','out','--on-conflict','ask','--background')['job_id']
+    deadline=time.monotonic()+12
+    while True:
+        row=cli('jobs','show',conflict)['children'][0]
+        if row['status']=='conflict' and row.get('request_id'):break
+        assert time.monotonic()<deadline
+        time.sleep(.02)
+    request=row['request_id']
+    def resolve():
+        p=sp.run([exe,'jobs','resolve',conflict,'--request',request,'--action','skip','--json'],cwd=tmp,env=env,capture_output=True,timeout=30)
+        return p.returncode
+    with ThreadPoolExecutor(2) as pool:
+        codes=list(pool.map(lambda _:resolve(),range(2)))
+    assert sorted(codes)[0]==0 and sorted(codes)[1]!=0,codes
+    deadline=time.monotonic()+12
+    while cli('jobs','show',conflict)['status'] in ('running','queued','conflict','password'):
+        assert time.monotonic()<deadline
+        time.sleep(.02)
+    # 状态库不可写时拒绝新的提交，交付不会在无法记录结果时继续。
+    jobs=root/'state/taba/jobs-v1'
+    alive=worker_pid()
+    count=len(cli('jobs','list'))
+    jobs.chmod(0o500)
+    try:
+        p=sp.run([exe,'test','sample.zip','--background','--json'],cwd=tmp,env=env,capture_output=True,timeout=30)
+        assert p.returncode!=0,p.stdout
+        refused=json.loads(p.stdout).get('error','')
+        assert refused
+        assert len(cli('jobs','list'))==count
+    finally:
+        jobs.chmod(0o700)
+    assert worker_pid()==alive
     for p in (root/'state').rglob('*'):
         if p.is_file():assert secret not in p.read_bytes()
-    print(json.dumps({'manager':manager,'rar_write':'interrupted','password':'renewed','partial_files':len(kept),'operation':'test','entries':1536,'bytes':[first,stopped,stopped,after],'pause_seconds':.35,'cancel_seconds':delay,'concurrent_submit':'one job','worker_crash':'interrupted','retry':'completed'}))
+    print(json.dumps({'manager':manager,'rar_write':'interrupted','password':'renewed','partial_files':len(kept),'operation':'test','entries':1536,'bytes':[first,stopped,stopped,after],'pause_seconds':.35,'cancel_seconds':delay,'concurrent_submit':'one job','worker_crash':'interrupted','retry':'completed','delivery_reconcile':f'{len(kept)} kept, {len(review)} to review','truncated_log':'tolerated','unknown_version':'skipped, original kept','double_answer':'one accepted','unwritable_state':'submit refused'}))

@@ -604,6 +604,12 @@ impl Drop for Ui {
             n.control.cancel();
             n.control.finish(Phase::Cancelled);
         }
+        // Wake the running task before waiting for any worker. A slow listing
+        // must not keep a publishing task alive, and a paused task must not
+        // wait for the readers to finish before it is released.
+        if let Some(j) = &self.job {
+            j.control.cancel();
+        }
         for dialog in &mut self.dialogs {
             dialog.mapping_read = None;
             if let Some((c, _)) = &dialog.continuation {

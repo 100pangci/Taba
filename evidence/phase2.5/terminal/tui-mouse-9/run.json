@@ -1,0 +1,22 @@
+{
+  "route": "tui-mouse",
+  "flow": 9,
+  "returncode": 0,
+  "seconds": 13.09,
+  "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+  "result": {
+    "checks": [
+      "scan",
+      "recursive",
+      "exclude",
+      "two_outputs",
+      "layout_4",
+      "four_layouts"
+    ],
+    "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+    "elapsed": 13.03230374099985,
+    "mouse": 21,
+    "keys": 0,
+    "text": 1
+  }
+}

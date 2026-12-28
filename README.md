@@ -1,6 +1,6 @@
 # Taba · Linux 与 Windows 压缩管理器
 
-Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`（完整包）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。
+Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`（完整包）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。见 [Phase 2.5 验收与缺口](docs/phase2.5-report.md)。
 
 [Linux 操作与部署](docs/linux.md) · [构建与复验](docs/manual.md) · [Phase 2 实测与未完成项](docs/phase2-report.md) · [证据目录](evidence/phase2/)
 

@@ -1,0 +1,18 @@
+{
+  "route": "tui-mouse",
+  "scenario": 1,
+  "status": "passed",
+  "host": "isolated PTY",
+  "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+  "checks": {
+    "extract_selected": true,
+    "content_match": true,
+    "return_to_archive": true,
+    "address_history": true,
+    "address_draft_cancel": true
+  },
+  "missing": [],
+  "mouse": 24,
+  "keys": 0,
+  "text": 2
+}

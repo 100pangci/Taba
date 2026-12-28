@@ -91,6 +91,8 @@ enum Operation {
         recovery_percent: Option<u8>,
         solid: bool,
         cache_dir: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_rar: Option<PathBuf>,
     },
     Test,
     Extract {
@@ -154,6 +156,9 @@ impl Plan {
                 encrypted: o.password.is_some(),
                 recovery_percent: o.recovery_percent,
                 solid: o.solid,
+                expected_rar: (o.format == Format::Rar)
+                    .then(rar::selected_path)
+                    .transpose()?,
                 cache_dir: o.cache_dir.as_deref().map(normal).transpose()?,
             },
         };
@@ -248,12 +253,13 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
         recovery_percent,
         solid,
         cache_dir,
+        expected_rar,
     } = &plan.op
     {
         if *encrypted && password.is_none() {
             return Err(Error::new(Code::PasswordRequired, "需要建包密码"));
         }
-        return create(
+        return create_checked(
             &target()?,
             sources,
             &CreateOptions {
@@ -268,6 +274,7 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
                 cache_dir: cache_dir.clone(),
             },
             c,
+            expected_rar.as_deref(),
         );
     }
     let a = list(&plan.source, password, c)?;
@@ -306,6 +313,8 @@ pub fn batch(
 ) -> Result<Vec<Plan>> {
     let root = dest.as_deref().map(normal).transpose()?;
     let mut inputs = vec![];
+    let mut visited = HashSet::new();
+    let mut scanned = 0usize;
     for p in paths {
         let p = normal(&p)?;
         if !p.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -319,7 +328,18 @@ pub fn batch(
         let mut dirs = vec![p.clone()];
         while let Some(dir) = dirs.pop() {
             c.check()?;
-            let rd = match fs::read_dir(&dir) {
+            let guard = DirGuard::take(&dir, false)?;
+            let meta = guard.leaf().metadata()?;
+            if !visited.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+            if dir
+                .strip_prefix(&p)
+                .is_ok_and(|r| r.components().count() > 128)
+            {
+                return Err(Error::new(Code::Limit, "目录扫描深度超过 128 层").at(&dir));
+            }
+            let rd = match fs::read_dir(guard.anchor()) {
                 Ok(rd) => rd,
                 Err(_) => {
                     inputs.push((dir, PathBuf::new()));
@@ -328,17 +348,19 @@ pub fn batch(
             };
             for entry in rd {
                 c.check()?;
-                let f = entry?.path();
+                scanned += 1;
+                if scanned > 100_000 {
+                    return Err(Error::new(Code::Limit, "扫描超过十万项"));
+                }
+                let entry = entry?;
+                let f = dir.join(entry.file_name());
                 if root.as_ref() == Some(&f)
                     || f.file_name()
                         .is_some_and(|n| n.as_encoded_bytes().starts_with(b".taba-"))
                 {
                     continue;
                 }
-                if inputs.len() + dirs.len() >= 100_000 {
-                    return Err(Error::new(Code::Limit, "扫描超过十万项"));
-                }
-                if let Ok(m) = f.symlink_metadata()
+                if let Ok(m) = entry.metadata()
                     && m.is_dir()
                 {
                     if recursive && m.dev() == dev {
@@ -348,10 +370,12 @@ pub fn batch(
                 }
                 inputs.push((f, dir.strip_prefix(&p).unwrap_or(Path::new("")).to_owned()));
             }
+            guard.verify(&dir)?;
         }
     }
     inputs.sort();
     let mut seen = HashSet::new();
+    let mut fragments = HashSet::new();
     let mut targets = HashSet::new();
     let mut plans = vec![];
     for (p, relative) in inputs {
@@ -360,6 +384,12 @@ pub fn batch(
             continue;
         }
         let mut plan = Plan::read(p, None)?;
+        if plan.diagnostic.is_some()
+            && let Some(key) = crate::rar_group::fragment_key(&plan.source)
+            && !fragments.insert(key)
+        {
+            continue;
+        }
         if !seen.insert(plan.source.clone()) {
             continue;
         }

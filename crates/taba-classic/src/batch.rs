@@ -28,7 +28,7 @@ pub(crate) struct BatchPlans {
 #[cfg(target_os = "linux")]
 impl BatchPlans {
     fn from_core(plans: Vec<taba_core::queue::Plan>) -> Self {
-        let infos = plans
+        let mut infos: Vec<PlanInfo> = plans
             .iter()
             .map(|p| PlanInfo {
                 source: p.source.clone(),
@@ -40,6 +40,7 @@ impl BatchPlans {
                 diagnostic: p.diagnostic.clone(),
             })
             .collect();
+        dedup_members(&mut infos);
         Self { plans, infos }
     }
 }
@@ -47,6 +48,156 @@ impl BatchPlans {
 impl BatchPlans {
     pub fn infos(&self) -> &[PlanInfo] {
         &self.infos
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use limits::*;
+#[cfg(target_os = "linux")]
+mod limits {
+    use super::*;
+    /// 批次级上限。核心扫描器限制单次扫描，这里再约束整批合计，且每次拒绝都
+    /// 指出具体受限项（3.2：限制总条目、卷数、预计展开量并报告受限项）。
+    pub(crate) const MAX_ARCHIVES: usize = 4_096;
+    pub(crate) const MAX_MEMBERS: usize = 65_536;
+    pub(crate) const MAX_ENTRIES: u64 = 2_000_000;
+    pub(crate) const MAX_SOURCE_BYTES: u64 = 8 << 40;
+    pub(crate) const MAX_EXPANDED_BYTES: u64 = 8 << 40;
+    pub(crate) const MAX_TARGETS: usize = 200_000;
+
+    #[derive(Default, Debug)]
+    pub(crate) struct Budget {
+        archives: usize,
+        members: usize,
+        entries: u64,
+        source_bytes: u64,
+        expanded_bytes: u64,
+        targets: usize,
+    }
+
+    impl Budget {
+        pub(crate) fn add_archive(&mut self) -> Result<()> {
+            self.archives = self.archives.saturating_add(1);
+            if self.archives > MAX_ARCHIVES {
+                return Err(Error::new(
+                    Code::Limit,
+                    format!("批次压缩包数量 {} 超过上限 {MAX_ARCHIVES}", self.archives),
+                ));
+            }
+            Ok(())
+        }
+        pub(crate) fn add_members(&mut self, count: usize, bytes: Option<u64>) -> Result<()> {
+            self.members = self.members.saturating_add(count);
+            if self.members > MAX_MEMBERS {
+                return Err(Error::new(
+                    Code::Limit,
+                    format!("批次分卷总数 {} 超过上限 {MAX_MEMBERS}", self.members),
+                ));
+            }
+            if let Some(bytes) = bytes {
+                self.source_bytes = self.source_bytes.saturating_add(bytes);
+                if self.source_bytes > MAX_SOURCE_BYTES {
+                    return Err(Error::new(
+                        Code::Limit,
+                        format!(
+                            "批次来源总大小 {} 超过上限 {}",
+                            size(self.source_bytes),
+                            size(MAX_SOURCE_BYTES)
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        pub(crate) fn add_entries(&mut self, count: u64, expanded: Option<u64>) -> Result<()> {
+            self.entries = self.entries.saturating_add(count);
+            if self.entries > MAX_ENTRIES {
+                return Err(Error::new(
+                    Code::Limit,
+                    format!("批次总条目 {} 超过上限 {MAX_ENTRIES}", self.entries),
+                ));
+            }
+            if let Some(expanded) = expanded {
+                self.expanded_bytes = self.expanded_bytes.saturating_add(expanded);
+                if self.expanded_bytes > MAX_EXPANDED_BYTES {
+                    return Err(Error::new(
+                        Code::Limit,
+                        format!(
+                            "批次预计展开总量 {} 超过上限 {}",
+                            size(self.expanded_bytes),
+                            size(MAX_EXPANDED_BYTES)
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        pub(crate) fn add_target(&mut self) -> Result<()> {
+            self.targets = self.targets.saturating_add(1);
+            if self.targets > MAX_TARGETS {
+                return Err(Error::new(
+                    Code::Limit,
+                    format!("批次输出映射超过 {MAX_TARGETS} 项，请分批处理"),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    /// 同一分卷组被多个卷分别选中时只保留首个逻辑包。名称只作候选，这里按
+    /// 核心解析出的完整成员集合去重，避免重复解压同一组卷。
+    pub(crate) fn dedup_members(infos: &mut [PlanInfo]) {
+        let mut seen = std::collections::HashSet::new();
+        for info in infos.iter_mut() {
+            let duplicate = seen.contains(&info.source)
+                || info.members.iter().any(|member| seen.contains(member));
+            if duplicate {
+                info.selected = false;
+                info.diagnostic = Some("与前面的分卷组重复，已去重".into());
+                continue;
+            }
+            seen.insert(info.source.clone());
+            seen.extend(info.members.iter().cloned());
+        }
+    }
+
+    /// `child` 是否严格位于 `parent` 之下（按路径分量比较，避免 `/a/out` 与
+    /// `/a/output` 误判）。
+    fn strictly_below(parent: &Path, child: &Path) -> bool {
+        child != parent && child.starts_with(parent)
+    }
+
+    /// 依赖安全顺序：祖先输出根先于其后代执行，避免先解出的内容被后写入的
+    /// 嵌套输出覆盖；相同目标、未知映射（内存测试）和无关项保持原相对顺序。
+    pub(crate) fn safe_order(dests: &[Option<PathBuf>]) -> Vec<usize> {
+        let n = dests.len();
+        let mut ancestors: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, child) in dests.iter().enumerate() {
+            let Some(child) = child.as_deref() else {
+                continue;
+            };
+            for (j, parent) in dests.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                if let Some(parent) = parent.as_deref()
+                    && strictly_below(parent, child)
+                {
+                    ancestors[i].push(j);
+                }
+            }
+        }
+        let mut done = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        while order.len() < n {
+            let next = (0..n)
+                .find(|&i| !done[i] && ancestors[i].iter().all(|&a| done[a]))
+                .or_else(|| (0..n).find(|&i| !done[i]));
+            let Some(i) = next else { break };
+            done[i] = true;
+            order.push(i);
+        }
+        order
     }
 }
 
@@ -152,8 +303,14 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
         )?;
         let mut batch = BatchPlans::from_core(plans);
         let mut mapped = std::collections::HashSet::new();
+        let mut budget = Budget::default();
         for info in &mut batch.infos {
             c.check()?;
+            if !info.selected {
+                continue;
+            }
+            budget.add_archive()?;
+            budget.add_members(info.members.len(), info.bytes)?;
             if info.diagnostic.is_some() {
                 continue;
             }
@@ -182,13 +339,14 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
             for e in &archive.entries {
                 c.check()?;
                 if !e.dir() {
-                    total = total.and_then(|n| n.checked_add(e.size?));
+                    total = match (total, e.size) {
+                        (Some(n), Some(s)) => n.checked_add(s),
+                        _ => None,
+                    };
                 }
                 if let Some(dest) = &info.dest {
                     let target = dest.join(&e.path);
-                    if mapped.len() >= 200_000 {
-                        return Err(Error::new(Code::Limit, "批量预览超过二十万项，请分批处理"));
-                    }
+                    budget.add_target()?;
                     if !mapped.insert(target.clone()) || target.symlink_metadata().is_ok() {
                         collisions += 1;
                     }
@@ -197,6 +355,7 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
                     }
                 }
             }
+            budget.add_entries(archive.entries.len() as u64, total)?;
             info.summary.insert(
                 0,
                 format!(
@@ -270,7 +429,11 @@ pub(crate) fn run_plans(plans: &BatchPlans, password: Option<&str>, c: &Control)
     #[cfg(target_os = "linux")]
     {
         let mut report = Report::default();
-        for plan in &plans.plans {
+        let dests: Vec<Option<PathBuf>> = plans.plans.iter().map(|p| p.dest.clone()).collect();
+        // 祖先输出先于后代执行；待密码或冲突的项只记失败并继续处理其余项，
+        // 相当于让出执行槽，避免阻塞同批中互不重叠的输出。
+        for index in safe_order(&dests) {
+            let plan = &plans.plans[index];
             c.check()?;
             if plan.skip {
                 report.skipped.push(plan.source.display().to_string());
@@ -303,9 +466,21 @@ pub(crate) fn run_plans(plans: &BatchPlans, password: Option<&str>, c: &Control)
                         report.renamed.extend(r.renamed);
                         report.failed.extend(r.failed);
                     }
+                    let note = match e.code {
+                        Code::PasswordRequired | Code::WrongPassword => {
+                            "需要密码，已让出继续处理其他项"
+                        }
+                        Code::Conflict => "存在冲突，已让出继续处理其他项",
+                        _ => "",
+                    };
+                    let message = if note.is_empty() {
+                        e.message
+                    } else {
+                        format!("{}（{note}）", e.message)
+                    };
                     report
                         .failed
-                        .push(format!("{}: {}", plan.source.display(), e.message));
+                        .push(format!("{}: {message}", plan.source.display()));
                 }
             }
         }
