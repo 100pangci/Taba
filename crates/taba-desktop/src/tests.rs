@@ -466,7 +466,9 @@ impl Harness<'_> {
                 self.click(Target::Field(3));
                 self.click(Target::Option(1))
             } else {
-                self.key("tab tab tab right tab tab tab tab tab")
+                self.key("tab tab tab right tab tab tab tab");
+                #[cfg(target_os = "linux")]
+                self.key("tab");
             }
         }
         assert_eq!(
@@ -1078,7 +1080,10 @@ fn overwrite_dialog(cx: &mut TestAppContext, mouse: bool) {
         h.click(Target::Field(3));
         h.click(Target::Option(4));
     } else {
-        h.key("shift-tab shift-tab left tab tab")
+        #[cfg(target_os = "linux")]
+        h.key("shift-tab shift-tab left tab tab");
+        #[cfg(not(target_os = "linux"))]
+        h.key("shift-tab left tab");
     }
     h.accept(mouse);
     h.title("确认覆盖同名文件");

@@ -2001,17 +2001,17 @@ fn modified_clicks_never_activate_a_row_or_reuse_a_stale_click() {
 }
 
 #[test]
-fn linux_paths_expand_home_and_offer_navigation_roots() {
-    let home = expand_path_text("~");
-    assert!(home.is_empty() || home.starts_with('/'));
-    assert!(expand_path_text("~/x").ends_with("/x"));
+fn native_paths_expand_home_and_offer_navigation_roots() {
+    let base = std::env::temp_dir();
+    if let Some(home) = home_dir() {
+        assert!(home.is_absolute());
+        assert_eq!(PathBuf::from(expand_path_text("~")), home);
+        assert_eq!(PathBuf::from(expand_path_text("~/x")), home.join("x"));
+        assert_eq!(resolve_input(&base, "~/a"), home.join("a"));
+    } else {
+        assert_eq!(resolve_input(&base, "~/a"), base.join("~/a"));
+    }
     assert_eq!(expand_path_text("relative/path"), "relative/path");
-    assert_eq!(
-        resolve_input(Path::new("/tmp"), "~/a"),
-        home_dir()
-            .map(|h| h.join("a"))
-            .unwrap_or_else(|| PathBuf::from("/tmp/a"))
-    );
     let roots = navigation_roots();
     #[cfg(target_os = "linux")]
     {
