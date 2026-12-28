@@ -123,6 +123,9 @@ impl Ui {
             self.message = reason;
             return;
         }
+        if std::env::var_os("TABA_UI_PROBE").is_some() {
+            eprintln!("TABA_UI command {}", cmd.id());
+        }
         use Cmd::*;
         // Editing the next destination supersedes any unfinished listing,
         // otherwise an arriving result can take the focus away mid-paste.
@@ -743,7 +746,12 @@ impl Ui {
                     self.focus = Focus::Address;
                     self.address.set(address);
                 }
-                Sheet::Help | Sheet::Message | Sheet::Tasks | Sheet::Preview | Sheet::Details => {
+                Sheet::Help
+                | Sheet::Message
+                | Sheet::QueueDetails { .. }
+                | Sheet::Tasks
+                | Sheet::Preview
+                | Sheet::Details => {
                     self.pop();
                 }
                 Sheet::Directory { dir, paths } => {

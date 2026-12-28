@@ -74,7 +74,7 @@ def render():
 
 使用 `scripts/parity.py` 从 `taba-classic/src/command.rs` 生成本表。每一行都可以从括号里的主菜单进入。表中的“菜单”键盘路线是先按 F9，左右换组，上下选择后 Enter。终端列表也可按普通键 m。字段用 Tab 或 Shift+Tab 循环，左右箭头更改选项，Space 勾选或展开，Esc 逐层取消。
 
-**Phase 2.5**　Linux 四路输入的实际覆盖见[验收报告](phase2.5-report.md)。下表的自动化索引来自 Phase 1，不代表 Linux 实机通过。
+**Phase 2.6**　Linux 候选包的六列结果见[验收报告](phase2.6-report.md)，命令证据按包和输入分别记录。下表的自动化索引来自 Phase 1，不代表 Linux 实机通过。
 
 **验证边界**　C 表示共享控制器用两种布局分别走命中和按键测试。D 表示 GPUI TestPlatform 的组件事件，目录选择器在回调边界提供测试结果。T 表示真正的控制台程序收到 Windows ConPTY 事件。编号对应复现场景，扩表示附加操作，边表示终端边界测试，R 表示核对请求与落盘。每行的实机状态针对最终发布文件在 Windows 桌面和 Windows Terminal 上的实体输入。ConPTY 与组件事件的结果另列在验收报告中。早期实际窗口的鼠标提取不能证明最后版本全部通过。
 

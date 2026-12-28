@@ -1324,7 +1324,12 @@ impl Scene {
             if b == Button::Ok
                 && matches!(
                     d.sheet,
-                    Sheet::Help | Sheet::Message | Sheet::Preview | Sheet::Details | Sheet::Tasks
+                    Sheet::Help
+                        | Sheet::Message
+                        | Sheet::QueueDetails { .. }
+                        | Sheet::Preview
+                        | Sheet::Details
+                        | Sheet::Tasks
                 )
             {
                 label = "关闭"
@@ -1344,6 +1349,9 @@ impl Scene {
             }
             if b == Button::Details && matches!(d.sheet, Sheet::Batch { .. }) {
                 label = "逐包调整…";
+            }
+            if b == Button::Confirm && matches!(d.sheet, Sheet::QueueClear { .. }) {
+                label = "确认清除";
             }
             if b == Button::Confirm && matches!(d.sheet, Sheet::QueueRetry { .. }) {
                 label = "确认重试";

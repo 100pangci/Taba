@@ -265,6 +265,32 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::env::var_os("TABA_UI_PROBE").is_some() {
+            let field = self.ui.dialogs.last().and_then(|d| d.fields.get(d.focus));
+            let kind = match field.map(|f| &f.value) {
+                Some(taba_classic::Value::Edit(_)) => "edit",
+                Some(taba_classic::Value::Option(_, _)) => "option",
+                Some(taba_classic::Value::Check(_)) => "check",
+                _ => "other",
+            };
+            eprintln!(
+                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?}",
+                window.is_window_active(),
+                self.ui.is_loading(),
+                self.ui.busy(),
+                self.ui.focus,
+                self.ui.dialogs.len(),
+                field.map_or("-", |f| f.id),
+                kind,
+                self.ui
+                    .dialogs
+                    .last()
+                    .and_then(|d| d.fields.iter().find_map(|f| match &f.value {
+                        taba_classic::Value::Option(_, i) if f.id == "layout" => Some(*i),
+                        _ => None,
+                    }))
+            );
+        }
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
         if w != self.scene.w || h != self.scene.h || self.scale != window.scale_factor() {
