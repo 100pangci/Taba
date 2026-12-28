@@ -18,8 +18,8 @@ if [[ -f /usr/lib64/libxkbcommon-x11.so.0 && ! -e /usr/lib64/libxkbcommon-x11.so
     export LIBRARY_PATH="$work${LIBRARY_PATH:+:$LIBRARY_PATH}"
 fi
 log workspace cargo build --locked --release --workspace
-log terminal env CARGO_TARGET_DIR=target/phase2-terminal cargo build --locked --release -p taba-console
-log cli env CARGO_TARGET_DIR=target/phase2-cli cargo build --locked --release -p taba-console --no-default-features
+log terminal env CARGO_TARGET_DIR=target/p25-terminal cargo build --locked --release -p taba-console
+log cli env CARGO_TARGET_DIR=target/p25-cli cargo build --locked --release -p taba-console --no-default-features
 log tree cargo tree --locked -p taba-console -e normal
 log tree-cli cargo tree --locked -p taba-console --no-default-features -e normal
 if grep -E 'gpui|wayland-client|x11rb' "$work/tree.log" || grep -E 'gpui|taba-classic|ratatui|crossterm' "$work/tree-cli.log"; then exit 1; fi
@@ -27,10 +27,10 @@ mkdir "$work/notices"
 cp third-party/TAFFY.txt "$work/notices/"
 log notices env TABA_LINUX_NOTICES="$work/notices" python3 -I scripts/notices.py
 for suffix in '' -terminal; do
-    name=Taba-Phase2-linux-$arch$suffix
+    name=Taba-Phase2.5-linux-$arch$suffix
     dir=$work/$name; mkdir -p "$dir/engine"
     src=target/release
-    if [[ -z $suffix ]]; then install -m755 "$src/taba-desktop" "$dir/"; else src=target/phase2-terminal/release; fi
+    if [[ -z $suffix ]]; then install -m755 "$src/taba-desktop" "$dir/"; else src=target/p25-terminal/release; fi
     install -m755 "$src/taba" "$dir/"
     cp "$src/engine/7z.so" engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$dir/engine/"
     cp -r "$work/notices" "$dir/third-party"

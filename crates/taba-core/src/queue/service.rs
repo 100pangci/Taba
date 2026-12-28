@@ -3,14 +3,14 @@ use super::*;
 use serde_json::{Value, json};
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     env,
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt},
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
             net::{UnixListener, UnixStream},
             process::CommandExt,
         },
@@ -267,6 +267,11 @@ struct Item {
     password: Option<Secret>,
     #[serde(skip)]
     active: Option<(Control, JoinHandle<Result<Report>>)>,
+    // 恢复时按实际文件身份核对出的待复核路径；仅在内存中，不写回敏感名称。
+    #[serde(skip)]
+    review: Vec<String>,
+    #[serde(skip)]
+    scope: std::sync::OnceLock<Option<HashSet<[u8; 32]>>>,
 }
 #[derive(Serialize, Deserialize)]
 struct Job {
@@ -281,6 +286,56 @@ struct Job {
     children: Vec<Item>,
 }
 impl Item {
+    // 只在同一目标下确有待决项时建立一次临时索引。不把解密名称写进任务库。
+    fn roots(&self) -> Option<&HashSet<[u8; 32]>> {
+        self.scope
+            .get_or_init(|| {
+                let Operation::Extract {
+                    selection,
+                    conflict,
+                } = &self.plan.op
+                else {
+                    return None;
+                };
+                if *conflict == Conflict::Rename {
+                    return None;
+                }
+                let c = Control::default();
+                let a = list(&self.plan.source, None, &c).ok()?;
+                if a.entries.len() > 10_000 {
+                    return None;
+                }
+                let selection = selection.resolve(&a, &c).ok()?;
+                let mapped = crate::extract::map_with_control(&a, &selection, Some(&c)).ok()?;
+                let mut roots = HashSet::new();
+                for m in mapped {
+                    let first = m.output.split('/').next().filter(|s| !s.is_empty())?;
+                    // 改名可能写入同系列的“名称 (2).扩展名”，按整个系列保守串行。
+                    let family = first
+                        .split(" (")
+                        .next()
+                        .unwrap_or(first)
+                        .split('.')
+                        .next()
+                        .unwrap_or(first);
+                    roots.insert(Sha256::digest(key(family)).into());
+                }
+                Some(roots)
+            })
+            .as_ref()
+    }
+    fn overlaps(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (&self.plan.dest, &other.plan.dest) else {
+            return false;
+        };
+        if a != b {
+            return a.starts_with(b) || b.starts_with(a);
+        }
+        match (self.roots(), other.roots()) {
+            (Some(left), Some(right)) => !left.is_disjoint(right),
+            _ => true,
+        }
+    }
     fn pending(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -289,6 +344,9 @@ impl Item {
     }
     fn view(&self) -> Value {
         let mut v = json!({"id":self.id,"source":self.plan.source,"dest":self.plan.dest,"status":self.status,"request_id":self.request_id,"error":self.error,"result":self.result,"bytes":self.bytes});
+        if !self.review.is_empty() {
+            v["review"] = json!(self.review);
+        }
         if let Some((c, _)) = &self.active {
             let p = c.snapshot();
             v["phase"] = json!(p.phase.label());
@@ -390,13 +448,22 @@ impl Job {
         File::open(dir)?.sync_all()?;
         Ok(())
     }
+    /// 无法记录结果时停止新的交付，已交付的成品保留现场等待核对。
+    fn stop(&mut self) {
+        for i in &mut self.children {
+            if let Some((c, _)) = &i.active {
+                c.cancel();
+            }
+        }
+    }
     fn tick(&mut self, dir: &Path) -> Result<()> {
         let mut changed = false;
         for i in &mut self.children {
             changed |= i.tick()?
         }
-        if changed {
-            self.save(dir)?
+        if changed && let Err(e) = self.save(dir) {
+            self.stop();
+            return Err(e);
         }
         if self.paused
             || self.children.iter().any(|i| i.status == "running")
@@ -407,19 +474,28 @@ impl Job {
         let Some(idx) = self.children.iter().position(|i| {
             i.status == "queued"
                 && !self.children.iter().any(|other| {
-                    matches!(other.status.as_str(), "conflict" | "password")
-                        && i.plan.dest.is_some()
-                        && other.plan.dest == i.plan.dest
+                    matches!(other.status.as_str(), "conflict" | "password") && i.overlaps(other)
                 })
         }) else {
             return Ok(());
+        };
+        let item_id = self.children[idx].id;
+        let log = match journal::open(dir, &self.job_id, item_id) {
+            Ok(log) => log,
+            Err(e) => {
+                // 单项无法建立交付记录时只终止该项，不拖垮整个后台任务。
+                let i = &mut self.children[idx];
+                i.status = "failed".into();
+                i.error = Some(format!("无法建立交付记录：{}", e.message));
+                self.save(dir)?;
+                return Ok(());
+            }
         };
         self.children[idx].status = "running".into();
         self.save(dir)?;
         let i = &mut self.children[idx];
         let plan = i.plan.clone();
         let pass = i.password.take();
-        let log = journal::open(dir, &self.job_id, i.id)?;
         let c = Control::default();
         let control = c.clone();
         i.active = Some((
@@ -434,6 +510,138 @@ impl Job {
     }
 }
 type Store = BTreeMap<String, Job>;
+const SCAN_LIMIT: usize = 200_000;
+struct ScanEntry {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    ctime: [i64; 2],
+}
+/// 用目录描述符逐层打开目标目录，不跟随链接，只登记普通文件的身份和路径摘要。
+fn scan_files(
+    root: &Path,
+    recursive: bool,
+) -> (HashMap<String, ScanEntry>, HashMap<(u64, u64), String>) {
+    let mut by_path = HashMap::new();
+    let mut by_inode = HashMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = HashSet::new();
+    let mut seen = 0;
+    while let Some(path) = stack.pop() {
+        let Ok(guard) = DirGuard::take(&path, false) else {
+            continue;
+        };
+        let Ok(dir) = guard.leaf().metadata() else {
+            continue;
+        };
+        if !visited.insert((dir.dev(), dir.ino())) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(guard.anchor()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > SCAN_LIMIT {
+                return (by_path, by_inode);
+            }
+            let Ok(m) = entry.metadata() else { continue };
+            let child = path.join(entry.file_name());
+            if recursive && m.is_dir() && m.dev() == dir.dev() {
+                stack.push(child);
+                continue;
+            }
+            if !m.is_file() {
+                continue;
+            }
+            let Some(text) = child.to_str() else { continue };
+            let hash = name_id(text);
+            by_inode.insert((m.dev(), m.ino()), hash.clone());
+            by_path.insert(
+                hash,
+                ScanEntry {
+                    path: child,
+                    device: m.dev(),
+                    inode: m.ino(),
+                    bytes: m.len(),
+                    ctime: [m.ctime(), m.ctime_nsec()],
+                },
+            );
+        }
+    }
+    (by_path, by_inode)
+}
+fn scan_root(plan: &Plan) -> Option<PathBuf> {
+    match &plan.op {
+        Operation::Extract { .. } => plan.dest.clone(),
+        // 创建时成品卷发布在目标包的父目录。
+        Operation::Create { .. } => plan
+            .dest
+            .as_ref()
+            .and_then(|d| d.parent())
+            .map(Path::to_path_buf),
+        Operation::Test => None,
+    }
+}
+struct Recovered {
+    confirmed: usize,
+    review: Vec<String>,
+    unresolved: usize,
+}
+/// 按交付清单和实际成品核对：确认原地发布且未变化的成品，其余列为待复核。
+fn reconcile(
+    rows: &[journal::Row],
+    files: &HashMap<String, ScanEntry>,
+    inodes: &HashMap<(u64, u64), String>,
+) -> Recovered {
+    let mut published: HashMap<&str, (u64, u64, u64, [i64; 2])> = HashMap::new();
+    let mut intents: HashSet<&str> = HashSet::new();
+    for r in rows {
+        if r.event == "published" {
+            published.insert(&r.target_sha256, (r.device, r.inode, r.bytes, r.ctime));
+        } else {
+            intents.insert(&r.target_sha256);
+        }
+    }
+    let mut out = Recovered {
+        confirmed: 0,
+        review: Vec::new(),
+        unresolved: 0,
+    };
+    for (hash, (dev, ino, bytes, ctime)) in &published {
+        match files.get(*hash) {
+            Some(e)
+                if e.device == *dev
+                    && e.inode == *ino
+                    && e.bytes == *bytes
+                    && e.ctime == *ctime =>
+            {
+                out.confirmed += 1;
+            }
+            // 目标位置还在但内容或身份已变，需要人工复核。
+            Some(e) => out.review.push(e.path.display().to_string()),
+            None => match inodes.get(&(*dev, *ino)).and_then(|h| files.get(h)) {
+                // 文件还在但已不在原位置，不算原地成品。
+                Some(e) => out.review.push(e.path.display().to_string()),
+                None => out.unresolved += 1,
+            },
+        }
+    }
+    for h in intents {
+        if !published.contains_key(h) {
+            if let Some(e) = files.get(h) {
+                out.review.push(e.path.display().to_string());
+            } else {
+                out.unresolved += 1;
+            }
+        }
+    }
+    out.review.sort();
+    out.review.dedup();
+    out
+}
+
 fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> Result<Value> {
     if r.version != 1 {
         return Err(Error::invalid("协议版本不兼容"));
@@ -447,12 +655,13 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
     let mut attempt = 1;
     if r.action == "clear" {
         let j = db.get(&r.id).ok_or_else(|| Error::invalid("任务不存在"))?;
-        if j.status() != "completed" {
-            return Err(Error::invalid("只能清除已完成记录"));
+        if j.children.iter().any(Item::pending) {
+            return Err(Error::invalid("只能清除已结束的记录"));
         }
         fs::remove_file(dir.join(format!("{}.json", j.job_id)))?;
         for i in &j.children {
-            let _ = fs::remove_file(dir.join(format!("{}-{}.delivery", j.job_id, i.id)));
+            // 只清理任务记录和交付清单，绝不删除已产出的成品。
+            let _ = fs::remove_file(journal::path(dir, &j.job_id, i.id));
         }
         File::open(dir)?.sync_all()?;
         db.remove(&r.id);
@@ -528,6 +737,8 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                 result: Value::Null,
                 bytes: 0,
                 active: None,
+                review: Vec::new(),
+                scope: Default::default(),
             })
             .collect();
         let j = Job {
@@ -614,7 +825,11 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
         }
         _ => return Err(Error::invalid("不支持的任务命令")),
     }
-    j.save(dir)?;
+    if let Err(e) = j.save(dir) {
+        // 记录失败时停止新的交付，恢复后按实际身份核对已交付成品。
+        j.stop();
+        return Err(e);
+    }
     Ok(j.view())
 }
 fn serve(mut s: UnixStream, db: &mut Store, dir: &Path) -> Result<()> {
@@ -662,31 +877,62 @@ pub fn worker() -> Result<()> {
         if !entry.file_type()?.is_file() || entry.path().extension() != Some("json".as_ref()) {
             continue;
         }
-        let mut job: Job =
-            serde_json::from_reader(File::open(entry.path())?.take(32 * 1024 * 1024))
-                .map_err(|_| Error::invalid("任务记录损坏，保留现场"))?;
+        // 无法解析或版本不符的记录保留原文件并跳过，避免单条损坏拖垮整个任务库。
+        let parsed = File::open(entry.path()).and_then(|f| {
+            serde_json::from_reader::<_, Job>(f.take(32 * 1024 * 1024)).map_err(io::Error::other)
+        });
+        let mut job = match parsed {
+            Ok(job) => job,
+            Err(_) => continue,
+        };
         if job.job_id.len() != 32
             || !job.job_id.bytes().all(|b| b.is_ascii_hexdigit())
             || job.version != 1
             || entry.file_name() != format!("{}.json", job.job_id).as_str()
         {
-            return Err(Error::invalid("任务版本或标识错误"));
+            continue;
         }
         let mut changed = false;
         for i in &mut job.children {
+            let log = journal::path(&dir, &job.job_id, i.id);
+            let recorded = log.symlink_metadata().is_ok_and(|m| m.len() > 0);
             if i.status == "password" {
                 i.request_id = Some(random()?);
-                changed = true
-            } else if i.pending() {
-                let log = dir.join(format!("{}-{}.delivery", job.job_id, i.id));
-                if log.symlink_metadata().is_ok_and(|m| m.len() > 0) {
+                changed = true;
+            } else if recorded
+                && (i.pending()
+                    || (i.status == "partial"
+                        && i.error
+                            .as_deref()
+                            .is_some_and(|e| e.starts_with("进程中断："))))
+            {
+                // 依据逐项交付清单和实际文件身份核对，不重放也不覆盖已完成项。
+                let rows = journal::load(&dir, &job.job_id, i.id);
+                let (files, inodes) = scan_root(&i.plan)
+                    .map(|r| scan_files(&r, matches!(i.plan.op, Operation::Extract { .. })))
+                    .unwrap_or_default();
+                let rec = reconcile(&rows, &files, &inodes);
+                i.review = rec.review;
+                if i.pending() {
                     i.status = "partial".into();
-                    i.error = Some("交付期间中断，请核查日志和成品，禁止自动重放".into())
-                } else {
-                    i.status = "interrupted".into();
                 }
+                let error = format!(
+                    "进程中断：已确认交付 {} 项，{} 项待复核",
+                    rec.confirmed,
+                    i.review.len() + rec.unresolved
+                );
+                if i.error.as_deref() != Some(error.as_str()) {
+                    i.error = Some(error);
+                    changed = true;
+                }
+                if i.request_id.is_some() {
+                    i.request_id = None;
+                    changed = true;
+                }
+            } else if i.pending() {
+                i.status = "interrupted".into();
                 i.request_id = None;
-                changed = true
+                changed = true;
             }
         }
         if changed {

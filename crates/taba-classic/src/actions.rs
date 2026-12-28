@@ -456,6 +456,7 @@ impl Ui {
                     "默认压缩格式、等级、冲突处理与预设在两个界面间共享。".into(),
                     Preferences::path().display().to_string(),
                 ];
+                self.rar_probe = None;
                 let status = self.rar_status();
                 d.lines.push(status);
                 d.lines
@@ -493,7 +494,7 @@ impl Ui {
                     ),
                     Field::text(
                         "rar",
-                        "RAR 引擎路径（留空自动）",
+                        "RAR 绝对路径（清空恢复自动，保存后重开复检）",
                         self.prefs
                             .rar_engine
                             .as_ref()
@@ -757,8 +758,31 @@ impl Ui {
                 adv.fields = d.advanced.clone();
                 adv.browse_key = "cache";
                 let caps = format.capabilities(level);
+                let has_recovery = !adv.get("recovery").is_empty();
+                let has_password = !adv.get("pass").is_empty();
+                let unsupported = |name: &str| {
+                    format == Format::Rar
+                        && self.rar_probe.as_ref().is_some_and(|p| p[name] == false)
+                };
                 for field in &mut adv.fields {
                     field.disabled = match field.id {
+                        "pass" if unsupported("password") && !has_password => {
+                            Some("系统 rar 不支持加密内容")
+                        }
+                        "solid" if unsupported("solid") && field.index() == 0 => {
+                            Some("系统 rar 不支持固实压缩")
+                        }
+                        "headers" if unsupported("encrypt_names") && field.index() == 0 => {
+                            Some("系统 rar 不支持加密文件名")
+                        }
+                        "recovery" if unsupported("recovery_record") && !has_recovery => {
+                            Some("系统 rar 不支持恢复记录")
+                        }
+                        "split" | "volume" | "unit"
+                            if unsupported("volumes") && field.index() == 0 =>
+                        {
+                            Some("系统 rar 不支持分卷")
+                        }
                         "dict" if !caps.dictionary && field.index() == 0 => {
                             Some(if format == Format::Rar {
                                 "RAR 不支持自选字典"
@@ -1040,6 +1064,15 @@ impl Ui {
                 self.push(confirm)
             }
             (Sheet::Confirm, Button::Confirm) => {
+                if !self
+                    .dialogs
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|parent| matches!(parent.sheet, Sheet::Delete { .. }))
+                {
+                    return Err(Error::invalid("删除请求已失效，请重新选择条目"));
+                }
                 let operation = self.form_operation()?;
                 self.pop();
                 let sheet = self.pop().unwrap();
@@ -1189,17 +1222,15 @@ pub(crate) fn engine_probe_text(value: &serde_json::Value) -> String {
             .or_else(|| obj.get("error"))
             .or_else(|| obj.get("reason"))
             .and_then(|v| v.as_str());
-        let official = obj.get("official").and_then(|v| v.as_bool());
+
         let mut parts = Vec::new();
         match available {
             Some(true) => parts.push("RAR 引擎可用".to_owned()),
             Some(false) => parts.push("RAR 引擎不可用".to_owned()),
             None => {}
         }
-        match official {
-            Some(true) => parts.push("官方 rar".to_owned()),
-            Some(false) => parts.push("非官方或被覆盖".to_owned()),
-            None => {}
+        if let Some(source) = obj.get("source").and_then(serde_json::Value::as_str) {
+            parts.push(source.to_owned());
         }
         if let Some(v) = version {
             parts.push(v.to_owned());
