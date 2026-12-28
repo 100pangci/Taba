@@ -27,7 +27,7 @@ python3 -I scripts/pty_linux.py "$exe" target/p2/replay scale
 python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 ```
 
-额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。每轮结果以 [Phase 2.5 报告](phase2.5-report.md) 为准。
+额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。
 
 ## Windows Phase 1
 

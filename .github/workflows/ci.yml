@@ -39,8 +39,10 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             python -I scripts/backend.py
           else
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends libarchive-tools
+            if ! command -v 7z >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends p7zip-full
+            fi
             python3 -I scripts/backend.py --windows
           fi
           sha256sum -c .github/engine.sha256
@@ -108,6 +110,12 @@ jobs:
           cargo build --release --workspace --locked
           if ($LASTEXITCODE) { throw 'Release build failed' }
           ./scripts/package.ps1
+          $zip = Get-Item dist/*.zip
+          $out = Join-Path $env:RUNNER_TEMP 'portable-check'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out
+          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate') {
+            if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
+          }
       - name: 保存 Windows 便携包
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

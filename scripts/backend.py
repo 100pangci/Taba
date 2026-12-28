@@ -58,8 +58,11 @@ def prepare(windows):
         dll = engine / "7z.dll"
         if not valid(dll, HASHES[dll]):
             with tempfile.TemporaryDirectory(dir=engine) as tmp:
-                tar = "tar.exe" if os.name == "nt" else "bsdtar"
-                subprocess.run([tar, "-xf", installer, "-C", tmp, dll.name], check=True)
+                if os.name == "nt":
+                    command = ["tar.exe", "-xf", installer, "-C", tmp, dll.name]
+                else:
+                    command = ["7z", "e", installer, f"-o{tmp}", dll.name]
+                subprocess.run(command, check=True)
                 part = Path(tmp) / dll.name
                 if not valid(part, HASHES[dll]):
                     raise ValueError("SHA-256 mismatch: 7z.dll")

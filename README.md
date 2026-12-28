@@ -136,5 +136,5 @@ else { $result.data }
 
 便携版面向 Windows 11 x64，桌面需要可用的 D3D11 设备和中文字形。两个 EXE 共用旁边的 [7-Zip 26.06 引擎与源码](engine/README.md)，不查找系统 7-Zip。无需安装 Python、Rust 或另一个 Taba 程序。可只携带 `taba.exe` 与完整的引擎和许可目录。未注册文件关联、右键菜单或后台服务。
 
-[命令对照](docs/parity.md) · [架构](docs/architecture.md) · [构建与复验](docs/manual.md) · [第三方组件](third-party/README.md)。源码中的 `docs/phase1-report.md` 和 `evidence/` 记录本轮实测范围。未实测平台和操作请以报告为准。
+[命令对照](docs/parity.md) · [架构](docs/architecture.md) · [构建与复验](docs/manual.md) · [第三方组件](third-party/README.md)。验收脚本将本轮结果写入本地 `evidence/`。
 
