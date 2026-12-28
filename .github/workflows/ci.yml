@@ -1,0 +1,127 @@
+name: CI
+on:
+  push:
+  pull_request:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+  schedule:
+    - cron: '21 3 * * 2'
+
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_BUILD_JOBS: '3'
+  PYTHONUTF8: '1'
+  RUST_BACKTRACE: '1'
+
+jobs:
+  quality:
+    name: 格式、引擎完整性与脚本检查
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - &source
+        name: 获取并核对本次事件的精确提交
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git config core.autocrlf false
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sha256sum -c .github/engine.sha256
+      - name: 校验脚本和文档
+        run: |
+          python3 -I scripts/parity.py --check
+          python3 -I -m compileall -q scripts
+          for script in scripts/*.sh; do bash -n "$script"; done
+          git diff --exit-code
+      - run: cargo fmt --all -- --check
+      - run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
+  test:
+    name: 原生测试 / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - *source
+      - &linux
+        name: 准备 Linux GPUI 构建依赖
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev
+      - name: 记录工具链与生成十万条目样本
+        shell: bash
+        run: |
+          rustc -Vv
+          cargo -V
+          python scripts/gpui_data.py
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --no-fail-fast
+      - run: cargo test --locked -p taba-console --no-default-features
+      - run: cargo build --locked -p taba-console --no-default-features
+      - name: Linux 无图形 CLI 回归
+        if: runner.os == 'Linux'
+        run: scripts/verify-linux.sh target/debug/taba
+      - name: Windows 中文 ZIP 与 JSON 契约
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $result = & ./target/debug/taba.exe list 'crates/taba-core/tests/data/打印机驱动.zip' --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or $result.status -ne 'ok' -or $result.schema_version -ne 1) { throw 'ZIP 回归失败' }
+  packages:
+    name: Linux 独立构建与解包复验
+    needs: quality
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - *source
+      - *linux
+      - name: 构建完整包、终端包和精简 CLI
+        run: scripts/build-linux.sh
+      - name: 校验归档、依赖和 CLI 行为
+        run: |
+          scripts/verify-linux.sh dist/*.tar.gz target/phase2-cli/release/taba
+          (cd dist && sha256sum -c ./*.sha256)
+          {
+            printf '### Linux x86_64\n\n```text\n'
+            sha256sum dist/*.tar.gz target/phase2-cli/release/taba
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 失败时输出构建日志末尾
+        if: failure()
+        run: find target/p2 -name '*.log' -type f -exec tail -n 25 {} +
+  status:
+    name: 必需检查
+    if: always()
+    needs: [quality, test, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: 汇总各平台结果
+        env:
+          QUALITY: ${{ needs.quality.result }}
+          TESTS: ${{ needs.test.result }}
+          PACKAGES: ${{ needs.packages.result }}
+        run: |
+          printf '|检查|结果|\n|---|---|\n|格式和完整性|%s|\n|双平台测试|%s|\n|打包|%s|\n' "$QUALITY" "$TESTS" "$PACKAGES" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$QUALITY" == success && "$TESTS" == success ]]
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_EVENT_NAME" != merge_group ]]; then
+            [[ "$PACKAGES" == success ]]
+          fi

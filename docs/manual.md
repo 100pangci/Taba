@@ -1,3 +1,9 @@
+# 持续集成
+
+[CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。公开仓库按事件 SHA 匿名拉取，核对源码包与 DLL 摘要，不保存凭据。仓库转为私有时需要调整拉取方式。
+
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过打包。可在分支规则中选择“必需检查”作为汇总状态。CI 不发布 Release，不上传压缩包，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 依赖，不自动合并。
+
 # Linux 构建与复验
 
 Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。完整、终端、CLI 分开输出；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
