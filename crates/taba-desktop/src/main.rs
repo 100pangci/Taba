@@ -41,6 +41,9 @@ impl Desktop {
         view.ui.poll();
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
+            if std::env::var_os("TABA_UI_PROBE").is_some() {
+                eprintln!("TABA_UI key");
+            }
             let k = &event.keystroke;
             if k.key == "tab"
                 || k.key == "escape"

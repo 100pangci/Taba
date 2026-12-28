@@ -886,6 +886,27 @@ impl Ui {
                 self.queue_sync_dialog();
                 return Ok(true);
             }
+            (Sheet::QueueDetails { job }, Button::ClearRecord) => {
+                let mut confirm = Dialog::new(
+                    Sheet::QueueClear { job: job.clone() },
+                    "清除后台任务记录",
+                    &[Button::Close, Button::Confirm],
+                );
+                confirm.lines = vec![
+                    format!("任务 ID  {job}"),
+                    "清除本任务及全部子项的记录和交付清单，保留源文件与成品。".into(),
+                ];
+                self.push(confirm);
+                return Ok(true);
+            }
+            (Sheet::QueueClear { job }, Button::Confirm) => {
+                let job = job.clone();
+                self.queue_do("clear", &job, "", "", None)?;
+                self.pop();
+                self.pop();
+                self.queue_sync_dialog();
+                return Ok(true);
+            }
             (Sheet::QueueRetry { job, child }, Button::Confirm) => {
                 let job = job.clone();
                 let child = child.clone();
@@ -977,6 +998,18 @@ impl Ui {
             (Sheet::Add { .. } | Sheet::Extract { .. }, Button::Ok)
             | (Sheet::ConfirmOverwrite, Button::Overwrite) => {
                 let op = self.form_operation()?;
+                // 设置页的缓存可能已过期。提交前重新检查，失败时保留表单。
+                #[cfg(target_os = "linux")]
+                if let Operation::Create(_, _, options) = &op
+                    && options.format == Format::Rar
+                {
+                    let probe = taba_core::rar::probe();
+                    let available = probe["create"].as_bool() == Some(true);
+                    self.rar_probe = Some(probe);
+                    if !available {
+                        return Err(Error::invalid(self.rar_status()));
+                    }
+                }
                 let background = self
                     .dialogs
                     .iter()

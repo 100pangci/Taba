@@ -19,6 +19,12 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     root=Path(tmp)
     env={**os.environ,'XDG_STATE_HOME':tmp+'/state','XDG_CONFIG_HOME':tmp+'/config','HOME':tmp,'XDG_RUNTIME_DIR':tmp+'/run'}
     (root/'run').mkdir()
+    if os.environ.get('TABA_TEST_MANAGER')=='1':
+        # 仅向隔离运行目录暴露当前用户管理器的套接字。
+        endpoint=Path(os.environ['XDG_RUNTIME_DIR'])/'systemd/private'
+        if not endpoint.is_socket() or endpoint.stat().st_uid!=os.getuid():raise RuntimeError('无同 UID 用户管理器')
+        (root/'run/systemd').mkdir()
+        (root/'run/systemd/private').symlink_to(endpoint)
     secret=secrets.token_hex(16).encode()
     def cli(*args,codes=(0,)):
         p=sp.run([exe,*args,'--json'],cwd=tmp,env=env,input=secret+b"\n" if "--password-stdin" in args else b"",capture_output=True,timeout=30)
@@ -92,7 +98,15 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
         time.sleep(.15)
     # user@UID.service 同时也是普通桌面进程的祖先，仅检查叶 unit。
     group=Path(f'/proc/{worker_pid()}/cgroup').read_text().strip().rsplit('/',1)[-1]
-    manager='systemd' if group.startswith('run-') and group.endswith('.service') else 'independent'
+    pid=worker_pid()
+    parent=int(next(line.split()[1] for line in Path(f'/proc/{pid}/status').read_text().splitlines() if line.startswith('PPid:')))
+    unit_pid=None
+    if group.endswith('.service'):
+        result=sp.run(['systemctl','--user','show',group,'-p','MainPID','--value'],capture_output=True,text=True,timeout=5)
+        if result.returncode==0 and result.stdout.strip().isdigit():unit_pid=int(result.stdout)
+    manager='systemd' if unit_pid==pid else 'independent'
+    if os.environ.get('TABA_TEST_MANAGER')=='1' and manager!='systemd':raise RuntimeError('未进入独立服务')
+    hosting=dict(pid=pid,parent=parent,unit_pid=unit_pid,leaf=group if manager=='systemd' else '非独立用户服务')
     (root/'note').write_bytes(b'sample')
     cli('create','locked.7z','note','--password-stdin','--encrypt-names')
     locked=cli('test','locked.7z','--background')['job_id']
@@ -208,4 +222,4 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     assert worker_pid()==alive
     for p in (root/'state').rglob('*'):
         if p.is_file():assert secret not in p.read_bytes()
-    print(json.dumps({'manager':manager,'rar_write':'interrupted','password':'renewed','partial_files':len(kept),'operation':'test','entries':1536,'bytes':[first,stopped,stopped,after],'pause_seconds':.35,'cancel_seconds':delay,'concurrent_submit':'one job','worker_crash':'interrupted','retry':'completed','delivery_reconcile':f'{len(kept)} kept, {len(review)} to review','truncated_log':'tolerated','unknown_version':'skipped, original kept','double_answer':'one accepted','unwritable_state':'submit refused'}))
+    print(json.dumps({'manager':manager,'hosting':hosting,'rar_write':'interrupted','password':'renewed','partial_files':len(kept),'operation':'test','entries':1536,'bytes':[first,stopped,stopped,after],'pause_seconds':.35,'cancel_seconds':delay,'concurrent_submit':'one job','worker_crash':'interrupted','retry':'completed','delivery_reconcile':f'{len(kept)} kept, {len(review)} to review','truncated_log':'tolerated','unknown_version':'skipped, original kept','double_answer':'one accepted','unwritable_state':'submit refused'}))

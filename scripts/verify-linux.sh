@@ -2,6 +2,47 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target/p2
+if [[ ${1:-} == --phase26 ]]; then
+    shift
+    if [[ ${1:-} == --virtual-kwin ]]; then
+        shift
+        # 不切换宿主桌面。隔离显示启动失败时禁止回退到宿主显示。
+        session=$(mktemp -d /tmp/taba-kwin.XXXXXXXX)
+        log=$(mktemp "$PWD/target/p2/kwin.XXXXXXXX")
+        setsid env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DBUS_SESSION_BUS_ADDRESS \
+            HOME="$session" XDG_RUNTIME_DIR="$session" XDG_CONFIG_HOME="$session/config" \
+            XDG_STATE_HOME="$session/state" XDG_CACHE_HOME="$session/cache" \
+            dbus-run-session -- kwin_wayland --virtual --width 1400 --height 900 \
+            --no-lockscreen --socket taba-virtual >"$log" 2>&1 &
+        supervisor=$!
+        cleanup_kwin() {
+            kill -TERM -- "-$supervisor" 2>/dev/null || true
+            wait "$supervisor" 2>/dev/null || true
+            # 等待私有门户释放挂载，避免清理时跨入仍在使用的文件系统。
+            for ((i=0;i<50;i++)); do
+                mountpoint -q "$session/doc" || break
+                sleep .1
+            done
+            if mountpoint -q "$session/doc"; then
+                printf '隔离会话仍挂载，保留目录 %s\n' "$session" >&2
+                return 1
+            fi
+            rm -rf --one-file-system -- "$session"
+        }
+        trap cleanup_kwin EXIT
+        unset DISPLAY WAYLAND_SOCKET
+        export WAYLAND_DISPLAY="$session/taba-virtual" TABA_VIRTUAL_KWIN=1
+        for ((i=0;i<100;i++)); do
+            [[ -S $WAYLAND_DISPLAY ]] && break
+            kill -0 "$supervisor" 2>/dev/null || break
+            sleep .1
+        done
+        [[ -S $WAYLAND_DISPLAY ]] || { printf '隔离显示启动失败，日志 %s\n' "$log" >&2; exit 1; }
+        "${TABA_TEST_PYTHON:-python3}" -I scripts/release25.py --phase26 "$@"
+        exit 0
+    fi
+    exec "${TABA_TEST_PYTHON:-python3}" -I scripts/release25.py --phase26 "$@"
+fi
 if [[ ${1:-} == --phase25 ]]; then
     shift
     python=${TABA_TEST_PYTHON:-python3}
@@ -23,7 +64,7 @@ if [[ $# == 0 ]]; then
     check clippy cargo clippy --locked --workspace --all-targets -- -D warnings
     check tests cargo test --locked --workspace
     check cli-tests cargo test --locked -p taba-console --no-default-features
-    set -- dist/Taba-Phase2.5-linux-*.tar.gz
+    set -- dist/Taba-Phase2.6-linux-*.tar.gz
 fi
 for archive in "$@"; do
     if [[ $archive == *.tar.gz ]]; then

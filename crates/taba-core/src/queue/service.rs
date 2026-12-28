@@ -212,7 +212,13 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
         return Err(Error::invalid("任务协议版本不兼容"));
     }
     if let Some(e) = v["error"].as_str() {
-        return Err(Error::new(Code::Conflict, e));
+        // v1 旧 worker 不带错误码，保留原有冲突响应；写满不能误报为可覆盖冲突。
+        let code = if v["code"] == "space" {
+            Code::Space
+        } else {
+            Code::Conflict
+        };
+        return Err(Error::new(code, e));
     }
     Ok(v["data"].clone())
 }
@@ -442,7 +448,7 @@ impl Job {
     }
     fn save(&self, dir: &Path) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut tmp, self).map_err(io::Error::other)?;
+        serde_json::to_writer(&mut tmp, self).map_err(io::Error::from)?;
         tmp.as_file().sync_all()?;
         tmp.persist(dir.join(format!("{}.json", self.job_id)))
             .map_err(|e| e.error)?;
@@ -502,7 +508,7 @@ impl Job {
         i.active = Some((
             c,
             thread::spawn(move || {
-                journal::scoped(log, || {
+                journal::scoped(log, &control, || {
                     run(&plan, pass.as_ref().map(|s| s.as_str()), &control)
                 })
             }),
@@ -595,12 +601,13 @@ fn reconcile(
     rows: &[journal::Row],
     files: &HashMap<String, ScanEntry>,
     inodes: &HashMap<(u64, u64), String>,
+    remaining: &mut u64,
 ) -> Recovered {
-    let mut published: HashMap<&str, (u64, u64, u64, [i64; 2])> = HashMap::new();
+    let mut published: HashMap<&str, &journal::Row> = HashMap::new();
     let mut intents: HashSet<&str> = HashSet::new();
     for r in rows {
         if r.event == "published" {
-            published.insert(&r.target_sha256, (r.device, r.inode, r.bytes, r.ctime));
+            published.insert(&r.target_sha256, r);
         } else {
             intents.insert(&r.target_sha256);
         }
@@ -610,19 +617,30 @@ fn reconcile(
         review: Vec::new(),
         unresolved: 0,
     };
-    for (hash, (dev, ino, bytes, ctime)) in &published {
+    for (hash, row) in &published {
         match files.get(*hash) {
             Some(e)
-                if e.device == *dev
-                    && e.inode == *ino
-                    && e.bytes == *bytes
-                    && e.ctime == *ctime =>
+                if e.device == row.device
+                    && e.inode == row.inode
+                    && e.bytes == row.bytes
+                    && e.ctime == row.ctime
+                    && row.content_sha256.as_ref().is_some_and(|expected| {
+                        let Some(left) = remaining.checked_sub(row.bytes) else {
+                            return false;
+                        };
+                        *remaining = left;
+                        journal::content(&e.path, &Control::default(), Some(row))
+                            .is_ok_and(|actual| &actual == expected)
+                    }) =>
             {
                 out.confirmed += 1;
             }
             // 目标位置还在但内容或身份已变，需要人工复核。
             Some(e) => out.review.push(e.path.display().to_string()),
-            None => match inodes.get(&(*dev, *ino)).and_then(|h| files.get(h)) {
+            None => match inodes
+                .get(&(row.device, row.inode))
+                .and_then(|h| files.get(h))
+            {
                 // 文件还在但已不在原位置，不算原地成品。
                 Some(e) => out.review.push(e.path.display().to_string()),
                 None => out.unresolved += 1,
@@ -843,7 +861,7 @@ fn serve(mut s: UnixStream, db: &mut Store, dir: &Path) -> Result<()> {
     };
     let response = match handle(r, pass, db, dir) {
         Ok(v) => json!({"version":1,"data":v}),
-        Err(e) => json!({"version":1,"error":e.message}),
+        Err(e) => json!({"version":1,"error":e.message,"code":e.code}),
     };
     send(
         &mut s,
@@ -869,6 +887,8 @@ pub fn worker() -> Result<()> {
             fs::TryLockError::Error(e) => Err(e.into()),
         };
     }
+    // 限制启动期间的额外内容读取，超出预算一律列为待复核。
+    let mut remaining = 128 * 1024 * 1024;
     let mut db = Store::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
@@ -909,7 +929,7 @@ pub fn worker() -> Result<()> {
                 let (files, inodes) = scan_root(&i.plan)
                     .map(|r| scan_files(&r, matches!(i.plan.op, Operation::Extract { .. })))
                     .unwrap_or_default();
-                let rec = reconcile(&rows, &files, &inodes);
+                let rec = reconcile(&rows, &files, &inodes, &mut remaining);
                 i.review = rec.review;
                 if i.pending() {
                     i.status = "partial".into();
@@ -972,4 +992,44 @@ pub fn worker() -> Result<()> {
     }
     fs::remove_file(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn delivery_requires_both_identity_and_content() {
+    let root = tempfile::tempdir().unwrap();
+    let from = root.path().join("source");
+    let to = root.path().join("output");
+    fs::write(&from, b"actual").unwrap();
+    let log = journal::open(root.path(), "sample", 1).unwrap();
+    journal::scoped(log, &Control::default(), || {
+        journal::deliver(&from, &to, || {
+            fs::rename(&from, &to)?;
+            Ok(())
+        })
+    })
+    .unwrap();
+    let mut rows = journal::load(root.path(), "sample", 1);
+    let (files, inodes) = scan_files(root.path(), false);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        reconcile(&rows, &files, &inodes, &mut (1024_u64)).confirmed,
+        1
+    );
+    assert_eq!(reconcile(&rows, &files, &inodes, &mut 0).confirmed, 0);
+    let expected = rows[1].content_sha256.take();
+    for digest in [None, Some("0".repeat(64))] {
+        rows[1].content_sha256 = digest;
+        let result = reconcile(&rows, &files, &inodes, &mut (1024_u64));
+        assert_eq!(result.confirmed, 0);
+        assert_eq!(result.review, [to.display().to_string()]);
+    }
+    rows[1].content_sha256 = expected;
+    fs::write(root.path().join("new"), b"actual").unwrap();
+    fs::rename(root.path().join("new"), &to).unwrap();
+    let (files, inodes) = scan_files(root.path(), false);
+    assert_eq!(
+        reconcile(&rows, &files, &inodes, &mut (1024_u64)).confirmed,
+        0
+    );
 }

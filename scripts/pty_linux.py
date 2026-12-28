@@ -95,6 +95,7 @@ class Terminal:
         self.screen = pyte.Screen(width, height)
         self.stream = pyte.ByteStream(self.screen)
         self.fd, slave = pty.openpty()
+        self.initial_termios = termios.tcgetattr(slave)
         self.resize(width, height)
         self.prefix = prefix or mode
         self.root = root
@@ -129,6 +130,12 @@ class Terminal:
             if b"\x1b[c" in buf:
                 os.write(self.fd, b"\x1b[?1;2c")
             self.stream.feed(buf)
+            if getattr(self,'measure_open',False):
+                screen=self.text_screen()
+                if '正在读取' in screen and not self.loading_at:
+                    self.loading_at=time.monotonic()
+                if '文書 ' in screen and not self.ready_at:
+                    self.ready_at=time.monotonic()
         return '\n'.join(row.rstrip() for row in self.screen.display)
 
     def text_screen(self):
@@ -828,12 +835,23 @@ def tui_scenario(route, n):
 
             def open_large():
                 goto_cwd()
+                start=time.monotonic()
+                a.loading_at=a.ready_at=None
+                a.measure_open=True
                 if mouse:
                     a.open_row('large.zip')
                 else:
                     a.move_to('large.zip')
                     a.key('enter')
                 a.wait_for('文書 ', timeout=90)
+                a.measure_open=False
+                if a.ready_at is None:raise RuntimeError('未观察到大包条目')
+                peak=int(re.search(r'VmHWM:\s*(\d+)',Path(f'/proc/{a.process.pid}/status').read_text())[1])
+                metric=dict(entries=100000,seconds=a.ready_at-start,peak_kib=peak,
+                            loading=None if a.loading_at is None else a.loading_at-start)
+                (output/'scale.json').write_text(json.dumps(metric))
+                checks.update(timing=metric['seconds']>0,memory=peak>0)
+                if a.loading_at and a.loading_at<a.ready_at:checks['saw_loading_indicator']=True
             def up_to_root():
                 goto_cwd()
                 a.wait_for('large.zip')
@@ -915,7 +933,7 @@ def tui_scenario(route, n):
 
                 # 打开大包后立即切回，核对迟到结果不改变位置
                 try:
-                    saw = False
+                    saw = checks.get('saw_loading_indicator',False)
                     if mouse:
                         y = a.find('large.zip', min_y=6)[1]
                         seq = (f'\x1b[<0;10;{y}M\x1b[<0;10;{y}m' * 2 +
@@ -1377,13 +1395,24 @@ def tui_scenario(route, n):
                 a.capture('after-missing')
                 a.wait_for('随机数据.bin')
 
+                # 给快速 ZIP 建包留出真实暂停窗口；不改变此前加密分卷样本。
+                cancel_source = cwd / '取消样本.bin'
+                with cancel_source.open('xb') as stream:
+                    for _ in range(4):
+                        stream.write((cwd / '随机数据.bin').read_bytes())
+                cancel_digest = digest(cancel_source)
+                if mouse:
+                    a.click_text('刷新',max_y=4)
+                else:
+                    a.key('f5')
+                a.wait_for(cancel_source.name)
                 # 4.4 取消新建
                 a.menu(mouse, 2, 3, '取消全选')
                 if mouse:
-                    a.click_mark('随机数据.bin')
+                    a.click_mark(cancel_source.name)
                     a.click_button('添加')
                 else:
-                    a.mark_by_name('随机数据.bin')
+                    a.mark_by_name(cancel_source.name)
                     a.key('f2')
                 a.wait_for('添加到新压缩包')
                 if mouse:
@@ -1407,6 +1436,8 @@ def tui_scenario(route, n):
                     a.click_button('关闭')
                 else:
                     a.key('enter')
+                assert not (cwd / '取消样本.zip').exists()
+                assert digest(cancel_source) == cancel_digest
                 assert not (cwd / '随机数据.zip').exists()
                 assert digest(cwd / '随机数据.bin') == data_sha
                 assert not list(cwd.glob('.taba-*'))

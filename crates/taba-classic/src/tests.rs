@@ -2557,3 +2557,73 @@ fn stress_randomized_delete_cancel_keeps_the_archive_consistent() {
         );
     }
 }
+
+#[test]
+fn queue_clear_binds_finished_parent_and_defaults_to_cancel() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        ui.queue_manager_open = true;
+        ui.push(Dialog::new(
+            Sheet::Tasks,
+            "后台任务",
+            &[Button::Details, Button::Ok],
+        ));
+        for status in ["running", "password", "conflict", "completed"] {
+            ui.queue_jobs = vec![queue_ui::QueueJob {
+                job_id: "original".into(),
+                status: status.into(),
+                children: vec![queue_ui::QueueChild {
+                    id: "1".into(),
+                    status: status.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }];
+            ui.queue_sync_dialog();
+            ui.dialogs.last_mut().unwrap().chosen = 1;
+            ui.press(Button::Details);
+            assert!(
+                !ui.dialogs
+                    .last()
+                    .unwrap()
+                    .buttons
+                    .contains(&Button::ClearRecord)
+            );
+            ui.press(Button::Ok);
+            ui.dialogs.last_mut().unwrap().chosen = 0;
+            ui.press(Button::Details);
+            assert_eq!(
+                ui.dialogs
+                    .last()
+                    .unwrap()
+                    .buttons
+                    .contains(&Button::ClearRecord),
+                status == "completed"
+            );
+            if status == "completed" {
+                ui.queue_jobs[0].job_id = "another".into();
+                ui.press(Button::ClearRecord);
+                let d = ui.dialogs.last().unwrap();
+                assert!(matches!(&d.sheet,Sheet::QueueClear{job} if job=="original"));
+                assert_eq!(d.button(), Some(Button::Close));
+                ui.press(Button::Close);
+                assert!(matches!(
+                    ui.dialogs.last().unwrap().sheet,
+                    Sheet::QueueDetails { .. }
+                ));
+            }
+            ui.press(Button::Ok);
+        }
+        ui.close_dialog();
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn help_identifies_linux_on_both_surfaces() {
+    for terminal in [true, false] {
+        let header = InputCounts::default().header(terminal, true);
+        assert!(header[0].ends_with("Linux x64"));
+    }
+}

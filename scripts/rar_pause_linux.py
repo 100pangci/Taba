@@ -41,7 +41,10 @@ with tempfile.TemporaryDirectory(prefix='taba-pause-') as tmp:
             try:
                 for n in path.read_text().split():
                     proc=Path('/proc')/n
-                    if (proc/'exe').samefile(rar) and (proc/'cmdline').read_bytes().split(b'\0')[1]==b'a':return proc
+                    # 短命探测进程退出时 cmdline 可能已经为空。只接受真正建包的子进程。
+                    if not (proc/'exe').samefile(rar):continue
+                    argv=(proc/'cmdline').read_bytes().split(b'\0')
+                    if argv[1:2]==[b'a'] and b'-v2097152b' in argv:return proc
             except FileNotFoundError:pass
     def state():
         v=cli('jobs','show',job)

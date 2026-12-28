@@ -365,7 +365,18 @@ impl InputCounts {
             _ => "尺寸更新中".to_owned(),
         };
         [
-            format!("Taba {}  •  Windows x64", VERSION),
+            format!(
+                "Taba {VERSION}  •  {} {}",
+                match std::env::consts::OS {
+                    "linux" => "Linux",
+                    "windows" => "Windows",
+                    os => os,
+                },
+                match std::env::consts::ARCH {
+                    "x86_64" => "x64",
+                    arch => arch,
+                }
+            ),
             if terminal {
                 format!(
                     "终端 {size}    鼠标捕获 {}    Ctrl+G 切换",

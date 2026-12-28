@@ -146,6 +146,7 @@ pub enum Button {
     Confirm,
     Clear,
     Refresh,
+    ClearRecord,
     Retry,
     Password,
     Resolve,
@@ -201,6 +202,7 @@ impl Button {
             Self::Confirm => "确认删除",
             Self::Clear => "清空",
             Self::Refresh => "刷新",
+            Self::ClearRecord => "清除记录…",
             Self::Retry => "重试",
             Self::Password => "密码",
             Self::Resolve => "冲突",
@@ -361,6 +363,12 @@ pub enum Sheet {
     QueueResolve {
         job: String,
         request: String,
+    },
+    QueueDetails {
+        job: String,
+    },
+    QueueClear {
+        job: String,
     },
     QueueRetry {
         job: String,

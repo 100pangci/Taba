@@ -690,6 +690,19 @@ impl Ui {
                 }
                 let mut view =
                     Dialog::new(Sheet::Message, "后台任务详情", &[Button::Ok, Button::Copy]);
+                // 只在已结束的父任务详情提供整条记录操作，子项不能代替父任务授权。
+                if row.child_id.is_none()
+                    && matches!(
+                        job.status.as_str(),
+                        "completed" | "cancelled" | "failed" | "interrupted" | "partial"
+                    )
+                    && !job.children.iter().any(|c| pending(&c.status))
+                {
+                    view.sheet = Sheet::QueueDetails {
+                        job: job.job_id.clone(),
+                    };
+                    view.buttons.push(Button::ClearRecord);
+                }
                 view.lines = lines;
                 self.push(view);
                 Ok(true)

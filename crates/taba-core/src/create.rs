@@ -3,7 +3,7 @@ use crate::{
     *,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -31,7 +31,7 @@ fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>
     if paths.is_empty() {
         return Err(Error::invalid("至少选择一个文件或目录"));
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let mut files = Vec::new();
     let mut budget = IndexBudget::default();
     let mut stack = Vec::new();
@@ -61,8 +61,17 @@ fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>
         budget.charge(path.len())?;
         c.check()?;
         relative(&path)?;
-        if !seen.insert(key(&path)) {
-            return Err(Error::new(Code::Ambiguous, "多个来源映射到同一个包内名称").at(path));
+        if let Some(first) = seen.insert(key(&path), files.len()) {
+            let prior: &FileItem = &files[first];
+            return Err(Error::new(
+                Code::Ambiguous,
+                format!(
+                    "来源 {} 与 {} 映射到同一个包内名称，请返回调整选择或更名",
+                    prior.disk.display(),
+                    disk.display()
+                ),
+            )
+            .at(path));
         }
         let (m, source) = stamped_metadata(&disk)?;
         if m.is_dir() {
@@ -403,4 +412,21 @@ pub(crate) fn create_checked(
         Ok(report)
     })
     .map_err(|e| e.space_at(&out))
+}
+
+#[cfg(test)]
+#[test]
+fn duplicate_roots_identify_both_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["one", "two"].map(|name| root.path().join(name).join("same"));
+    for path in &paths {
+        fs::create_dir_all(path).unwrap();
+    }
+    let err = gather(&paths, &root.path().join("out.rar"), &Control::default())
+        .err()
+        .unwrap();
+    assert_eq!(err.code, Code::Ambiguous);
+    for path in paths {
+        assert!(err.message.contains(&path.display().to_string()));
+    }
 }

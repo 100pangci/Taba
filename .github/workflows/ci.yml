@@ -107,20 +107,20 @@ jobs:
         run: scripts/build-linux.sh
       - name: 校验归档、依赖和 CLI 行为
         run: |
-          scripts/verify-linux.sh dist/*.tar.gz target/p25-cli/release/taba
+          scripts/verify-linux.sh dist/*.tar.gz target/p26-cli/release/taba
           (cd dist && sha256sum -c ./*.sha256)
           {
             printf '### Linux x86_64\n\n```text\n'
-            sha256sum dist/*.tar.gz target/p25-cli/release/taba
+            sha256sum dist/*.tar.gz target/p26-cli/release/taba
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: 封装精简 CLI 并保留可执行权限
         run: |
           mkdir -p "$RUNNER_TEMP/Taba-cli/engine"
-          cp target/p25-cli/release/taba "$RUNNER_TEMP/Taba-cli/"
-          cp target/p25-cli/release/engine/7z.so engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$RUNNER_TEMP/Taba-cli/engine/"
+          cp target/p26-cli/release/taba "$RUNNER_TEMP/Taba-cli/"
+          cp target/p26-cli/release/engine/7z.so engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$RUNNER_TEMP/Taba-cli/engine/"
           cp docs/linux.md "$RUNNER_TEMP/Taba-cli/README.md"
-          package=Taba-Phase2.5-linux-x86_64-terminal
+          package=Taba-Phase2.6-linux-x86_64-terminal
           tar -xzf "dist/$package.tar.gz" -C "$RUNNER_TEMP/Taba-cli" --strip-components=1 "$package/third-party"
           test -s "$RUNNER_TEMP/Taba-cli/third-party/TAFFY.txt"
           tar -C "$RUNNER_TEMP" -czf dist/Taba-cli-linux-x86_64.tar.gz Taba-cli
