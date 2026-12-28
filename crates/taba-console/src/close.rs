@@ -26,7 +26,7 @@ mod platform {
             if super::DRAINED.load(Ordering::Acquire) {
                 break;
             }
-            Sleep(10);
+            unsafe { Sleep(10) };
         }
         1
     }

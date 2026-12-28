@@ -19,6 +19,14 @@ fn input_events() -> std::sync::mpsc::Receiver<io::Result<event::Event>> {
     });
     rx
 }
+#[cfg(windows)]
+fn native_event(wait: Duration) -> io::Result<Option<event::Event>> {
+    if event::poll(wait)? {
+        Ok(Some(event::read()?))
+    } else {
+        Ok(None)
+    }
+}
 mod input;
 use crossterm::{
     cursor::{Hide, Show},
