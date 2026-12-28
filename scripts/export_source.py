@@ -18,7 +18,7 @@ from evidence import EVIDENCE, ROOT, acceptance, digest, load, require
 SCRIPTS = """
 accept.ps1 backend.ps1 backend.py bench.py build.ps1 check_crypto.py check_files.py
 check_partial.py common.ps1 console_probes.py console_restore_child.py cross.py
-desktop_bench.py disconnect.py evidence.py export_source.py extra_routes.py
+desktop_bench.py disconnect.py distribution.py evidence.py export_source.py extra_routes.py
 fixtures.py gpui_data.py interactive.py list_probe.py manual.ps1 manual.py
 measurements.py notices.py package.ps1 parity.py pe_audit.py pty_test.py
 range_bench.py replay.html replay.js replay.py requirements.txt route1.py
@@ -173,7 +173,7 @@ def main():
         & stat.FILE_ATTRIBUTE_REPARSE_POINT,
         "输出目录禁止使用链接",
     )
-    output = dist / f"Taba-Phase1-source{tag}.zip"
+    output = dist / f"Taba-source{tag}.zip"
     check = Path(str(output) + ".sha256")
     files = source_files()
     if not args.check:

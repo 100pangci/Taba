@@ -63,7 +63,7 @@ cargo tree --locked -p taba-console -e normal,build
 cargo tree --locked -p taba-console --no-default-features -e normal,build
 ```
 
-打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/Taba-Phase1-windows-x64.zip` 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，另建没有桌面程序和资源的独立终端与精简 CLI 目录。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
+打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/` 下的 Windows 便携 ZIP 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，另建没有桌面程序和资源的独立终端与精简 CLI 目录。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
 
 - `scripts/evidence.py verify` 重新核对源码与锁文件摘要、成功日志、实际 ZIP 和展开的文件、程序与录屏版本、无输入的录屏事件、跨入口结果和 JSON 契约。构建和验收分别生成 `evidence/build/manifest.json` 与 `evidence/verified.json`。记录用于发现混用或过期的证据，不具备数字签名效力。
 - `scripts/verify.ps1 -Exe <路径>` 单独重放 CLI，精简版另加 `-CliOnly`。只有有意迁移输出契约时才用 `-Samples` 重建三份样例。
@@ -147,3 +147,6 @@ foreach ($way in 'gui-mouse','gui-keys','tui-mouse','tui-keys') {
 - 终端测试按键重复、拖出按钮后释放、菜单覆盖、最后一行、缩放至小于 80 × 24 再恢复、`é-😀.txt` 与日文行。从帮助菜单或 F1 查看窗口尺寸和本次会话的按下/松开计数。记录右击一行前后右键的两个数字。只有两个数字都增长才是一次完整事件。用“操作”打开菜单不应增加右键计数。右键由宿主截获时记为该分支未收到事件，另点“操作”。混合路线先用键盘标一行，鼠标勾另一行，F6 后鼠标确认，只能写出两项。
 - 在可复制字段中测试 Ctrl+A、Ctrl+C 和粘贴。口令框不得复制。空闲用 q、F10、Ctrl+C 分别退出，检查主屏、光标、回显、滚动和宿主鼠标选择。在任务运行、暂停、等待冲突和密码时分别取消。打开 10 万条目 ZIP 时点任务或按 F8，取消读取后核对上一个视图，再看任务历史。试选覆盖，先用默认动作返回，验证原文件未改，主动确认后比对哈希。从 F8 的历史列表里单击上一条记录或按 ↓ 和 Enter，查看并复制详情，关闭后核对选中行。另用普通 7z 副本重复包内删除流程，目录后代超过 5 项时核对展开和收起，用 ZIP 的设置密码、确认不一致、修正、错密重试、预览和选取解压检查 AES 往返。不要通过系统任务管理器强制终止来替代正常退出测试。
 
+## 发行包命名
+
+`scripts/distribution.py` 中的 PACKAGES 定义平台、架构和变体。构建和验收使用不带版本的包名，主线推送校验全部包及摘要。推送版本标签时，发布任务将标签插入文件名，并按同一份定义生成下载表。带预发布后缀的标签自动标记为预发布。

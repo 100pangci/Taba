@@ -65,7 +65,9 @@ if [[ $# == 0 ]]; then
     check clippy cargo clippy --locked --workspace --all-targets -- -D warnings
     check tests cargo test --locked --workspace
     check cli-tests cargo test --locked -p taba-console --no-default-features
-    set -- dist/Taba-Phase2.6-linux-*.tar.gz
+    full=$(python3 -I scripts/distribution.py --stem full)
+    terminal=$(python3 -I scripts/distribution.py --stem terminal)
+    set -- "dist/$full.tar.gz" "dist/$terminal.tar.gz"
 fi
 for archive in "$@"; do
     if [[ $archive == *.tar.gz ]]; then

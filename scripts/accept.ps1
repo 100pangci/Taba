@@ -7,7 +7,8 @@ $prevCross=$env:TABA_CROSS_RUN
 try {
   Assert-TabaBackend
   $env:TABA_CROSS_RUN=$null
-  $prefix='Taba-Phase1-windows-x64'
+  $prefix=python -I scripts/distribution.py --stem windows
+  if ($LASTEXITCODE -or !$prefix) { throw 'Missing Windows package name' }
   $zip="dist/$prefix.zip"
   $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
   if ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -cne "$hash  $prefix.zip") {throw '便携包 SHA-256 不符'}

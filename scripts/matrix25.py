@@ -32,7 +32,7 @@ assert len(requirements)==len(flows)==16
 commands=re.findall(r'^\| `([A-Za-z0-9_]+)` \|', (repo/'docs/parity.md').read_text(),re.M)
 assert commands and len(commands)==len(set(commands))
 if strict:
-    import tarfile,platform,subprocess,math
+    import tarfile,subprocess,math
     shared=re.findall(r'^    (\w+),"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
     if len(shared)!=33 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
     requirements[8]+=' 重复来源去重 输出目录不重扫'
@@ -101,7 +101,7 @@ for package in ['full','terminal']:
         continue
     release=read(manifest)
     if strict:
-        name=f'Taba-Phase2.6-linux-{platform.machine()}'+('-terminal' if package=='terminal' else '')
+        name=subprocess.check_output([sys.executable,'-I',repo/'scripts/distribution.py','--stem',package],text=True).strip()
         if release['package']!=name+'.tar.gz':sys.exit(package+'/01-16 错误包')
         with tarfile.open(Path(os.environ.get('TABA_DIST_DIR',repo/'dist'))/release['package']) as tf:
             for entry in ['taba']+(['taba-desktop'] if package=='full' else []):

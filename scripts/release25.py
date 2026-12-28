@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess as sp
 import sys
@@ -23,7 +22,6 @@ parser.add_argument('--phase26',action='store_true')
 args=parser.parse_args()
 if args.suite=='mixed' and (not args.phase26 or args.route or args.scenario):parser.error('混合输入使用单独的 Phase 2.6 专项入口')
 if not __debug__:parser.error('验收禁止使用 Python 优化模式')
-phase='2.6' if args.phase26 else '2.5'
 if args.route and args.route.startswith('gui'):
     if args.package=='terminal':parser.error('独立终端包没有 GUI')
     args.package='full'
@@ -73,7 +71,7 @@ def exercise(label,script,*params,timeout=300,ui=False):
 
 for kind in ('full','terminal'):
     if args.package not in ('both',kind):continue
-    name=f'Taba-Phase{phase}-linux-{platform.machine()}'+('-terminal' if kind=='terminal' else '')
+    name=sp.check_output([sys.executable,'-I',base/'scripts/distribution.py','--stem',kind],text=True).strip()
     package=Path(os.environ.get('TABA_DIST_DIR',base/'dist'))/(name+'.tar.gz')
     digest=sha(package)
     assert Path(str(package)+'.sha256').read_text().split()==[digest,package.name]

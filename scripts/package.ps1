@@ -8,7 +8,8 @@ try {
   Assert-TabaBackend
   python -I scripts/notices.py
   if ($LASTEXITCODE) { throw "License generation failed" }
-  $name='Taba-Phase1-windows-x64'
+  $name=python -I scripts/distribution.py --stem windows
+  if ($LASTEXITCODE -or !$name) { throw 'Missing Windows package name' }
   $dist=Join-Path $TabaRoot 'dist'
   $dest=Join-Path $dist $name
   $archive=Join-Path $dist "$name.zip"

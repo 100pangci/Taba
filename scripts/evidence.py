@@ -12,13 +12,14 @@ import struct
 import zipfile
 from pathlib import Path
 
+from distribution import PACKAGES
 from fixtures import DRIVER, digest
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence"
 BUILD = EVIDENCE / "build"
 ACCEPT = EVIDENCE / "accept"
-NAME = "Taba-Phase1-windows-x64"
+NAME = PACKAGES["windows"].stem()
 BINS = {
     "完整 Taba/taba.exe": "target/release/taba.exe",
     "完整 Taba/taba-desktop.exe": "target/release/taba-desktop.exe",

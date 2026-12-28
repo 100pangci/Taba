@@ -30,11 +30,11 @@ if grep -E 'gpui|wayland-client|x11rb' "$work/tree.log" || grep -E 'gpui|taba-cl
 mkdir "$work/notices"
 cp third-party/TAFFY.txt "$work/notices/"
 log notices env TABA_LINUX_NOTICES="$work/notices" python3 -I scripts/notices.py
-for suffix in '' -terminal; do
-    name=Taba-Phase2.6-linux-$arch$suffix
+for kind in full terminal; do
+    name=$(python3 -I scripts/distribution.py --stem "$kind")
     dir=$work/$name; mkdir -p "$dir/engine"
     src=target/release
-    if [[ -z $suffix ]]; then install -m755 "$src/taba-desktop" "$dir/"; else src=target/p26-terminal/release; fi
+    if [[ $kind == full ]]; then install -m755 "$src/taba-desktop" "$dir/"; else src=target/p26-terminal/release; fi
     install -m755 "$src/taba" "$dir/"
     cp "$src/engine/7z.so" engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$dir/engine/"
     cp -r "$work/notices" "$dir/third-party"
