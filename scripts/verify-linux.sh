@@ -59,6 +59,7 @@ if [[ -f /usr/lib64/libxkbcommon-x11.so.0 && ! -e /usr/lib64/libxkbcommon-x11.so
     export LIBRARY_PATH="$log${LIBRARY_PATH:+:$LIBRARY_PATH}"
 fi
 if [[ $# == 0 ]]; then
+    python3 -I scripts/backend.py
     check fmt cargo fmt --all -- --check
     check check cargo check --locked --workspace --all-targets
     check clippy cargo clippy --locked --workspace --all-targets -- -D warnings

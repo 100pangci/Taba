@@ -1,8 +1,14 @@
+# 准备构建依赖
+
+使用固定的 Rust 1.101.0 和 Python 3.11+。首次直接运行 Cargo 前，在仓库根目录执行 Linux 的 `python3 -I scripts/backend.py` 或 Windows 的 `python -I scripts/backend.py`。常规构建脚本会自动准备。Windows 需要系统 tar.exe。准备脚本按 `.github/engine.sha256` 校验 7-Zip 26.06 源码、许可和 Windows 安装包及 DLL，缺失或损坏的下载会重新获取。安装包缓存于 `.work/download/`，源码与 DLL 缓存在 `engine/`。离线构建前请预热这些文件及 Cargo 缓存。
+
+打包时从 Cargo 锁定依赖生成许可清单、声明和 MPL 源码包，从 rustc 的 sysroot 复制标准库版权页。测试证据保存在本地 `evidence/`、`qa/` 或 `target/`，无需提交。
+
 # 持续集成
 
 [CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。使用固定提交的 checkout 核对源码包与 DLL 摘要，不保存凭据。actionlint 在运行前核验 SHA-256。Rust 依赖缓存仅在推送时写入。
 
-Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过打包。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Linux 完整包、终端包、精简 CLI 及 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Linux 完整包、终端包、精简 CLI 及 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
 
 [安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
@@ -10,7 +16,7 @@ Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精
 
 Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。完整、终端、CLI 分开输出；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
 
-GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。本机只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。三种构建均使用锁文件，精简版部署时需一同复制 `target/p25-cli/release/engine/7z.so`。
+GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。三种构建均使用锁文件，精简版部署时需一同复制 `target/p26-cli/release/engine/7z.so`。
 
 在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，同目录下的 `taba-desktop` 替换 `$gui`。`verify_cases.py` 需要通过兼容性探测的系统 rar 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
 
@@ -21,7 +27,7 @@ python3 -I scripts/pty_linux.py "$exe" target/p2/replay scale
 python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 ```
 
-额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。每轮结果以 [Phase 2.5 报告](phase2.5-report.md) 为准。
+额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。
 
 ## Windows Phase 1
 
@@ -68,7 +74,7 @@ cargo tree --locked -p taba-console --no-default-features -e normal,build
 - `scripts/range_bench.py <便携版 taba.exe>` 以 `scripts/gpui_data.py` 生成的十万条样本测量三种解压范围的显示时间，检查快速切换至仅当前项及关闭表单后的磁盘状态。
 - `scripts/desktop_bench.py` 用程序内部的 GPUI 首帧回调测新进程，测试窗口不抢焦点且自行关闭。`scripts/bench.py` 从 ConPTY 首次含目标行的输出测时间。两者均不清系统缓存，首次样本与后续中位数分开记录。需要冷启动值时，重启测试机，首次启动同版未预热的 EXE 单测一次并单列结果。
 - `scripts/check_partial.py <便携版 taba.exe>` 在独立 ConPTY 中中断 2400 个短文件的提取，对比两条输入路线的退出核对清单、CLI 退出码 130 及实际内容。`scripts/extra_routes.py <便携版 taba.exe>` 另测日期字段异常、清单展开、同名建包重试及 F8 回看。
-- `scripts/measurements.py` 可按最近一次成功验收更新本地报告量化部分，`--check` 只核对数值。非量化部分记录了这次测试机和物理输入条件，复测其他环境时需另行记录。`scripts/parity.py --check` 核对[命令矩阵](parity.md)。`scripts/notices.py` 从锁文件和依赖树生成第三方说明。
+- `python scripts/measurements.py` 根据成功验收生成 `evidence/measurements.md`，添加 `--check` 可复核结果。
 
 ## 为四条实机路线准备独立副本
 

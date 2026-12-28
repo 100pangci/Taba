@@ -4,7 +4,10 @@ param()
 . "$PSScriptRoot/common.ps1"
 Enter-TabaProject
 try {
+  & "$PSScriptRoot/backend.ps1"
   Assert-TabaBackend
+  python -I scripts/notices.py
+  if ($LASTEXITCODE) { throw "License generation failed" }
   $name='Taba-Phase1-windows-x64'
   $dist=Join-Path $TabaRoot 'dist'
   $dest=Join-Path $dist $name
@@ -18,6 +21,8 @@ try {
     'docs/architecture.md'='docs/architecture.md'
     'docs/parity.md'='docs/parity.md'
     'docs/manual.md'='docs/manual.md'
+    'docs/linux.md'='docs/linux.md'
+    'docs/assets/keyboard-extract.png'='docs/assets/keyboard-extract.png'
   }
   foreach($part in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt','README.md'){
     $inputs["engine/$part"]="engine/$part"

@@ -35,7 +35,17 @@ jobs:
       - &integrity
         name: 校验原生引擎
         shell: bash
-        run: sha256sum -c .github/engine.sha256
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -I scripts/backend.py
+          else
+            if ! command -v 7z >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends p7zip-full
+            fi
+            python3 -I scripts/backend.py --windows
+          fi
+          sha256sum -c .github/engine.sha256
       - name: 校验工作流语法、表达式和 Shell 脚本
         run: |
           curl --retry 3 -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/lint.tar.gz"
@@ -79,6 +89,7 @@ jobs:
           rustc -Vv
           cargo -V
           python scripts/gpui_data.py
+      - run: cargo check --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo test --locked -p taba-console --no-default-features
@@ -92,6 +103,41 @@ jobs:
         run: |
           $result = & ./target/debug/taba.exe list 'crates/taba-core/tests/data/打印机驱动.zip' --json | ConvertFrom-Json
           if ($LASTEXITCODE -or $result.status -ne 'ok' -or $result.schema_version -ne 1) { throw 'ZIP 回归失败' }
+      - name: 构建并校验 Windows 便携包
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --workspace --locked
+          if ($LASTEXITCODE) { throw 'Release build failed' }
+          ./scripts/package.ps1
+          $zip = Get-Item dist/*.zip
+          $out = Join-Path $env:RUNNER_TEMP 'portable-check'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out
+          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate') {
+            if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
+          }
+      - name: 保存 Windows 便携包
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Taba-windows-x64-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+      - name: 保存复验记录
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: checks-native-${{ matrix.os }}
+          path: |
+            evidence/pe-imports.json
+            target/p2/verify.*/*.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: 检查工作树
+        shell: bash
+        run: test -z "$(git status --porcelain)"
   packages:
     name: Linux 独立构建与解包复验
     needs: quality
@@ -126,6 +172,17 @@ jobs:
           tar -C "$RUNNER_TEMP" -czf dist/Taba-cli-linux-x86_64.tar.gz Taba-cli
           (cd dist && sha256sum Taba-cli-linux-x86_64.tar.gz > Taba-cli-linux-x86_64.tar.gz.sha256)
           scripts/verify-linux.sh "$RUNNER_TEMP/Taba-cli/taba"
+      - name: 校验发行材料与工作树
+        run: |
+          for file in dist/*.tar.gz; do
+            dir=$(mktemp -d)
+            tar -xzf "$file" -C "$dir" --strip-components=1
+            for part in engine/{7z.so,7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} third-party/{cargo-licenses.tsv,cargo-notices.txt,rust/COPYRIGHT-library.html}; do
+              test -s "$dir/$part"
+            done
+            cmp engine/7z2606-src.tar.xz "$dir/engine/7z2606-src.tar.xz"
+          done
+          test -z "$(git status --porcelain)"
       - name: 保存三个 Linux 构建与 SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -135,6 +192,15 @@ jobs:
             dist/*.tar.gz.sha256
           if-no-files-found: error
           compression-level: 0
+          retention-days: 14
+      - name: 保存复验记录
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: checks-packages
+          path: |
+            target/p2/verify.*/*.json
+          if-no-files-found: warn
           retention-days: 14
       - name: 失败时输出构建日志末尾
         if: failure()

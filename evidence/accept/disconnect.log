@@ -1,9 +1,0 @@
-Taba | python -u scripts/disconnect.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe
-tui-paused disconnected. Exit 0xc000013a, wait result 0, 31.0 ms
-Input hash unchanged. No published output. Remaining staging directories 0
-cli-create disconnected. Exit 0xc000013a, wait result 0, 16.0 ms
-Input hash unchanged. No published output. Remaining staging directories 0
-cli-extract disconnected. Exit 0xc000013a, wait result 0, 32.0 ms
-Input hash unchanged. No published output. Remaining staging directories 0
-Hard stop of dedicated writer. Unpublished stage detected and left intact. Safe notice previewed in TUI. Direct and recursive creates blocked.
-exit=0 elapsed_ms=4149

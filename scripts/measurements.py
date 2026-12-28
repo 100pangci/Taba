@@ -1,4 +1,4 @@
-"""Refresh only the quantitative section of the local Phase 1 report."""
+"""Generate a local report from verified measurements."""
 
 import argparse
 import json
@@ -123,24 +123,31 @@ def table():
         for line in (ACCEPT / "list-large.log").read_text(encoding="utf8").splitlines()
         if line.startswith("{")
     ]
-    before = {
-        d["format"]: d
-        for d in map(
-            json.loads,
-            (EVIDENCE / "cli-before-streaming.jsonl")
-            .read_text(encoding="utf8")
-            .splitlines(),
-        )
-    }
+    baseline = EVIDENCE / "cli-before-streaming.jsonl"
+    before = {}
+    if baseline.is_file():
+        for line in baseline.read_text(encoding="utf8").splitlines():
+            old = json.loads(line)
+            require(old["entries"] == 100000, "CLI 历史基线条目数不匹配")
+            before[old["format"]] = old
+        require(set(before) == {"text", "json"}, "CLI 历史基线不完整")
+    require(sorted(row["format"] for row in after) == ["json", "text"], "CLI 探针不完整")
     for row in after:
-        old = before[row["format"]]
         require(
-            old["entries"] == row["entries"] == 100000
+            row["entries"] == 100000
             and row["binary"] == verified["zip_files"]["taba.exe"],
             "CLI 探针与验收记录不匹配",
         )
+        comparison = ""
+        if before:
+            old = before[row["format"]]
+            comparison = (
+                f"[流式输出前](cli-before-streaming.jsonl) {old['milliseconds']} ms，"
+                f"峰值 {mib(old['peak_bytes'])} MiB。"
+            )
         text.append(
-            f"- CLI 十万条 {row['format']} 单次列举，[流式输出前](../evidence/cli-before-streaming.jsonl) {old['milliseconds']} ms，峰值 {mib(old['peak_bytes'])} MiB。[本轮](../evidence/accept/list-large.log) {row['milliseconds']} ms，峰值 {mib(row['peak_bytes'])} MiB。"
+            f"- CLI 十万条 {row['format']} 单次列举，{comparison}"
+            f"[本轮](accept/list-large.log) {row['milliseconds']} ms，峰值 {mib(row['peak_bytes'])} MiB。"
         )
     text += [
         "",
@@ -154,18 +161,9 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     opts = parser.parse_args()
     acceptance(False)
-    path = ROOT / "docs/phase1-report.md"
-    before = path.read_text(encoding="utf8")
-    head, body = before.split("<!-- measurements:start -->")
-    _, tail = body.split("<!-- measurements:end -->")
-    after = (
-        head
-        + "<!-- measurements:start -->\n"
-        + table()
-        + "\n<!-- measurements:end -->"
-        + tail
-    )
+    path = ROOT / "evidence/measurements.md"
+    after = table() + "\n"
     if opts.check:
-        require(after == before, "报告中的量化数据已过期")
+        require(path.read_text(encoding="utf8") == after, "报告中的量化数据已过期")
     else:
         path.write_text(after, encoding="utf8", newline="\n")

@@ -1,4 +1,0 @@
-Taba | python scripts/list_probe.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe
-{"binary": "506b787cd253f7314742dfe4a887270291f258bb518801978808e371e2d9a59b", "format": "text", "entries": 100000, "milliseconds": 182.9, "peak_bytes": 62300160, "stdout_bytes": 3200081}
-{"binary": "506b787cd253f7314742dfe4a887270291f258bb518801978808e371e2d9a59b", "format": "json", "entries": 100000, "milliseconds": 182.6, "peak_bytes": 62328832, "stdout_bytes": 23189180}
-exit=0 elapsed_ms=1129

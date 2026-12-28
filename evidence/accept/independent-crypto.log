@@ -1,8 +1,0 @@
-Taba | python scripts/check_crypto.py qa/便携 验收 ef2f24e1/精简 CLI/taba.exe
-Rejected empty encrypted input without creating destination parents
-zip-aes AES-256 Store 1 volumes [5243507] ok
-dict LZMA2:20 7zAES:19 1 volumes [5243578] ok
-split LZMA2:6m 6 volumes [1048576, 1048576, 1048576, 1048576, 1048576, 655] ok
-hidden LZMA2:20 7zAES:19 6 volumes [1048576, 1048576, 1048576, 1048576, 1048576, 737] ok
-invalid combinations / empty stdin / leak checks ok
-exit=0 elapsed_ms=5609

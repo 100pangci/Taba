@@ -1,4 +1,0 @@
-Taba | pwsh.exe -NoProfile -NonInteractive -File scripts/verify.ps1 -Exe qa/便携 验收 ef2f24e1/完整 Taba/taba.exe -Run full-ef2f24e1
-<workspace>\qa\full-ef2f24e1
-Taba CLI 41 项通过，测试目录 <workspace>\qa\full-ef2f24e1
-exit=0 elapsed_ms=2561

@@ -16,7 +16,7 @@ from pathlib import Path
 from evidence import EVIDENCE, ROOT, acceptance, digest, load, require
 
 SCRIPTS = """
-accept.ps1 backend.ps1 bench.py build.ps1 check_crypto.py check_files.py
+accept.ps1 backend.ps1 backend.py bench.py build.ps1 check_crypto.py check_files.py
 check_partial.py common.ps1 console_probes.py console_restore_child.py cross.py
 desktop_bench.py disconnect.py evidence.py export_source.py extra_routes.py
 fixtures.py gpui_data.py interactive.py list_probe.py manual.ps1 manual.py
@@ -26,7 +26,7 @@ task_routes.py terminal_edges.py test-replay.cjs test_manual.py verify.ps1
 """
 OTHER = """
 .gitattributes .gitignore
-docs/phase1-report.md evidence/README.md evidence/verified.json
+.github/engine.sha256 evidence/verified.json
 evidence/terminal-replay.html evidence/accept/package.json
 evidence/accept/evidence.log evidence/accept/replay.log evidence/accept/replay-check.log
 tests/samples/conflict.json tests/samples/missing-entry.json tests/samples/success.json
@@ -60,6 +60,7 @@ def local_file(name):
         and p.parts[0]
         in {
             ".cargo",
+            ".github",
             ".gitattributes",
             ".gitignore",
             "Cargo.toml",
