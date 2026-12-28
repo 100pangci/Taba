@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if wins:break
             time.sleep(.08)
         assert wins,'未出现 Taba 窗口'
-        window=wins[0];window.set_input_focus(X.RevertToParent,X.CurrentTime);d.sync();time.sleep(.65)
+        window=wins[0];d.sync();time.sleep(.65)
         geom=window.get_geometry();keys=clicks=0
         def capture(label):
             time.sleep(.32)

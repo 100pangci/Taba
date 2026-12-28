@@ -1,0 +1,30 @@
+{
+  "route": "tui-mouse",
+  "flow": 4,
+  "returncode": 0,
+  "seconds": 56.23,
+  "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+  "result": {
+    "route": "tui-mouse",
+    "scenario": 4,
+    "status": "passed",
+    "host": "isolated PTY",
+    "elf": "7340a7dea183b19f8fab4c148c6854d20da039121e20ee88f5880c6c03b2f3ce",
+    "checks": {
+      "delete_cancel_preserves": true,
+      "delete_confirm_scope": true,
+      "pause_bytes_stable": true,
+      "encrypted_split_volumes": true,
+      "header_encrypted_and_content": true,
+      "wrong_password_retry": true,
+      "conflict_rename": true,
+      "conflict_skip_and_cancel": true,
+      "missing_volume_message": true,
+      "cancel_create_clean": true
+    },
+    "missing": [],
+    "mouse": 83,
+    "keys": 0,
+    "text": 12
+  }
+}

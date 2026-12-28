@@ -139,6 +139,12 @@ impl Stage {
         guard.verify(&self.dir)?;
         Ok(guard.anchor().join(self.leaf(path)?))
     }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn checked_dir(&self) -> Result<&DirGuard> {
+        let guard = self.guard.as_ref().ok_or_else(|| changed(&self.dir))?;
+        guard.verify(&self.dir)?;
+        Ok(guard)
+    }
     pub(crate) fn path(&self) -> &Path {
         &self.dir
     }
@@ -221,7 +227,15 @@ impl Stage {
         Ok(())
     }
     pub(crate) fn publish(&self, from: &Path, to: &Path) -> Result<()> {
-        let apply = || self.publish_inner(from, to);
+        self.publish_to(from, to, None)
+    }
+    pub(crate) fn publish_to(
+        &self,
+        from: &Path,
+        to: &Path,
+        expected: Option<&DirGuard>,
+    ) -> Result<()> {
+        let apply = || self.publish_inner(from, to, expected);
         #[cfg(target_os = "linux")]
         {
             crate::queue::journal::deliver(from, to, apply)
@@ -231,16 +245,16 @@ impl Stage {
             apply()
         }
     }
-    fn publish_inner(&self, from: &Path, to: &Path) -> Result<()> {
+    fn publish_inner(&self, from: &Path, to: &Path, expected: Option<&DirGuard>) -> Result<()> {
         self.seal(from)?;
         let verified = self.open_owned(from, false)?;
         #[cfg(target_os = "linux")]
         {
-            linux::publish(from, to, &verified, None)
+            linux::publish(from, to, &verified, None, expected)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _verified = verified;
+            let _verified = (verified, expected);
             place_new(from, to)
         }
     }
