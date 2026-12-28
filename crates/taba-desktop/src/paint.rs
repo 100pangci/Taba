@@ -1,6 +1,14 @@
 use super::*;
 use gpui_component::{Sizable, input::Input as TextBox};
 use taba_classic::{Decoration, Role, Target, Tile};
+#[cfg(windows)]
+const UI_FONT: &str = "Microsoft YaHei UI";
+#[cfg(windows)]
+const SYMBOL_FONT: &str = "Segoe UI Symbol";
+#[cfg(not(windows))]
+const UI_FONT: &str = "Noto Sans CJK SC";
+#[cfg(not(windows))]
+const SYMBOL_FONT: &str = UI_FONT;
 fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
     let fg = if emphasized { 0x195a97 } else { 0xffffff };
     let bg = if (checked || partial) && !emphasized {
@@ -18,7 +26,7 @@ fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
         .border_1()
         .border_color(rgb(if emphasized { 0xffffff } else { 0x7794af }))
         .bg(rgb(bg))
-        .font_family("Segoe UI Symbol")
+        .font_family(SYMBOL_FONT)
         .text_color(rgb(fg))
         .text_size(px(12.))
         .line_height(px(14.))
@@ -296,7 +304,7 @@ impl Render for Desktop {
             .relative()
             .size_full()
             .overflow_hidden()
-            .font_family("Microsoft YaHei UI")
+            .font_family(UI_FONT)
             .text_size(px(14.))
             .line_height(px(21.))
             .track_focus(&self.focus)

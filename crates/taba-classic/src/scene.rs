@@ -789,7 +789,15 @@ impl Scene {
             })
             .into()
         } else {
-            let action = [Cmd::Extract, Cmd::Add, Cmd::Find]
+            let priority = if b.archive().is_none()
+                && b.pos.marked.is_empty()
+                && b.row().is_some_and(|r| r.dir)
+            {
+                [Cmd::Add, Cmd::Extract, Cmd::Find]
+            } else {
+                [Cmd::Extract, Cmd::Add, Cmd::Find]
+            };
+            let action = priority
                 .into_iter()
                 .find(|cmd| ui.reason(*cmd).is_none())
                 .unwrap_or(Cmd::Help);
@@ -863,6 +871,8 @@ impl Scene {
         let x = x.clamp(0, (self.w - w).max(0));
         let y = y.clamp(0, (self.h - h).max(0));
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
+        let batch = ui.batch_targets();
+        let scan = batch.as_ref().is_some_and(|p| p.len() == 1);
         for (i, cmd) in commands.iter().enumerate() {
             let why = ui.reason(*cmd);
             let hot = i == ui.menu_item;
@@ -876,7 +886,13 @@ impl Scene {
                     (_, _, true) => "·",
                     _ => " ",
                 },
-                cmd.label(),
+                match cmd {
+                    Cmd::Extract if scan => "扫描目录中的压缩包并解压",
+                    Cmd::Test if scan => "扫描目录中的压缩包并测试",
+                    Cmd::Extract if batch.is_some() => "批量解压到",
+                    Cmd::Test if batch.is_some() => "批量测试",
+                    _ => cmd.label(),
+                },
                 why.as_deref().unwrap_or(cmd.displayed_keys(self.terminal))
             );
             self.put(
@@ -1285,8 +1301,9 @@ impl Scene {
             self.text_actions(left + inner, btn_y - line, ed, ui.clipboard.is_some());
         }
         let mut bx = x + w - inset;
+        let manager = matches!(d.sheet, Sheet::Tasks);
         for (i, &b) in d.buttons.iter().enumerate().rev() {
-            let enabled = b.enabled(phase) && (b != Button::Ok || d.range_ready());
+            let enabled = (manager || b.enabled(phase)) && (b != Button::Ok || d.range_ready());
             let is_focused = enabled && d.focus == d.fields.len() + i;
             let mut label = b.name();
             if b == Button::Quit && phase == Some(Phase::Commit) {
@@ -1325,7 +1342,15 @@ impl Scene {
                     _ => label,
                 };
             }
-            if b == Button::Close && matches!(d.sheet, Sheet::ConfirmOverwrite) {
+            if b == Button::Details && matches!(d.sheet, Sheet::Batch { .. }) {
+                label = "逐包调整…";
+            }
+            if b == Button::Confirm && matches!(d.sheet, Sheet::QueueRetry { .. }) {
+                label = "确认重试";
+            }
+            if b == Button::Close
+                && matches!(d.sheet, Sheet::ConfirmOverwrite | Sheet::BatchOverwrite)
+            {
                 label = "返回修改"
             }
             let bw = ((label.width() as i32 + if t { 3 } else { 5 }) * u)

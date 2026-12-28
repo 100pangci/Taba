@@ -1,3 +1,22 @@
+# Linux 构建与复验
+
+Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。完整、终端、CLI 分开输出；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
+
+GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。本机只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。三种构建均使用锁文件，精简版部署时需一同复制 `target/phase2-cli/release/engine/7z.so`。
+
+在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，同目录下的 `taba-desktop` 替换 `$gui`。`verify_cases.py` 需要官方 7.23 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
+
+```bash
+python3 -I scripts/verify_cases.py "$exe"
+python3 -I scripts/pty_linux.py "$exe" target/p2/replay rar
+python3 -I scripts/pty_linux.py "$exe" target/p2/replay scale
+python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
+```
+
+额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。每轮结果以 [Phase 2 报告](phase2-report.md) 为准。
+
+## Windows Phase 1
+
 # Taba 构建与复验手册
 
 普通使用只需解开完整便携 ZIP，参见[上手说明](../README.md)。本手册的命令需从源码根目录运行。全部写入测试都使用本项目的 `qa`，不要拿真实下载或现有压缩包试验。合成的 INF 与 CAT 均为无害文字，禁止运行或安装。

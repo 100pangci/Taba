@@ -1,0 +1,11 @@
+{
+  "Taba-Phase2-linux-x86_64.tar.gz": "1493094a239cca22754a8b1e11b185f2ea4689c33ef75eadad85351aa984a8ed",
+  "Taba-Phase2-linux-x86_64/engine/7z.so": "ebaf68f7d5cbd36daf5447b3b967c1dce21abe7ac1430135fd617b33924a13fc",
+  "Taba-Phase2-linux-x86_64/taba-desktop": "6fce43a5c9f03d03f405609dd664f74b764ffdee21e599a8bcb21d52134f41f2",
+  "Taba-Phase2-linux-x86_64/taba": "aa1abbb41c60fd6e31b4e7a0d311dc78d978a28d9459c74c3654127d860748fd",
+  "Taba-Phase2-linux-x86_64-terminal.tar.gz": "311759f0bb50c9a9eb34b8107691f7077872c12dbedabb625c1384c72da23f9c",
+  "Taba-Phase2-linux-x86_64-terminal/engine/7z.so": "ebaf68f7d5cbd36daf5447b3b967c1dce21abe7ac1430135fd617b33924a13fc",
+  "Taba-Phase2-linux-x86_64-terminal/taba": "32460bbcc3fc7dbc322583cbce35c31c515f8bc8a12c5cc44d3d4042bb4b6999",
+  "cli/taba": "c0229b1b2ee91b5b477b2bede583cd115e764182f4882bf87d3b04de16783e16",
+  "cli/7z.so": "ebaf68f7d5cbd36daf5447b3b967c1dce21abe7ac1430135fd617b33924a13fc"
+}

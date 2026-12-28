@@ -6,11 +6,43 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+const BACKEND_FILE: &str = "engine/7z.dll";
+#[cfg(not(windows))]
+const BACKEND_FILE: &str = "engine/7z.so";
+
+#[cfg(target_os = "linux")]
+pub fn seven_probe() -> serde_json::Value {
+    unsafe extern "C" {
+        fn taba_probe(path: *const std::ffi::c_char) -> u32;
+    }
+    let path = backend_path();
+    let bits = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_or(0, |p| unsafe { taba_probe(p.as_ptr()) });
+    let available = |bit: u32| bits & bit != 0;
+    serde_json::json!({"path":path,"installed": bits != 0,
+        "read":{"zip":available(1),"7z":available(2),"rar":available(4),"rar5":available(8)},
+        "create":{"zip":available(16),"7z":available(32),"rar":false}})
+}
+
 pub fn backend_path() -> PathBuf {
-    std::env::current_exe()
+    let Some(dir) = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("engine/7z.dll")))
-        .unwrap_or_default()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    else {
+        return PathBuf::new();
+    };
+    // Cargo 1.100 的测试程序在 build/<crate>/<hash>/out；只允许当前构建树的固定位置。
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    if let Some(root) = Path::new(env!("OUT_DIR")).ancestors().nth(4)
+        && dir.starts_with(root.join("build"))
+        && dir.ends_with("out")
+        && dir.ancestors().nth(4) == Some(root)
+    {
+        return root.join(BACKEND_FILE);
+    }
+    // 只加载随程序部署的库，不向上搜索可能由其他用户写入的目录。
+    dir.join(BACKEND_FILE)
 }
 #[derive(Default)]
 pub(crate) struct FileItem {
@@ -62,11 +94,15 @@ impl Run<'_> {
         {
             win::execute(self, c)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            unix::execute(self, c)
+        }
+        #[cfg(all(not(windows), not(target_os = "linux")))]
         {
             Err(Error::new(
                 Code::Unsupported,
-                "本版仅提供 Windows x64 的 7-Zip 接口",
+                "本版仅提供 Windows x64 与 Linux 的 7-Zip 接口",
             ))
         }
     }
@@ -217,6 +253,8 @@ mod win {
         level: u32,
         dict: u32,
         headers: u32,
+        volume_count: u32,
+        volume_base: W,
     }
     unsafe extern "C" {
         fn taba_seven(req: *const Request, index: *mut u32) -> i32;
@@ -372,7 +410,14 @@ mod win {
         }
         let dll = disk(&path);
         let password = job.password.map(|s| Zeroizing::new(wide(s)));
-        let target = job.output.map(disk);
+        let output_path = |path: &Path| {
+            #[cfg(target_os = "linux")]
+            if let Some(stage) = job.stage {
+                return stage.engine_path(path).map(|p| disk(&p));
+            }
+            Ok::<_, Error>(disk(path))
+        };
+        let target = job.output.map(output_path).transpose()?;
         let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
         if parts.len() != job.stamps.len() {
             return Err(Error::new(
@@ -388,8 +433,15 @@ mod win {
         let names = job
             .items
             .iter()
-            .map(|i| (disk(&i.disk), wide(&i.path)))
-            .collect::<Vec<_>>();
+            .map(|i| {
+                let file = if job.mode == Mode::Extract {
+                    output_path(&i.disk)?
+                } else {
+                    disk(&i.disk)
+                };
+                Ok((file, wide(&i.path)))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let items = job
             .items
             .iter()
@@ -410,6 +462,13 @@ mod win {
             output: job.output,
             mode: job.mode,
         };
+        let native = matches!(job.format, Format::Rar | Format::Rar5);
+        let base = job
+            .parts
+            .first()
+            .filter(|_| native)
+            .and_then(|p| p.file_name()?.to_str())
+            .map(wide);
         let r = Request {
             dll: dll.as_ptr(),
             password: password.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
@@ -427,7 +486,9 @@ mod win {
                 Format::Rar => 3,
                 Format::Rar5 => 0xcc,
             },
-            part_count: sources.len() as u32,
+            part_count: if native { 1 } else { sources.len() as u32 },
+            volume_count: if native { sources.len() as u32 } else { 0 },
+            volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
             count: items.len() as u32,
             level: job.settings.map_or(5, |o| o.level.number()),
             // The 7-Zip 0d property expects log2(bytes) in VT_UI4.
@@ -458,6 +519,367 @@ mod win {
             12 => (Code::Changed, "来源文件在操作期间发生变化"),
             14 => (Code::Permission, "文件被占用或权限不足"),
             15 => (Code::Space, "目标空间不足"),
+            16 => (Code::MissingVolume, "缺少必需分卷，请核对首卷和后续卷"),
+            17 => (Code::Ambiguous, "引擎实际读取的卷数与候选组不符"),
+            _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
+        };
+        let msg = if index == u32::MAX {
+            text.to_string()
+        } else {
+            format!("{text} (条目 #{})", index + 1)
+        };
+        let object = if job.mode == Mode::Create {
+            job.items.get(index as usize).map(|v| v.disk.as_path())
+        } else {
+            job.parts.first().map(|p| p.as_path())
+        };
+        Err(Error::new(kind, msg).at(object.or(job.output).unwrap_or(&path)))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod unix {
+    use super::*;
+    use std::{
+        ffi::c_void,
+        panic::{AssertUnwindSafe, catch_unwind},
+        ptr,
+        sync::Mutex,
+    };
+    use zeroize::Zeroizing;
+    // Linux wchar_t is UTF-32; the bridge passes code points in a 4-byte slot.
+    type W = *const u32;
+    #[repr(C)]
+    struct Row {
+        path: W,
+        method: W,
+        size: u64,
+        packed: u64,
+        mtime: u64,
+        ctime: u64,
+        atime: u64,
+        index: u32,
+        crc: u32,
+        attributes: u32,
+        flags: u32,
+        path_len: u32,
+    }
+    #[repr(C)]
+    struct FileSpec {
+        disk: W,
+        size: u64,
+        mtime: u64,
+        file_index: u64,
+        volume: u32,
+    }
+    impl FileSpec {
+        fn new(disk: W, size: u64, mtime: u64, id: u128) -> Self {
+            Self {
+                disk,
+                size,
+                mtime,
+                file_index: id as u64,
+                volume: (id >> 64) as u32,
+            }
+        }
+    }
+    #[repr(C)]
+    struct Item {
+        file: FileSpec,
+        path: W,
+        index: u32,
+        dir: u32,
+    }
+    #[repr(C)]
+    struct Request {
+        dll: W,
+        password: W,
+        target: W,
+        parts: *const FileSpec,
+        items: *const Item,
+        user: *mut c_void,
+        notify: extern "C" fn(*mut c_void, u32, u32, u64) -> i32,
+        row: extern "C" fn(*mut c_void, *const Row) -> i32,
+        created: extern "C" fn(*mut c_void, u32, u32, u64) -> i32,
+        mode: u32,
+        format: u32,
+        part_count: u32,
+        count: u32,
+        level: u32,
+        dict: u32,
+        headers: u32,
+        volume_count: u32,
+        volume_base: W,
+    }
+    unsafe extern "C" {
+        fn taba_seven(req: *const Request, index: *mut u32) -> i32;
+    }
+    struct Context<'a> {
+        c: &'a Control,
+        data: Mutex<Index>,
+        items: &'a [FileItem],
+        test_entries: &'a [Entry],
+        stage: Option<&'a Stage>,
+        output: Option<&'a Path>,
+        mode: Mode,
+    }
+    extern "C" fn created(user: *mut c_void, slot: u32, volume: u32, index: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let ctx = unsafe { &*user.cast::<Context<'_>>() };
+            let path = if slot == u32::MAX {
+                ctx.output
+            } else {
+                ctx.items.get(slot as usize).map(|item| item.disk.as_path())
+            };
+            let (Some(stage), Some(path)) = (ctx.stage, path) else {
+                return 1;
+            };
+            i32::from(
+                stage
+                    .record(path, ((volume as u128) << 64) | u128::from(index))
+                    .is_err(),
+            )
+        }))
+        .unwrap_or(1)
+    }
+    fn wide(s: &str) -> Vec<u32> {
+        s.chars().map(|c| c as u32).chain([0]).collect()
+    }
+    fn disk(p: &Path) -> Vec<u32> {
+        wide(p.to_str().unwrap_or_default())
+    }
+    fn utf32(raw: &[u32]) -> Option<String> {
+        let mut out = String::new();
+        for &c in raw {
+            out.push(char::from_u32(c)?);
+        }
+        Some(out)
+    }
+    fn utf32_lossy(raw: &[u32]) -> String {
+        raw.iter()
+            .map(|&c| char::from_u32(c).unwrap_or('\u{fffd}'))
+            .collect()
+    }
+    extern "C" fn notify(user: *mut c_void, k: u32, i: u32, n: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let ctx = unsafe { &*user.cast::<Context<'_>>() };
+            if matches!(k, 8..=10) {
+                let mut v = ctx.data.lock().unwrap();
+                if k == 8 {
+                    v.headers = true;
+                } else if k == 9 {
+                    v.warnings = n;
+                } else {
+                    v.metadata_lock = true
+                }
+            }
+            ctx.c
+                .update(|p| match k {
+                    1 => p.total = (n > 0 && n != u64::MAX).then_some(n),
+                    2 => p.done = n,
+                    3 => {
+                        let item = match ctx.mode {
+                            Mode::Create => ctx.items.get(i as usize),
+                            _ => ctx
+                                .items
+                                .binary_search_by_key(&i, |v| v.index)
+                                .ok()
+                                .map(|j| &ctx.items[j]),
+                        };
+                        p.item = item
+                            .map(|it| it.path.clone())
+                            .or_else(|| ctx.test_entries.get(i as usize).map(|e| e.path.clone()))
+                            .unwrap_or_else(|| format!("#{}", i + 1));
+                    }
+                    4..=6 => p.bytes = p.bytes.saturating_add(n),
+                    7 => p.items += 1,
+                    _ => (),
+                })
+                .is_err() as i32
+        }))
+        .unwrap_or(1)
+    }
+    extern "C" fn row(user: *mut c_void, raw: *const Row) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let ctx = unsafe { &*user.cast::<Context<'_>>() };
+            let r = unsafe { &*raw };
+            if r.path_len == 0 || r.path_len > 32767 {
+                return 1;
+            }
+            let Some(name) =
+                utf32(unsafe { std::slice::from_raw_parts(r.path, r.path_len as usize) })
+            else {
+                return 1;
+            };
+            if name.contains('\0') {
+                return 1;
+            }
+            let kind = if r.flags & 1 != 0 {
+                Kind::Directory
+            } else {
+                Kind::File
+            };
+            let path = name.replace('\\', "/");
+            let method = if r.method.is_null() {
+                String::new()
+            } else {
+                let mut len = 0;
+                while len < 4096 && unsafe { *r.method.add(len) } != 0 {
+                    len += 1
+                }
+                utf32_lossy(unsafe { std::slice::from_raw_parts(r.method, len) })
+            };
+            let mut index = ctx.data.lock().unwrap();
+            if index
+                .budget
+                .charge(name.len() + path.len() + method.len())
+                .is_err()
+            {
+                return 8;
+            }
+            index.entries.push(Entry {
+                index: r.index,
+                raw_path: name,
+                path,
+                kind,
+                size: (r.size != u64::MAX).then_some(r.size),
+                packed_size: (r.packed != u64::MAX).then_some(r.packed),
+                modified: (r.mtime != 0).then_some(r.mtime),
+                created: (r.ctime != 0).then_some(r.ctime),
+                accessed: (r.atime != 0).then_some(r.atime),
+                crc: (r.flags & 4 != 0).then(|| format!("{:08X}", r.crc)),
+                method,
+                encrypted: r.flags & 2 != 0,
+                link: r.flags & 8 != 0,
+                attributes: r.attributes,
+            });
+            0
+        }))
+        .unwrap_or(1)
+    }
+    pub(super) fn execute(job: &Run<'_>, c: &Control) -> Result<Index> {
+        let path = backend_path();
+        let missing = || {
+            Error::new(
+                Code::MissingEngine,
+                "未找到可用的 7-Zip 引擎，请恢复便携包内的 engine/7z.so",
+            )
+            .at(&path)
+        };
+        if !path.is_absolute() || !path.is_file() {
+            return Err(missing());
+        }
+        let lib = disk(&path);
+        let password = job.password.map(|s| Zeroizing::new(wide(s)));
+        let output_path = |path: &Path| {
+            #[cfg(target_os = "linux")]
+            if let Some(stage) = job.stage {
+                return stage.engine_path(path).map(|p| disk(&p));
+            }
+            Ok::<_, Error>(disk(path))
+        };
+        let target = job.output.map(output_path).transpose()?;
+        let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
+        if parts.len() != job.stamps.len() {
+            return Err(Error::new(
+                Code::Changed,
+                "分卷清单已变化，请重新打开压缩包",
+            ));
+        }
+        let sources = parts
+            .iter()
+            .zip(job.stamps)
+            .map(|(p, s)| FileSpec::new(p.as_ptr(), s.size, s.modified.unwrap_or(0), s.id))
+            .collect::<Vec<_>>();
+        let names = job
+            .items
+            .iter()
+            .map(|i| {
+                let file = if job.mode == Mode::Extract {
+                    output_path(&i.disk)?
+                } else {
+                    disk(&i.disk)
+                };
+                Ok((file, wide(&i.path)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let items = job
+            .items
+            .iter()
+            .zip(&names)
+            .map(|(i, (d, p))| Item {
+                file: FileSpec::new(d.as_ptr(), i.size, i.mtime, i.source_id),
+                path: p.as_ptr(),
+                index: i.index,
+                dir: i.dir as u32,
+            })
+            .collect::<Vec<_>>();
+        let ctx = Context {
+            c,
+            data: Mutex::default(),
+            items: job.items,
+            test_entries: job.test_entries,
+            stage: job.stage,
+            output: job.output,
+            mode: job.mode,
+        };
+        let native = matches!(job.format, Format::Rar | Format::Rar5);
+        let base = job
+            .parts
+            .first()
+            .filter(|_| native)
+            .and_then(|p| p.file_name()?.to_str())
+            .map(wide);
+        let r = Request {
+            dll: lib.as_ptr(),
+            password: password.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+            target: target.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+            parts: sources.as_ptr(),
+            items: items.as_ptr(),
+            user: ptr::from_ref(&ctx).cast_mut().cast(),
+            notify,
+            row,
+            created,
+            mode: job.mode as u32,
+            format: match job.format {
+                Format::Zip => 1,
+                Format::Seven => 7,
+                Format::Rar => 3,
+                Format::Rar5 => 0xcc,
+            },
+            part_count: if native { 1 } else { sources.len() as u32 },
+            volume_count: if native { sources.len() as u32 } else { 0 },
+            volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+            count: items.len() as u32,
+            level: job.settings.map_or(5, |o| o.level.number()),
+            dict: job
+                .settings
+                .and_then(|s| s.dictionary)
+                .map_or(0, u64::ilog2),
+            headers: job.settings.is_some_and(|s| s.encrypt_names) as u32,
+        };
+        let mut index = u32::MAX;
+        let code = unsafe { taba_seven(&r, &mut index) };
+        c.check()?;
+        let (kind, text) = match code {
+            0 => return Ok(ctx.data.into_inner().unwrap()),
+            1 => return Err(Error::cancelled()),
+            2 => (Code::PasswordRequired, "需要密码，请输入后重试"),
+            3 => (Code::WrongPassword, "密码错误或加密数据损坏，请核对后重试"),
+            4 => (Code::Corrupt, "数据或校验码损坏，请检查源文件"),
+            5 => (Code::Unsupported, "引擎不支持此压缩方法"),
+            6 => return Err(missing()),
+            7 => (
+                Code::InvalidOption,
+                "7-Zip 拒绝了参数组合，请检查格式、字典及密码",
+            ),
+            8 => (Code::Limit, "超出内存、条目数量或输出大小限制"),
+            11 => (Code::UnsafePath, "文件名无法安全解析或含有重解析点"),
+            12 => (Code::Changed, "来源文件在操作期间发生变化"),
+            14 => (Code::Permission, "文件被占用或权限不足"),
+            15 => (Code::Space, "目标空间不足"),
+            16 => (Code::MissingVolume, "缺少必需分卷，请核对首卷和后续卷"),
+            17 => (Code::Ambiguous, "引擎实际读取的卷数与候选组不符"),
             _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
         };
         let msg = if index == u32::MAX {

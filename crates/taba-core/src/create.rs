@@ -4,7 +4,7 @@ use crate::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
+    fs,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -121,6 +121,10 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
     if existing(out)?.is_some() {
         return Err(Error::conflict(out));
     }
+    #[cfg(target_os = "linux")]
+    if Format::for_path(out) == Some(Format::Rar) {
+        return rar::check_names(out, c);
+    }
     // The base name is claimed by the whole 7z set. Do not let a
     // concurrently created single archive shadow already published parts.
     if !split && Format::for_path(out) != Some(Format::Seven) {
@@ -159,13 +163,13 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
 /// create_new never opens a pre-existing file and Windows removes our lock when
 /// its only handle is closed, even if the process is interrupted.
 #[cfg(windows)]
-fn claim_parts(out: &Path) -> Result<File> {
+fn claim_parts(out: &Path) -> Result<fs::File> {
     use sha2::{Digest, Sha256};
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::*;
     let hash = Sha256::digest(key(&out.file_name().unwrap().to_string_lossy()));
     let lock = out.with_file_name(format!(".taba-{hash:x}.lock"));
-    File::options()
+    fs::File::options()
         .create_new(true)
         .write(true)
         .share_mode(0)
@@ -248,38 +252,52 @@ pub fn create(
         ));
     }
     check_space(&parent, total.saturating_add(65536)).map_err(|e| e.space_at(&out))?;
+    #[cfg(target_os = "linux")]
+    let parent_id = stamp(&parent)?.id;
     // Compress and verify on the same volume without creating any missing
     // destination directories. Revalidate every ancestor when publishing.
     Stage::write(&parent, |tmp| {
-        let stage = tmp.path().join(format!("taba.{}", opts.format.extension()));
-        c.stage("压缩", Some(total))?;
         let password = opts.password.as_ref().map(|s| s.as_str());
-        Run {
-            mode: Mode::Create,
-            format: opts.format,
-            items: &files,
-            parts: &[],
-            stamps: &[],
-            test_entries: &[],
-            password,
-            output: Some(&stage),
-            stage: Some(tmp),
-            settings: Some(opts),
-        }
-        .execute(c)?;
-        tmp.seal(&stage)?;
-        confirm_sources(&files, c)?;
-        let parts = if let Some(v) = opts.volume {
-            split_volumes(tmp, &stage, v, c)?
+        let parts = if opts.format == Format::Rar {
+            #[cfg(target_os = "linux")]
+            {
+                rar::encode(tmp, &files, opts, c)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(Error::new(Code::Unsupported, "此平台暂不能创建 RAR"));
+            }
         } else {
-            vec![stage]
+            let stage = tmp.path().join(format!("taba.{}", opts.format.extension()));
+            c.stage("压缩", Some(total))?;
+            Run {
+                mode: Mode::Create,
+                format: opts.format,
+                items: &files,
+                parts: &[],
+                stamps: &[],
+                test_entries: &[],
+                password,
+                output: Some(&stage),
+                stage: Some(tmp),
+                settings: Some(opts),
+            }
+            .execute(c)?;
+            tmp.seal(&stage)?;
+            confirm_sources(&files, c)?;
+            if let Some(v) = opts.volume {
+                split_volumes(tmp, &stage, v, c)?
+            } else {
+                vec![stage]
+            }
         };
+        confirm_sources(&files, c)?;
         let a = list(&parts[0], password, c)?;
         let wanted = files
             .iter()
             .map(|v| (&*v.path, (v.dir, v.size)))
             .collect::<HashMap<_, _>>();
-        if a.format != opts.format
+        if !(a.format == opts.format || (opts.format == Format::Rar && a.format == Format::Rar5))
             || a.warnings != 0
             || a.entries.len() != wanted.len()
             || a.entries
@@ -321,11 +339,22 @@ pub fn create(
         // Existing destination directories can be large. Keep the final
         // sibling scan cancellable there. For a new directory its creation
         // already belongs to the non-interruptible publication step.
+        #[cfg(target_os = "linux")]
+        if stamp(&parent)?.id != parent_id {
+            return Err(Error::new(Code::Changed, "输出目录已被替换").at(&parent));
+        }
         let new_dir = parent != dir;
         if new_dir {
             c.commit()?;
         }
         let _guard = DirGuard::take(dir, new_dir)?;
+        #[cfg(target_os = "linux")]
+        let _group = {
+            let f = fs::File::open(dir)?;
+            f.try_lock()
+                .map_err(|_| Error::new(Code::Conflict, "目标目录已有任务正在提交").at(dir))?;
+            f
+        };
         #[cfg(windows)]
         let _group = if opts.format == Format::Seven {
             Some(claim_parts(&out)?)
@@ -338,7 +367,14 @@ pub fn create(
         }
         // First volume is published last. New targets can never replace other files.
         for (i, part) in parts.iter().enumerate().rev() {
-            let target = if opts.volume.is_some() {
+            let target = if opts.format == Format::Rar && opts.volume.is_some() {
+                let suffix = part
+                    .file_name()
+                    .and_then(|p| p.to_str())
+                    .and_then(|s| s.strip_prefix("taba."))
+                    .ok_or_else(|| Error::invalid("RAR 卷名不符合预期"))?;
+                out.with_extension(suffix)
+            } else if opts.volume.is_some() {
                 dir.join(format!("{name}.{:03}", i + 1))
             } else {
                 out.clone()

@@ -3,10 +3,13 @@ use taba_core::*;
 fn setup() -> tempfile::TempDir {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let dll = backend_path();
-        std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
-        if !dll.exists() {
-            std::fs::copy("../../engine/7z.dll", dll).unwrap();
+        #[cfg(windows)]
+        {
+            let dll = backend_path();
+            std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
+            if !dll.exists() {
+                std::fs::copy("../../engine/7z.dll", dll).unwrap();
+            }
         }
         std::fs::create_dir_all("../../qa").unwrap();
     });

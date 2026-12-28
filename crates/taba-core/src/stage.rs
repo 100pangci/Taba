@@ -1,10 +1,9 @@
 //! One flat, exclusively named scratch directory per transaction.
 //! A random name alone does not authorize recursive deletion. Record each
 //! file's identity on the handle that created it. Never follow foreign paths.
-use crate::{
-    extract::{place_new, replace},
-    *,
-};
+#[cfg(not(target_os = "linux"))]
+use crate::extract::place_new;
+use crate::{extract::replace, *};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -58,12 +57,27 @@ impl Stage {
     }
     fn open(base: &Path) -> Result<Self> {
         let _parent = DirGuard::take(base, false)?;
-        let dir = tempfile::Builder::new()
+        #[cfg(target_os = "linux")]
+        let base_anchor = _parent.anchor();
+        #[cfg(not(target_os = "linux"))]
+        let base_anchor = base;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder
             .prefix(".taba-")
             .rand_bytes(16)
-            .tempdir_in(base)
+            .tempdir_in(base_anchor)
             .map_err(|e| Error::io(e, base))?
             .keep();
+        #[cfg(target_os = "linux")]
+        let dir = {
+            _parent.verify(base)?;
+            base.join(dir.file_name().unwrap())
+        };
         let guard = DirGuard::take(&dir, false)?;
         let id = stamp(&dir)?.id;
         let stage = Self {
@@ -118,6 +132,13 @@ impl Stage {
         }
     }
 
+    /// 将数字输出交给进程内 SDK 时，使用持有到回调结束的目录描述符。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn engine_path(&self, path: &Path) -> Result<PathBuf> {
+        let guard = self.guard.as_ref().ok_or_else(|| changed(path))?;
+        guard.verify(&self.dir)?;
+        Ok(guard.anchor().join(self.leaf(path)?))
+    }
     pub(crate) fn path(&self) -> &Path {
         &self.dir
     }
@@ -138,6 +159,18 @@ impl Stage {
     }
     pub(crate) fn create(&self, path: &Path) -> Result<File> {
         self.leaf(path)?;
+        #[cfg(target_os = "linux")]
+        let f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(self.engine_path(path)?)
+                .map_err(|e| Error::io(e, path))?
+        };
+        #[cfg(not(target_os = "linux"))]
         let f = File::create_new(path).map_err(|e| Error::io(e, path))?;
         self.record(path, file_identity(&f, path)?)?;
         Ok(f)
@@ -145,16 +178,24 @@ impl Stage {
     /// Check the exact handle before changing a time or using bytes for publication.
     pub(crate) fn open_owned(&self, path: &Path, write: bool) -> Result<File> {
         let name = self.leaf(path)?;
-        let mut opts = File::options();
-        opts.read(true).write(write);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::*;
-            opts.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        let f = opts.open(path).map_err(|e| Error::io(e, path))?;
+        #[cfg(target_os = "linux")]
+        let f = linux::open(
+            path,
+            libc::O_NONBLOCK | if write { libc::O_RDWR } else { libc::O_RDONLY },
+        )?;
+        #[cfg(not(target_os = "linux"))]
+        let f = {
+            let mut opts = File::options();
+            opts.read(true).write(write);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::*;
+                opts.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+            }
+            opts.open(path).map_err(|e| Error::io(e, path))?
+        };
         let id = file_identity(&f, path)?;
         let members = self.members.lock().unwrap();
         let m = members.get(name).ok_or_else(|| changed(path))?;
@@ -180,11 +221,41 @@ impl Stage {
         Ok(())
     }
     pub(crate) fn publish(&self, from: &Path, to: &Path) -> Result<()> {
+        let apply = || self.publish_inner(from, to);
+        #[cfg(target_os = "linux")]
+        {
+            crate::queue::journal::deliver(from, to, apply)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            apply()
+        }
+    }
+    fn publish_inner(&self, from: &Path, to: &Path) -> Result<()> {
         self.seal(from)?;
-        let _verified = self.open_owned(from, false)?;
-        place_new(from, to)
+        let verified = self.open_owned(from, false)?;
+        #[cfg(target_os = "linux")]
+        {
+            linux::publish(from, to, &verified, None)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _verified = verified;
+            place_new(from, to)
+        }
     }
     pub(crate) fn swap(&self, from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
+        let apply = || self.swap_inner(from, to, before, saved);
+        #[cfg(target_os = "linux")]
+        {
+            crate::queue::journal::deliver(from, to, apply)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            apply()
+        }
+    }
+    fn swap_inner(&self, from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
         self.leaf(saved)?;
         if existing(saved)?.is_some() {
             return Err(changed(saved));
@@ -193,7 +264,16 @@ impl Stage {
         // read handle before the call and verify the new file ID afterwards.
         self.seal(from)?;
         let expected = self.members.lock().unwrap()[self.leaf(from)?].id;
-        match replace(from, to, before, saved) {
+        #[cfg(target_os = "linux")]
+        let verified = self.open_owned(from, false)?;
+        match replace(
+            from,
+            to,
+            before,
+            saved,
+            #[cfg(target_os = "linux")]
+            &verified,
+        ) {
             Ok(()) if stamp(to).ok().is_some_and(|s| s.id == expected) => {
                 self.record(saved, before.id)
             }
@@ -305,13 +385,17 @@ fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+    linux::remove(path, expected, dir).is_ok()
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn remove_verified(_path: &Path, _expected: u128, _dir: bool) -> bool {
     // No publication or deletion before a platform adapter is implemented.
     false
 }
 
-#[cfg(all(windows, test))]
+#[cfg(all(any(windows, target_os = "linux"), test))]
 mod tests {
     use super::*;
     fn sandbox() -> tempfile::TempDir {
@@ -388,5 +472,105 @@ mod tests {
             fs::read(leftover.join("unknown/data")).unwrap(),
             b"unrelated"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::Barrier,
+        thread,
+    };
+
+    #[test]
+    fn private_stage_rejects_replaced_parent_and_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("out");
+        let outside = root.path().join("untouched");
+        fs::create_dir(&outside).unwrap();
+        fs::create_dir(&target).unwrap();
+        let err = Stage::scratch(root.path(), |st| {
+            assert_eq!(fs::metadata(st.path())?.permissions().mode() & 0o077, 0);
+            let new = st.path().join("new");
+            st.create(&new)?.write_all(b"data")?;
+            st.seal(&new)?;
+            fs::rename(&target, root.path().join("old"))?;
+            symlink(&outside, &target)?;
+            st.publish(&new, &target.join("payload"))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, Code::UnsafePath);
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        let sock = root.path().join("sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert_eq!(stamp(&sock).unwrap_err().code, Code::UnsafePath);
+    }
+
+    #[test]
+    fn read_only_original_is_not_replaced_in_a_writable_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("只读.txt");
+        fs::write(&path, b"keep").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let before = stamp(&path).unwrap();
+        let e = save_sidecar(&path, Some(&before), b"changed").unwrap_err();
+        assert_eq!(e.code, Code::ReadOnly);
+        assert_eq!(stamp(&path).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn never_replace_a_hard_link() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("source");
+        let alias = root.path().join("alias");
+        fs::write(&path, b"preserve").unwrap();
+        fs::hard_link(&path, &alias).unwrap();
+        let before = stamp(&alias).unwrap();
+        let err = save_sidecar(&alias, Some(&before), b"replace").unwrap_err();
+        assert_eq!(err.code, Code::Conflict);
+        assert_eq!(fs::read(&path).unwrap(), b"preserve");
+        assert_eq!(stamp(&alias).unwrap(), before);
+    }
+
+    #[test]
+    fn competing_writers_publish_exactly_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("output");
+        let gate = Barrier::new(2);
+        let writer = |data: &[u8]| {
+            Stage::scratch(root.path(), |st| {
+                let temp = st.path().join("payload");
+                st.create(&temp)?.write_all(data)?;
+                st.seal(&temp)?;
+                gate.wait();
+                st.publish(&temp, &path)
+            })
+        };
+        let (a, b) = thread::scope(|scope| {
+            let a = scope.spawn(|| writer(b"left"));
+            let b = writer(b"right");
+            (a.join().unwrap(), b)
+        });
+        let winner = match (a, b) {
+            (Ok(()), Err(e)) if e.code == Code::Conflict => b"left".to_vec(),
+            (Err(e), Ok(())) if e.code == Code::Conflict => b"right".to_vec(),
+            r => panic!("竞态结果异常：{r:?}"),
+        };
+        assert_eq!(fs::read(&path).unwrap(), winner);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn disk_backslash_is_not_a_separator() {
+        let root = tempfile::tempdir().unwrap();
+        let literal = new_folder(root.path(), r"中文\名称").unwrap();
+        assert!(literal.is_dir());
+        assert!(!root.path().join("中文").exists());
+        save_sidecar(&literal.join("data"), None, b"safe").unwrap();
+        assert_eq!(fs::read(literal.join("data")).unwrap(), b"safe");
     }
 }

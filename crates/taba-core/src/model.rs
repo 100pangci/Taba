@@ -194,12 +194,13 @@ impl Format {
     pub fn capabilities(self, level: Level) -> Capabilities {
         let write = matches!(self, Self::Zip | Self::Seven);
         let seven = self == Self::Seven;
+        let rar = cfg!(target_os = "linux") && self == Self::Rar;
         Capabilities {
-            create: write,
+            create: write || rar,
             delete: write,
             dictionary: seven && level != Level::Store,
-            volumes: seven,
-            header_encryption: seven,
+            volumes: seven || rar,
+            header_encryption: seven || rar,
         }
     }
     pub fn name(self) -> &'static str {
@@ -242,16 +243,19 @@ impl Format {
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Store,
+    Fastest,
     Fast,
     #[default]
     Normal,
+    Good,
     Max,
 }
 impl Level {
     pub fn number(self) -> u32 {
         match self {
             Self::Store => 0,
-            Self::Fast => 1,
+            Self::Fastest | Self::Fast => 1,
+            Self::Good => 7,
             Self::Normal => 5,
             Self::Max => 9,
         }
@@ -259,7 +263,9 @@ impl Level {
     pub fn label(self) -> &'static str {
         match self {
             Self::Store => "存储",
+            Self::Fastest => "最快",
             Self::Fast => "快速",
+            Self::Good => "较好",
             Self::Normal => "标准",
             Self::Max => "最大",
         }
@@ -267,6 +273,8 @@ impl Level {
     pub fn method(self, f: Format) -> &'static str {
         if self == Self::Store {
             "Copy"
+        } else if f == Format::Rar {
+            "RAR"
         } else if f == Format::Seven {
             "LZMA2"
         } else {
@@ -408,12 +416,34 @@ pub struct CreateOptions {
     pub volume: Option<u64>,
     pub password: Option<Secret>,
     pub encrypt_names: bool,
+    pub recovery_percent: Option<u8>,
+    pub cache_dir: Option<PathBuf>,
+    pub solid: bool,
 }
 impl CreateOptions {
     pub fn validate(&self, path: &Path) -> Result<()> {
         let available = self.format.capabilities(self.level);
         if !available.create {
             return Err(Error::new(Code::Unsupported, "仅支持创建 ZIP 或 7z"));
+        }
+        if self.format != Format::Rar
+            && (self.solid
+                || self.recovery_percent.is_some()
+                || self.cache_dir.is_some()
+                || matches!(self.level, Level::Fastest | Level::Good))
+        {
+            return Err(Error::invalid(
+                "固实、恢复记录、缓存目录和最快/较好等级仅用于 RAR",
+            ));
+        }
+        if self
+            .recovery_percent
+            .is_some_and(|n| !(1..=100).contains(&n))
+        {
+            return Err(Error::invalid("RAR 恢复记录限 1–100%，关闭时不传此参数"));
+        }
+        if self.format == Format::Rar && self.volume.is_some_and(|v| v < 65536) {
+            return Err(Error::invalid("RAR 单卷至少为 64 KiB"));
         }
         if path.extension().is_some() && Format::for_path(path) != Some(self.format)
             || crate::is_volume(path)
@@ -435,13 +465,20 @@ impl CreateOptions {
         if let Some(v) = self.volume
             && (!available.volumes || !(1024..=1 << 40).contains(&v))
         {
-            return Err(Error::invalid("分卷仅适用于 7z，单卷范围 1 KiB 至 1 TiB"));
+            return Err(Error::invalid(
+                "仅 7z / RAR 支持分卷，7z 最小 1 KiB，RAR 最小 64 KiB，最大 1 TiB",
+            ));
         }
         if self.encrypt_names && (self.password.is_none() || !available.header_encryption) {
-            return Err(Error::invalid("文件名加密需要 7z 格式并设置密码"));
+            return Err(Error::invalid("文件名加密需要 7z 或 RAR 格式并设置密码"));
         }
         if let Some(p) = &self.password {
             validate_password(p)?;
+            if self.format == Format::Rar && (p.len() > 127 || p.chars().any(char::is_control)) {
+                return Err(Error::invalid(
+                    "RAR 密码不得包含控制字符，UTF-8 最多 127 字节",
+                ));
+            }
             if self.format == Format::Zip
                 && (p.len() > 99 || !p.bytes().all(|b| (32..127).contains(&b)))
             {

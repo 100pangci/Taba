@@ -1,0 +1,700 @@
+//! Linux background job manager (F8). Reads the persistent job service on
+//! every open and while the manager stays visible, so a restarted front end
+//! reconnects to existing jobs instead of keeping a stale local table.
+use crate::*;
+use serde_json::Value as Json;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct QueueChild {
+    pub id: String,
+    pub source: PathBuf,
+    pub dest: Option<PathBuf>,
+    pub status: String,
+    pub request_id: Option<String>,
+    pub error: Option<String>,
+    pub result: Option<Json>,
+    pub stage: Option<String>,
+    pub phase: Option<String>,
+    pub bytes: Option<u64>,
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+    pub rate: Option<f64>,
+    pub elapsed: Option<u64>,
+    pub collision: Option<Json>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct QueueJob {
+    pub job_id: String,
+    pub request_id: Option<String>,
+    pub attempt: u32,
+    pub created: u64,
+    pub status: String,
+    pub children: Vec<QueueChild>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QueueRow {
+    pub job_id: String,
+    pub child_id: Option<String>,
+    pub child_index: Option<usize>,
+    pub status: String,
+    pub request_id: Option<String>,
+    pub source: Option<PathBuf>,
+    pub dest: Option<PathBuf>,
+}
+
+fn path_value(v: Option<&Json>) -> Option<PathBuf> {
+    v.and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+fn str_value(v: Option<&Json>) -> Option<String> {
+    v.and_then(Json::as_str).map(str::to_owned)
+}
+fn u64_value(v: Option<&Json>) -> Option<u64> {
+    v.and_then(Json::as_u64)
+}
+fn id_string(v: Option<&Json>) -> Option<String> {
+    let v = v?;
+    if let Some(s) = v.as_str() {
+        Some(s.to_owned())
+    } else {
+        v.as_u64().map(|n| n.to_string())
+    }
+}
+
+impl QueueChild {
+    fn from_json(v: &Json) -> Option<Self> {
+        let id = id_string(v.get("id"))?;
+        let source = path_value(v.get("source")).unwrap_or_default();
+        let dest = path_value(v.get("dest"));
+        let status = str_value(v.get("status")).unwrap_or_default();
+        Some(Self {
+            id,
+            source,
+            dest,
+            status,
+            request_id: str_value(v.get("request_id")),
+            error: str_value(v.get("error")),
+            result: v.get("result").filter(|r| !r.is_null()).cloned(),
+            stage: str_value(v.get("stage")),
+            phase: str_value(v.get("phase")),
+            bytes: u64_value(v.get("bytes")),
+            done: u64_value(v.get("done")),
+            total: u64_value(v.get("total")),
+            rate: v.get("rate").and_then(Json::as_f64),
+            elapsed: u64_value(v.get("elapsed")),
+            collision: v.get("collision").filter(|r| !r.is_null()).cloned(),
+        })
+    }
+}
+
+impl QueueJob {
+    fn from_json(v: &Json) -> Option<Self> {
+        let job_id = str_value(v.get("job_id"))?;
+        let children = v
+            .get("children")
+            .and_then(Json::as_array)
+            .map(|rows| rows.iter().filter_map(QueueChild::from_json).collect())
+            .unwrap_or_default();
+        Some(Self {
+            job_id,
+            request_id: str_value(v.get("request_id")),
+            attempt: u64_value(v.get("attempt")).unwrap_or(1) as u32,
+            created: u64_value(v.get("created")).unwrap_or(0),
+            status: str_value(v.get("status")).unwrap_or_default(),
+            children,
+        })
+    }
+}
+
+pub(crate) fn status_label(status: &str) -> &str {
+    match status {
+        "queued" => "排队中",
+        "running" => "运行中",
+        "password" => "等待密码",
+        "conflict" => "等待处理冲突",
+        "completed" => "已完成",
+        "cancelled" => "已取消",
+        "failed" => "失败",
+        "interrupted" => "已中断",
+        "partial" => "部分完成",
+        "pausing" => "暂停中",
+        "paused" => "已暂停",
+        "waiting" => "等待确认",
+        other => other,
+    }
+}
+fn pending(status: &str) -> bool {
+    matches!(
+        status,
+        "queued" | "running" | "password" | "conflict" | "pausing" | "paused"
+    )
+}
+fn retryable(status: &str) -> bool {
+    matches!(status, "failed" | "interrupted" | "cancelled" | "partial")
+}
+
+fn state_root() -> Option<PathBuf> {
+    let xdg = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    xdg.or_else(|| home_dir().map(|h| h.join(".local").join("state")))
+}
+fn state_has_jobs() -> bool {
+    let Some(dir) = state_root().map(|s| s.join("taba").join("jobs-v1")) else {
+        return false;
+    };
+    let Ok(rows) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rows.flatten().any(|e| {
+        e.path().extension().is_some_and(|x| x == "json")
+            && e.file_type().is_ok_and(|t| t.is_file())
+    })
+}
+
+fn list_jobs() -> Result<Vec<QueueJob>> {
+    #[cfg(target_os = "linux")]
+    {
+        let v = taba_core::queue::jobs("list", "", "", "", None)?;
+        let rows = v
+            .as_array()
+            .ok_or_else(|| Error::new(Code::Internal, "任务列表格式错误"))?;
+        Ok(rows.iter().filter_map(QueueJob::from_json).collect())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
+    }
+}
+
+fn job_summary(job: &QueueJob) -> String {
+    let mut s = format!(
+        "任务 {}  ·  {}  ·  第 {} 次",
+        job.job_id,
+        status_label(&job.status),
+        job.attempt.max(1)
+    );
+    if let Some(req) = &job.request_id {
+        s.push_str(&format!("  ·  请求 {}", short(req)));
+    }
+    s.push_str(&format!("  ·  {} 项", job.children.len()));
+    s
+}
+fn short(s: &str) -> String {
+    if s.chars().count() > 12 {
+        format!("{}…", s.chars().take(8).collect::<String>())
+    } else {
+        s.to_owned()
+    }
+}
+fn fmt_bytes(n: u64) -> String {
+    size(n)
+}
+fn child_summary(child: &QueueChild) -> String {
+    let dest = child
+        .dest
+        .as_ref()
+        .map(|p| format!(" → {}", p.display()))
+        .unwrap_or_else(|| "  ·  测试".into());
+    let mut s = format!(
+        "    [{}] {}  {}{}",
+        child.id,
+        status_label(&child.status),
+        child.source.display(),
+        dest
+    );
+    if matches!(child.status.as_str(), "running" | "paused" | "pausing") {
+        if let Some(stage) = &child.stage {
+            s.push_str(&format!("  ·  {stage}"));
+        }
+        if let (Some(done), Some(total)) = (child.done, child.total)
+            && total > 0
+        {
+            s.push_str(&format!(
+                "  ·  {:.1}%  {} / {}",
+                done as f64 * 100.0 / total as f64,
+                fmt_bytes(done),
+                fmt_bytes(total)
+            ));
+        } else if let Some(bytes) = child.bytes.filter(|b| *b > 0) {
+            s.push_str(&format!("  ·  {}", fmt_bytes(bytes)));
+        }
+    }
+    if let Some(err) = &child.error {
+        s.push_str(&format!("  ·  {err}"));
+    }
+    if let Some(result) = &child.result
+        && let Some(obj) = result.as_object()
+    {
+        let completed = obj.get("completed").and_then(Json::as_u64).unwrap_or(0);
+        let failed = obj.get("failed").and_then(Json::as_u64).unwrap_or(0);
+        let skipped = obj.get("skipped").and_then(Json::as_u64).unwrap_or(0);
+        s.push_str(&format!(
+            "  ·  完成 {completed} 失败 {failed} 跳过 {skipped}"
+        ));
+    }
+    if child.status == "password" && child.request_id.is_some() {
+        s.push_str("  ·  选择后按“密码”输入");
+    }
+    if child.status == "conflict" && child.request_id.is_some() {
+        s.push_str("  ·  选择后按“冲突”处理");
+    }
+    s
+}
+
+fn build_rows(jobs: &[QueueJob]) -> (Vec<String>, Vec<QueueRow>) {
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    for job in jobs {
+        lines.push(clip(&job_summary(job), 76));
+        rows.push(QueueRow {
+            job_id: job.job_id.clone(),
+            child_id: None,
+            child_index: None,
+            status: job.status.clone(),
+            request_id: None,
+            source: None,
+            dest: None,
+        });
+        for (index, child) in job.children.iter().enumerate() {
+            lines.push(clip(&child_summary(child), 76));
+            rows.push(QueueRow {
+                job_id: job.job_id.clone(),
+                child_id: Some(child.id.clone()),
+                child_index: Some(index),
+                status: child.status.clone(),
+                request_id: child.request_id.clone(),
+                source: Some(child.source.clone()),
+                dest: child.dest.clone(),
+            });
+        }
+    }
+    (lines, rows)
+}
+
+/// Keep one list entry on one row. Wrapping would break the mapping between a
+/// visible line and the job or child it represents.
+fn clip(text: &str, cells: usize) -> String {
+    if text.width() <= cells {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for g in text.graphemes(true) {
+        let w = g.width();
+        if used + w > cells.saturating_sub(1) {
+            break;
+        }
+        out.push_str(g);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+impl Ui {
+    pub(super) fn queue_reconnect(&mut self) {
+        if !cfg!(target_os = "linux") || (!self.queue_started && !state_has_jobs()) {
+            self.queue_jobs.clear();
+            self.queue_error = None;
+            return;
+        }
+        self.queue_started = true;
+        self.queue_fetch();
+    }
+
+    pub(super) fn queue_fetch(&mut self) {
+        match list_jobs() {
+            Ok(jobs) => {
+                self.queue_jobs = jobs;
+                self.queue_error = None;
+            }
+            Err(e) => {
+                self.queue_error = Some(e.to_string());
+            }
+        }
+    }
+
+    pub(super) fn queue_do(
+        &mut self,
+        action: &str,
+        id: &str,
+        request: &str,
+        answer: &str,
+        password: Option<&str>,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.queue_started = true;
+            let v = taba_core::queue::jobs(action, id, request, answer, password)?;
+            self.queue_error = None;
+            if let Some(job) = QueueJob::from_json(&v) {
+                if let Some(old) = self.queue_jobs.iter_mut().find(|j| j.job_id == job.job_id) {
+                    *old = job;
+                } else {
+                    self.queue_jobs.insert(0, job);
+                }
+            } else {
+                self.queue_fetch();
+            }
+            self.queue_sync_dialog();
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (action, id, request, answer, password);
+            Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
+        }
+    }
+
+    pub(super) fn queue_sync_dialog(&mut self) {
+        if !self.queue_manager_open {
+            return;
+        }
+        let Some(d) = self.dialogs.last() else {
+            self.queue_manager_open = false;
+            self.queue_rows.clear();
+            return;
+        };
+        if !matches!(d.sheet, Sheet::Tasks) {
+            return;
+        }
+        let (mut lines, rows) = build_rows(&self.queue_jobs);
+        if lines.is_empty() {
+            lines.push("暂无后台任务。".into());
+        }
+        let count = rows.len();
+        // 其他客户端提交任务时，按任务与子项标识保持选区，避免取消错误的任务。
+        let chosen = self
+            .queue_rows
+            .get(d.chosen)
+            .and_then(|old| {
+                rows.iter()
+                    .position(|r| r.job_id == old.job_id && r.child_id == old.child_id)
+            })
+            .unwrap_or_else(|| d.chosen.min(count.saturating_sub(1)));
+        self.queue_rows = rows;
+        if let Some(d) = self.dialogs.last_mut() {
+            let old_top = d.top;
+            let focus_button = d.button();
+            d.lines = lines;
+            d.chosen = chosen;
+            d.top = old_top.min(d.lines.len().saturating_sub(1));
+            if let Some(b) = focus_button {
+                d.focus_button(b);
+            }
+            d.error = self.queue_error.clone().unwrap_or_default();
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn queue_open_tasks(&mut self) {
+        self.queue_reconnect();
+        if self.queue_jobs.is_empty() && self.queue_error.is_none() {
+            // Preserve the historical F8 history dialog when the background
+            // service has never been used.
+            let mut d = Dialog::new(Sheet::Tasks, "任务列表", &[Button::Ok]);
+            if self.history.is_empty() {
+                d.lines.push("暂无已完成的文件任务".into());
+            } else {
+                d.buttons.push(Button::Details);
+                d.lines = self
+                    .history
+                    .iter()
+                    .rev()
+                    .map(|task| {
+                        let object = task.get(1).map_or("", String::as_str);
+                        format!("{}  ·  {object}", task[0])
+                    })
+                    .collect();
+            }
+            self.queue_manager_open = false;
+            self.queue_rows.clear();
+            self.push(d);
+            return;
+        }
+        self.queue_manager_open = true;
+        let d = Dialog::new(
+            Sheet::Tasks,
+            "后台任务 · F8 管理",
+            &[
+                Button::Refresh,
+                Button::Details,
+                Button::Pause,
+                Button::Resume,
+                Button::Cancel,
+                Button::Retry,
+                Button::Password,
+                Button::Resolve,
+                Button::Ok,
+            ],
+        );
+        self.queue_rows.clear();
+        self.push(d);
+        self.queue_sync_dialog();
+        self.queue_tick = Some(Instant::now());
+    }
+
+    pub(super) fn queue_selected(&self) -> Option<QueueRow> {
+        let d = self.dialogs.last()?;
+        if !matches!(d.sheet, Sheet::Tasks) || !self.queue_manager_open {
+            return None;
+        }
+        self.queue_rows.get(d.chosen).cloned()
+    }
+
+    pub(super) fn poll_queue(&mut self) {
+        if !self.queue_manager_open {
+            return;
+        }
+        if self.dialogs.iter().any(|d| matches!(d.sheet, Sheet::Tasks))
+            && !self
+                .dialogs
+                .last()
+                .is_some_and(|d| matches!(d.sheet, Sheet::Tasks))
+        {
+            return;
+        }
+        if !self
+            .dialogs
+            .last()
+            .is_some_and(|d| matches!(d.sheet, Sheet::Tasks))
+        {
+            self.queue_manager_open = false;
+            self.queue_rows.clear();
+            return;
+        }
+        let due = self.queue_tick.is_none_or(|t| {
+            let wait = if self.queue_error.is_some() {
+                std::time::Duration::from_secs(5)
+            } else {
+                std::time::Duration::from_millis(450)
+            };
+            t.elapsed() >= wait
+        });
+        if due {
+            self.queue_tick = Some(Instant::now());
+            self.queue_fetch();
+            self.queue_sync_dialog();
+        }
+    }
+
+    pub(crate) fn queue_task_action(&mut self, b: Button) -> Result<bool> {
+        if !self.queue_manager_open {
+            return Ok(false);
+        }
+        use Button as B;
+        let Some(row) = self.queue_selected() else {
+            if matches!(b, B::Refresh) {
+                self.queue_fetch();
+                self.queue_sync_dialog();
+                return Ok(true);
+            }
+            if !matches!(b, B::Details | B::Ok) {
+                return Err(Error::invalid("请先选择后台任务"));
+            }
+            return Ok(false);
+        };
+        match b {
+            B::Refresh => {
+                self.queue_fetch();
+                self.queue_sync_dialog();
+                Ok(true)
+            }
+            B::Pause => {
+                if !matches!(row.status.as_str(), "running" | "queued" | "pausing") {
+                    return Err(Error::invalid("所选任务当前不可暂停"));
+                }
+                self.queue_do("pause", &row.job_id, "", "", None)?;
+                Ok(true)
+            }
+            B::Resume => {
+                if !matches!(row.status.as_str(), "paused" | "pausing") {
+                    return Err(Error::invalid("所选任务当前不可继续"));
+                }
+                self.queue_do("resume", &row.job_id, "", "", None)?;
+                Ok(true)
+            }
+            B::Cancel => {
+                if !pending(&row.status) {
+                    return Err(Error::invalid("所选任务已经结束"));
+                }
+                let answer = row.child_id.as_deref().unwrap_or("");
+                self.queue_do("cancel", &row.job_id, "", answer, None)?;
+                Ok(true)
+            }
+            B::Retry => {
+                if !retryable(&row.status) {
+                    return Err(Error::invalid("所选任务当前不可重试"));
+                }
+                let answer = row.child_id.as_deref().unwrap_or("");
+                match self.queue_do("retry", &row.job_id, "", answer, None) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.message.contains("来源变化") || e.message.contains("confirm") =>
+                    {
+                        let mut d = Dialog::new(
+                            Sheet::QueueRetry {
+                                job: row.job_id.clone(),
+                                child: row.child_id.clone().unwrap_or_default(),
+                            },
+                            "确认重试已变化的任务",
+                            &[Button::Close, Button::Confirm],
+                        );
+                        d.lines = vec![
+                            e.message.clone(),
+                            format!("任务 {}", row.job_id),
+                            "来源或分卷在提交后已变化。确认后将按当前文件重新执行。".into(),
+                        ];
+                        self.push(d);
+                        Ok(true)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            B::Password => {
+                if row.status != "password" {
+                    return Err(Error::invalid("所选项目前不需要密码"));
+                }
+                let request = row
+                    .request_id
+                    .ok_or_else(|| Error::invalid("密码请求已过期，请刷新任务列表"))?;
+                let child = row.child_id.unwrap_or_default();
+                let mut d = Dialog::new(
+                    Sheet::QueuePassword {
+                        job: row.job_id.clone(),
+                        request,
+                    },
+                    format!("后台任务密码 · #{child}"),
+                    &[Button::Ok, Button::Close],
+                );
+                let source = row
+                    .source
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                d.lines = vec![source, "输入密码后任务将重新排队。".into()];
+                d.fields = vec![
+                    Field::password("pass", "密码"),
+                    Field::check("show", "临时显示密码", false),
+                ];
+                self.push(d);
+                Ok(true)
+            }
+            B::Resolve => {
+                if row.status != "conflict" {
+                    return Err(Error::invalid("所选项目前没有冲突"));
+                }
+                let request = row
+                    .request_id
+                    .ok_or_else(|| Error::invalid("冲突请求已过期，请刷新任务列表"))?;
+                let child = row.child_id.clone().unwrap_or_default();
+                let mut d = Dialog::new(
+                    Sheet::QueueResolve {
+                        job: row.job_id.clone(),
+                        request,
+                    },
+                    format!("后台任务冲突 · #{child}"),
+                    &[
+                        Button::Close,
+                        Button::Skip,
+                        Button::Rename,
+                        Button::Overwrite,
+                    ],
+                );
+                d.lines = vec![
+                    row.source
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                    format!(
+                        "目标 {}",
+                        row.dest
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "（内存测试）".into())
+                    ),
+                    "跳过、自动改名或覆盖后任务继续执行。".into(),
+                ];
+                self.push(d);
+                Ok(true)
+            }
+            B::Details => {
+                let Some(job) = self.queue_jobs.iter().find(|j| j.job_id == row.job_id) else {
+                    return Err(Error::invalid("任务已不在当前列表"));
+                };
+                let mut lines = vec![
+                    format!("任务 ID  {}", job.job_id),
+                    format!("状态  {} ({})", status_label(&job.status), job.status),
+                    format!("尝试  第 {} 次", job.attempt.max(1)),
+                ];
+                if job.created > 0 {
+                    lines.push(format!("创建  {}", job.created));
+                }
+                if let Some(req) = &job.request_id {
+                    lines.push(format!("请求 ID  {req}"));
+                }
+                lines.push(format!("子项  {} 项", job.children.len()));
+                if let Some(index) = row.child_index
+                    && let Some(child) = job.children.get(index)
+                {
+                    lines.push(String::new());
+                    lines.push(format!(
+                        "子项 #{}  {}",
+                        child.id,
+                        status_label(&child.status)
+                    ));
+                    lines.push(format!("来源  {}", child.source.display()));
+                    if let Some(dest) = &child.dest {
+                        lines.push(format!("目标  {}", dest.display()));
+                    }
+                    if let Some(req) = &child.request_id {
+                        lines.push(format!("请求  {req}"));
+                    }
+                    if let Some(stage) = &child.stage {
+                        lines.push(format!("阶段  {stage}"));
+                    }
+                    if let Some(phase) = &child.phase {
+                        lines.push(format!("进度  {phase}"));
+                    }
+                    if let Some(rate) = child.rate.filter(|r| *r > 0.0) {
+                        lines.push(format!("速率  {}/s", fmt_bytes(rate as u64)));
+                    }
+                    if let Some(elapsed) = child.elapsed {
+                        lines.push(format!("用时  {elapsed}s"));
+                    }
+                    if let (Some(done), Some(total)) = (child.done, child.total) {
+                        lines.push(format!("字节  {} / {}", fmt_bytes(done), fmt_bytes(total)));
+                    }
+                    if let Some(err) = &child.error {
+                        lines.push(format!("错误  {err}"));
+                    }
+                    if let Some(collision) = &child.collision {
+                        lines.push(format!("冲突  {collision}"));
+                    }
+                    if let Some(result) = &child.result {
+                        lines.push(format!("结果  {result}"));
+                    }
+                } else {
+                    for child in &job.children {
+                        lines.push(child_summary(child));
+                    }
+                }
+                let mut view =
+                    Dialog::new(Sheet::Message, "后台任务详情", &[Button::Ok, Button::Copy]);
+                view.lines = lines;
+                self.push(view);
+                Ok(true)
+            }
+            B::Ok => {
+                self.queue_manager_open = false;
+                self.queue_rows.clear();
+                self.pop();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}

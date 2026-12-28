@@ -4,11 +4,16 @@ use std::{collections::HashSet, fs, thread, time::Duration};
 fn sandbox() -> tempfile::TempDir {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let dll = backend_path();
-        fs::create_dir_all(dll.parent().unwrap()).unwrap();
-        if !dll.exists() {
-            fs::copy("../../engine/7z.dll", dll).unwrap();
+        #[cfg(windows)]
+        {
+            let dll = backend_path();
+            fs::create_dir_all(dll.parent().unwrap()).unwrap();
+            if !dll.exists() {
+                fs::copy("../../engine/7z.dll", dll).unwrap();
+            }
         }
+        #[cfg(target_os = "linux")]
+        assert!(backend_path().is_file(), "缺少 Linux 原生引擎");
         fs::create_dir_all("../../qa").unwrap();
     });
     let temp = tempfile::tempdir_in("../../qa").unwrap();
@@ -214,7 +219,16 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         fields(
                             &ui,
                             &[
-                                "name", "path", "browse", "format", "level", "method", "advanced",
+                                "name",
+                                "path",
+                                "browse",
+                                "format",
+                                "level",
+                                "method",
+                                "advanced",
+                                "preset",
+                                #[cfg(target_os = "linux")]
+                                "background",
                             ],
                         );
                         if mouse {
@@ -225,13 +239,43 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         fields(
                             &ui,
                             &[
-                                "dict", "split", "volume", "unit", "pass", "again", "show",
+                                "dict",
+                                "split",
+                                "volume",
+                                "unit",
+                                "pass",
+                                "again",
+                                "show",
                                 "headers",
+                                "solid",
+                                "recovery",
+                                "cache",
+                                "cache_browse",
+                                "encrypted",
                             ],
                         )
                     }
-                    Extract => fields(&ui, &["path", "browse", "scope", "conflict"]),
+                    Extract => fields(
+                        &ui,
+                        &[
+                            "path",
+                            "browse",
+                            "scope",
+                            "conflict",
+                            #[cfg(target_os = "linux")]
+                            "background",
+                        ],
+                    ),
                     Test | Preview => {
+                        #[cfg(target_os = "linux")]
+                        if cmd == Test {
+                            fields(&ui, &["background"]);
+                            if mouse {
+                                click(&mut ui, Target::Button(Button::Ok));
+                            } else {
+                                keys(&mut ui, "enter")
+                            }
+                        }
                         assert!(ui.busy());
                         settle(&mut ui);
                         let title = &ui.dialogs.last().unwrap().title;
@@ -254,7 +298,21 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                     Clear => assert!(ui.browser.pos.marked.is_empty()),
                     Anchor => assert!(ui.browser.pos.anchor.is_some()),
                     Range => assert_eq!(ui.browser.pos.marked.len(), 2),
-                    Settings => fields(&ui, &["format", "level", "conflict"]),
+                    Settings => fields(
+                        &ui,
+                        &[
+                            "format",
+                            "level",
+                            "conflict",
+                            "preset",
+                            "preset_name",
+                            "delete_preset",
+                            "recovery",
+                            "cache",
+                            "rar",
+                            "solid",
+                        ],
+                    ),
                     Layout => fields(
                         &ui,
                         &[
@@ -876,6 +934,8 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
         assert_eq!(extract.snapshot().phase, Phase::Cancelled);
         assert!(!ui.exit);
         ui.execute(Cmd::Test);
+        #[cfg(target_os = "linux")]
+        ui.press(Button::Ok);
         let cancelled = wait_password(&mut ui, true);
         ui.request_exit();
         assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Exit));
@@ -1153,7 +1213,7 @@ fn footer_keys_are_bound_clickable_and_explain_disabled_commands() {
         );
     }
     let mut ui = run(root.path(), true);
-    focus(&mut ui, "素材");
+    focus(&mut ui, "说明.txt");
     let scene = frame(&mut ui);
     let tile = scene
         .tiles
@@ -1358,6 +1418,8 @@ fn task_history_scrolls_to_the_same_entry_and_retains_full_details() {
         let mut ui = x64(root.path(), terminal);
         for _ in 0..22 {
             ui.key("f7", false);
+            #[cfg(target_os = "linux")]
+            ui.press(Button::Ok);
             settle(&mut ui);
             ui.key("enter", false);
         }
@@ -1935,5 +1997,151 @@ fn modified_clicks_never_activate_a_row_or_reuse_a_stale_click() {
         keys(&mut ui, "escape home shift-down");
         assert_eq!(ui.browser.pos.marked.len(), 1);
         assert!(!ui.browser.pos.marked.contains(".."));
+    }
+}
+
+#[test]
+fn linux_paths_expand_home_and_offer_navigation_roots() {
+    let home = expand_path_text("~");
+    assert!(home.is_empty() || home.starts_with('/'));
+    assert!(expand_path_text("~/x").ends_with("/x"));
+    assert_eq!(expand_path_text("relative/path"), "relative/path");
+    assert_eq!(
+        resolve_input(Path::new("/tmp"), "~/a"),
+        home_dir()
+            .map(|h| h.join("a"))
+            .unwrap_or_else(|| PathBuf::from("/tmp/a"))
+    );
+    let roots = navigation_roots();
+    #[cfg(target_os = "linux")]
+    {
+        assert!(roots.iter().any(|(label, _)| label == "主目录"));
+        assert!(roots.iter().any(|(label, _)| label == "根目录"));
+        assert!(roots.iter().any(|(_, path)| path.is_absolute()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(!roots.is_empty());
+}
+
+#[test]
+fn no_preloaded_presets_and_levels_have_a_default() {
+    assert!(Preferences::default().presets.is_empty());
+    let migrated: Preferences = serde_json::from_str("{}").unwrap();
+    assert!(migrated.presets.is_empty());
+    let list = crate::actions::levels(Format::Zip);
+    assert!(list.contains(&Level::Normal));
+    assert_eq!(list.first(), Some(&Level::Store));
+    let normal = list.iter().position(|l| *l == Level::Normal).unwrap();
+    assert!(normal > 0);
+}
+
+#[test]
+fn batch_layouts_match_the_core_queue_names() {
+    assert_eq!(
+        crate::batch::LAYOUTS,
+        ["per-archive", "preserve", "merge", "beside"]
+    );
+    assert_eq!(
+        crate::batch::layout_names().len(),
+        crate::batch::LAYOUTS.len()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn preset_round_trip_and_temporary_edits() {
+    let temp = sandbox();
+    let file = temp.path().join("settings.json");
+    let mut p = Preferences::default();
+    for (name, background) in [("甲", true), ("乙", false)] {
+        p.add_preset(Preset {
+            name: name.into(),
+            background,
+            encrypted: true,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    p.save_at(&file, SaveGroup::Presets).unwrap();
+    let (mut saved, _) = Preferences::read(&file).unwrap();
+    let mut ui = run(temp.path(), true);
+    ui.execute(Cmd::Add);
+    let d = ui.dialogs.last_mut().unwrap();
+    for i in [0, 1, 0] {
+        actions::apply_preset(d, &saved.presets[i]);
+        assert_eq!(d.index("background"), usize::from(i == 0));
+        d.fields
+            .iter_mut()
+            .find(|f| f.id == "background")
+            .unwrap()
+            .value = Value::Check(false);
+    }
+    assert!(saved.presets[0].background);
+    saved.manage_preset(1, Some("改名")).unwrap();
+    saved.manage_preset(2, None).unwrap();
+    saved.save_at(&file, SaveGroup::Presets).unwrap();
+    let (mut loaded, _) = Preferences::read(&file).unwrap();
+    assert_eq!(loaded.presets.len(), 1);
+    assert_eq!(loaded.presets[0].name, "改名");
+    loaded.manage_preset(1, None).unwrap();
+    loaded.save_at(&file, SaveGroup::Presets).unwrap();
+    assert!(Preferences::read(&file).unwrap().0.presets.is_empty());
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn scan_and_edit_logical_archive_plans() {
+    let temp = sandbox();
+    let root = temp.path().canonicalize().unwrap();
+    fs::copy(root.join("打印机驱动.zip"), root.join("另一份.zip")).unwrap();
+    for test in [true, false] {
+        let mut ui = run(&root, test);
+        ui.batch_form(vec![root.clone()], test);
+        let start = Instant::now();
+        while !ui.batch_ready() {
+            ui.poll();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+        let initial = ui.batch_plans().unwrap();
+        let text = initial
+            .plans
+            .iter()
+            .position(|p| p.source == root.join("说明.txt"))
+            .unwrap();
+        assert!(initial.infos[text].diagnostic.is_some());
+        ui.batch_edit().unwrap();
+        if let Value::Option(_, index) = &mut ui.dialogs.last_mut().unwrap().fields[0].value {
+            *index = text;
+        }
+        ui.populate_batch_edit();
+        ui.dialogs.last_mut().unwrap().fields[1].value = Value::Check(false);
+        ui.apply_batch_edit().unwrap();
+        let initial = ui.batch_plans().unwrap();
+        assert_eq!(initial.plans.len(), 2);
+        assert!(
+            initial
+                .plans
+                .iter()
+                .all(|p| p.source.extension().unwrap() == "zip")
+        );
+        ui.batch_edit().unwrap();
+        let d = ui.dialogs.last_mut().unwrap();
+        let target = root.join("自选输出");
+        if test {
+            assert!(!d.fields.iter().any(|f| f.id == "path"));
+            d.fields[1].value = Value::Check(false);
+        } else {
+            d.set("path", target.display().to_string());
+        }
+        ui.apply_batch_edit().unwrap();
+        let edited = ui.batch_plans().unwrap();
+        if test {
+            assert_eq!(edited.plans.len(), 1);
+            assert_eq!(edited.plans[0].source, initial.plans[1].source);
+            assert!(edited.plans[0].dest.is_none());
+        } else {
+            assert_eq!(edited.plans[0].dest.as_ref(), Some(&target));
+        }
+        assert!(!target.exists());
     }
 }

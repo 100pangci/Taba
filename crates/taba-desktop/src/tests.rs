@@ -1,4 +1,5 @@
-//! Exercise GPUI's in-memory test platform, the actual component tree and 7z.dll.
+//! Exercise GPUI's in-memory test platform, the actual component tree and the
+//! bundled 7-Zip backend without a display server.
 //! Win32's IFileOpenDialog and display/IME hardware are outside this boundary.
 use super::{Desktop, PlatformRequest, Preferences, Ui};
 use gpui::{
@@ -54,10 +55,13 @@ struct Harness<'a> {
 fn harness(cx: &mut TestAppContext, width: f32, height: f32) -> Harness<'_> {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let dll = taba_core::backend_path();
-        fs::create_dir_all(dll.parent().unwrap()).unwrap();
-        if !dll.exists() {
-            fs::copy("../../engine/7z.dll", dll).unwrap();
+        let backend = taba_core::backend_path();
+        fs::create_dir_all(backend.parent().unwrap()).unwrap();
+        if !backend.exists() {
+            #[cfg(windows)]
+            fs::copy("../../engine/7z.dll", &backend).unwrap();
+            #[cfg(not(windows))]
+            panic!("缺少已构建的归档后端：{}", backend.display());
         }
         fs::create_dir_all("../../qa").unwrap();
     });
@@ -326,6 +330,12 @@ impl Harness<'_> {
         } else {
             self.key(key)
         }
+        #[cfg(target_os = "linux")]
+        if cmd == Cmd::Test
+            && self.inspect(|v| v.ui.dialogs.last().is_some_and(|d| d.title == "完整性测试"))
+        {
+            self.accept(mouse);
+        }
     }
     fn action(&mut self, mouse: bool, button: Button, keys: &str) {
         if mouse {
@@ -456,7 +466,7 @@ impl Harness<'_> {
                 self.click(Target::Field(3));
                 self.click(Target::Option(1))
             } else {
-                self.key("tab tab tab right tab tab tab")
+                self.key("tab tab tab right tab tab tab tab tab")
             }
         }
         assert_eq!(
@@ -779,7 +789,7 @@ fn protected_delivery(cx: &mut TestAppContext, mouse: bool) {
     if mouse {
         h.click(Target::Field(7))
     } else {
-        h.key("tab tab space tab")
+        h.key("tab tab space tab tab")
     }
     h.accept(mouse);
     h.title("添加到新压缩包");
@@ -1068,7 +1078,7 @@ fn overwrite_dialog(cx: &mut TestAppContext, mouse: bool) {
         h.click(Target::Field(3));
         h.click(Target::Option(4));
     } else {
-        h.key("shift-tab left tab")
+        h.key("shift-tab shift-tab left tab tab")
     }
     h.accept(mouse);
     h.title("确认覆盖同名文件");
@@ -2289,8 +2299,8 @@ fn zip64_limits(cx: &mut TestAppContext, mouse: bool) {
                     .last()
                     .unwrap()
                     .lines
-                    .iter()
-                    .any(|s| s == dest.to_string_lossy().as_ref())),
+                    .concat()
+                    .contains(dest.to_str().unwrap())),
                 "{detail}"
             );
             "空间不足"

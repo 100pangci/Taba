@@ -1,0 +1,419 @@
+//! 前台批次和后台执行共用的、无口令的操作计划。
+use crate::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+pub(crate) mod journal;
+mod service;
+pub use service::{jobs, submit, worker};
+
+// 不把已解密的目录名保存在任务库中。重开同一来源后，从有界索引恢复选择。
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct SelectionIds {
+    base: Option<String>,
+    entries: Vec<String>,
+}
+fn name_id(name: &str) -> String {
+    format!("{:x}", Sha256::digest(name.as_bytes()))
+}
+impl SelectionIds {
+    fn new(s: &Selection) -> Self {
+        Self {
+            base: (!s.base.is_empty()).then(|| name_id(&s.base)),
+            entries: s.entries.iter().map(|n| name_id(n)).collect(),
+        }
+    }
+    fn resolve(&self, a: &Archive, c: &Control) -> Result<Selection> {
+        if self.base.is_none() && self.entries.is_empty() {
+            return Ok(Selection::all());
+        }
+        let missing = || Error::new(Code::MissingEntry, "无法在当前索引中还原选择，请重新选择");
+        let mut base = String::new();
+        if let Some(id) = &self.base {
+            'search: for e in &a.entries {
+                c.check()?;
+                let mut path = e.path.as_str();
+                while !path.is_empty() {
+                    if name_id(path) == *id {
+                        base = path.into();
+                        break 'search;
+                    }
+                    path = parent_entry(path);
+                }
+            }
+            if base.is_empty() {
+                return Err(missing());
+            }
+        }
+        let mut wanted: HashSet<_> = self.entries.iter().cloned().collect();
+        let mut entries = vec![];
+        for e in &a.entries {
+            if wanted.is_empty() {
+                break;
+            }
+            c.check()?;
+            if !is_below(&e.path, &base) {
+                continue;
+            }
+            let mut path = if base.is_empty() {
+                &e.path[..]
+            } else {
+                &e.path[base.len() + 1..]
+            };
+            while !path.is_empty() {
+                if wanted.remove(&name_id(path)) {
+                    entries.push(path.into())
+                }
+                path = parent_entry(path);
+            }
+        }
+        if !wanted.is_empty() {
+            return Err(missing());
+        }
+        Ok(Selection { base, entries })
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+enum Operation {
+    Create {
+        sources: Vec<PathBuf>,
+        format: Format,
+        level: Level,
+        dictionary: Option<u64>,
+        volume: Option<u64>,
+        encrypt_names: bool,
+        encrypted: bool,
+        recovery_percent: Option<u8>,
+        solid: bool,
+        cache_dir: Option<PathBuf>,
+    },
+    Test,
+    Extract {
+        selection: SelectionIds,
+        conflict: Conflict,
+    },
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Plan {
+    pub source: PathBuf,
+    pub dest: Option<PathBuf>,
+    pub members: Vec<PathBuf>,
+    pub bytes: Option<u64>,
+    pub diagnostic: Option<String>,
+    #[serde(default)]
+    pub skip: bool,
+    op: Operation,
+    identities: Vec<String>,
+}
+fn identity(p: &Path) -> Result<String> {
+    let m = fs::symlink_metadata(p).map_err(|e| Error::io(e, p))?;
+    if !m.is_file() && !m.is_dir() {
+        return Err(Error::new(Code::UnsafePath, "拒绝链接或特殊文件").at(p));
+    }
+    Ok(format!(
+        "{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
+}
+impl Plan {
+    pub fn create(output: PathBuf, sources: Vec<PathBuf>, o: &CreateOptions) -> Result<Self> {
+        let output = normal(&output)?;
+        o.validate(&output)?;
+        let sources = sources
+            .iter()
+            .map(|p| normal(p))
+            .collect::<Result<Vec<_>>>()?;
+        let source = sources
+            .first()
+            .ok_or_else(|| Error::invalid("请选择来源"))?
+            .clone();
+        let mut plan = Self {
+            source,
+            dest: Some(output),
+            members: sources.clone(),
+            bytes: None,
+            diagnostic: None,
+            skip: false,
+            identities: vec![],
+            op: Operation::Create {
+                sources,
+                format: o.format,
+                level: o.level,
+                dictionary: o.dictionary,
+                volume: o.volume,
+                encrypt_names: o.encrypt_names,
+                encrypted: o.password.is_some(),
+                recovery_percent: o.recovery_percent,
+                solid: o.solid,
+                cache_dir: o.cache_dir.as_deref().map(normal).transpose()?,
+            },
+        };
+        plan.refresh()?;
+        Ok(plan)
+    }
+    pub fn read(path: PathBuf, req: Option<&ExtractRequest>) -> Result<Self> {
+        let source = normal(&path)?;
+        if let Some(r) = req {
+            if !r.selection.base.is_empty() {
+                relative(&r.selection.base)?;
+            }
+            for n in &r.selection.entries {
+                relative(n)?;
+            }
+        }
+        let mut plan = Self {
+            source,
+            dest: req.map(|r| normal(&r.dest)).transpose()?,
+            members: vec![],
+            bytes: None,
+            diagnostic: None,
+            skip: false,
+            identities: vec![],
+            op: req.map_or(Operation::Test, |r| Operation::Extract {
+                selection: SelectionIds::new(&r.selection),
+                conflict: r.conflict,
+            }),
+        };
+        if let Err(e) = plan.refresh() {
+            plan.diagnostic = Some(e.message)
+        }
+        Ok(plan)
+    }
+    fn refresh(&mut self) -> Result<()> {
+        if !matches!(self.op, Operation::Create { .. }) {
+            if !self
+                .source
+                .symlink_metadata()
+                .map_err(|e| Error::io(e, &self.source))?
+                .is_file()
+            {
+                return Err(Error::new(
+                    Code::UnsafePath,
+                    "来源不是普通文件，禁止跟随链接",
+                ));
+            }
+            self.members = crate::paths::volumes(&self.source, &Control::default())?;
+            self.source = self
+                .members
+                .first()
+                .ok_or_else(|| Error::new(Code::MissingVolume, "未找到首卷"))?
+                .clone();
+        }
+        self.identities = self
+            .members
+            .iter()
+            .map(|p| identity(p))
+            .collect::<Result<_>>()?;
+        self.bytes = self.members.iter().try_fold(0u64, |sum, p| {
+            let m = p.metadata().ok()?;
+            if m.is_file() {
+                sum.checked_add(m.len())
+            } else {
+                None
+            }
+        });
+        self.diagnostic = None;
+        Ok(())
+    }
+}
+pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
+    c.check()?;
+    let mut current = plan.clone();
+    current.refresh()?;
+    if plan.identities != current.identities || plan.members != current.members {
+        return Err(Error::new(Code::Changed, "来源或分卷已变化，请重新确认"));
+    }
+    let target = || {
+        plan.dest
+            .clone()
+            .ok_or_else(|| Error::invalid("缺少输出位置"))
+    };
+    if let Operation::Create {
+        sources,
+        format,
+        level,
+        dictionary,
+        volume,
+        encrypt_names,
+        encrypted,
+        recovery_percent,
+        solid,
+        cache_dir,
+    } = &plan.op
+    {
+        if *encrypted && password.is_none() {
+            return Err(Error::new(Code::PasswordRequired, "需要建包密码"));
+        }
+        return create(
+            &target()?,
+            sources,
+            &CreateOptions {
+                format: *format,
+                level: *level,
+                dictionary: *dictionary,
+                volume: *volume,
+                password: password.map(|s| Secret::new(s.into())),
+                encrypt_names: *encrypt_names,
+                recovery_percent: *recovery_percent,
+                solid: *solid,
+                cache_dir: cache_dir.clone(),
+            },
+            c,
+        );
+    }
+    let a = list(&plan.source, password, c)?;
+    if let Operation::Extract {
+        selection,
+        conflict,
+    } = &plan.op
+    {
+        extract(
+            &a,
+            &ExtractRequest {
+                selection: selection.resolve(&a, c)?,
+                dest: target()?,
+                conflict: *conflict,
+            },
+            password,
+            c,
+        )
+    } else {
+        test(&a, password, c)?;
+        Ok(Report {
+            warnings: a.warnings,
+            ..Report::default()
+        })
+    }
+}
+
+pub fn batch(
+    paths: Vec<PathBuf>,
+    dest: Option<PathBuf>,
+    layout: &str,
+    scan: bool,
+    recursive: bool,
+    conflict: Conflict,
+    c: &Control,
+) -> Result<Vec<Plan>> {
+    let root = dest.as_deref().map(normal).transpose()?;
+    let mut inputs = vec![];
+    for p in paths {
+        let p = normal(&p)?;
+        if !p.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            inputs.push((p, PathBuf::new()));
+            continue;
+        }
+        if !scan && !recursive {
+            return Err(Error::invalid("目录需要 --scan 或 --recursive"));
+        }
+        let dev = p.metadata()?.dev();
+        let mut dirs = vec![p.clone()];
+        while let Some(dir) = dirs.pop() {
+            c.check()?;
+            let rd = match fs::read_dir(&dir) {
+                Ok(rd) => rd,
+                Err(_) => {
+                    inputs.push((dir, PathBuf::new()));
+                    continue;
+                }
+            };
+            for entry in rd {
+                c.check()?;
+                let f = entry?.path();
+                if root.as_ref() == Some(&f)
+                    || f.file_name()
+                        .is_some_and(|n| n.as_encoded_bytes().starts_with(b".taba-"))
+                {
+                    continue;
+                }
+                if inputs.len() + dirs.len() >= 100_000 {
+                    return Err(Error::new(Code::Limit, "扫描超过十万项"));
+                }
+                if let Ok(m) = f.symlink_metadata()
+                    && m.is_dir()
+                {
+                    if recursive && m.dev() == dev {
+                        dirs.push(f)
+                    }
+                    continue;
+                }
+                inputs.push((f, dir.strip_prefix(&p).unwrap_or(Path::new("")).to_owned()));
+            }
+        }
+    }
+    inputs.sort();
+    let mut seen = HashSet::new();
+    let mut targets = HashSet::new();
+    let mut plans = vec![];
+    for (p, relative) in inputs {
+        c.check()?;
+        if seen.contains(&p) {
+            continue;
+        }
+        let mut plan = Plan::read(p, None)?;
+        if !seen.insert(plan.source.clone()) {
+            continue;
+        }
+        seen.extend(plan.members.iter().cloned());
+        if plan.diagnostic.is_none() && Format::for_path(&plan.source).is_none() {
+            use std::io::Read;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut header = [0; 8];
+            let read = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&plan.source)
+                .and_then(|mut f| f.read(&mut header));
+            if read.is_ok()
+                && !header.starts_with(b"PK")
+                && !header.starts_with(b"7z\xbc\xaf\x27\x1c")
+                && !header.starts_with(b"Rar!\x1a\x07")
+            {
+                plan.skip = true;
+                plan.diagnostic = Some("已跳过普通文件，未识别到支持的压缩包头".into());
+                plans.push(plan);
+                continue;
+            }
+        }
+        if let Some(root) = &root {
+            let beside = suggest_dest(&plan.source);
+            let name = beside
+                .file_name()
+                .ok_or_else(|| Error::invalid("不能确定输出名称"))?;
+            let base = match layout {
+                "per-archive" => root.join(name),
+                "beside" => beside,
+                "preserve" => root.join(relative).join(name),
+                "merge" => root.clone(),
+                _ => return Err(Error::invalid("未知布局")),
+            };
+            let mut dest = base.clone();
+            let mut i = 1;
+            while layout != "merge" && !targets.insert(dest.clone()) {
+                i += 1;
+                let mut s = base.as_os_str().to_owned();
+                s.push(format!(" ({i})"));
+                dest = s.into();
+            }
+            plan.dest = Some(dest);
+            plan.op = Operation::Extract {
+                selection: SelectionIds::default(),
+                conflict,
+            };
+        }
+        plans.push(plan);
+    }
+    if plans.is_empty() {
+        return Err(Error::invalid("没有可处理的文件"));
+    }
+    Ok(plans)
+}

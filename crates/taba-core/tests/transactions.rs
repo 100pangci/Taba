@@ -1,4 +1,3 @@
-#![cfg(windows)]
 // Real 7-Zip callbacks and Windows file sharing. Every test has its own workspace.
 use std::{
     fs::{self, File},
@@ -13,10 +12,13 @@ use taba_core::*;
 fn sandbox() -> tempfile::TempDir {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let dll = backend_path();
-        fs::create_dir_all(dll.parent().unwrap()).unwrap();
-        if !dll.is_file() {
-            fs::copy("../../engine/7z.dll", dll).unwrap();
+        #[cfg(windows)]
+        {
+            let dll = backend_path();
+            fs::create_dir_all(dll.parent().unwrap()).unwrap();
+            if !dll.is_file() {
+                fs::copy("../../engine/7z.dll", dll).unwrap();
+            }
         }
         fs::create_dir_all("../../qa").unwrap();
     });
@@ -116,6 +118,7 @@ fn concurrent_arrival_is_reported_as_partial() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 #[test]
+#[cfg(windows)]
 fn occupied_target_never_erases_old_content_and_lists_prior_writes() {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -330,6 +333,7 @@ fn remove_first(a: &Archive) -> DeleteRequest {
 }
 
 #[test]
+#[cfg(windows)]
 fn cannot_replace_a_busy_archive() {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;

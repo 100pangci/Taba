@@ -175,9 +175,22 @@ impl Catalog {
             for f in fs::read_dir(&path).map_err(|e| Error::io(e, &path))? {
                 c.check()?;
                 let f = f?;
-                let id = f.file_name().into_string().map_err(|_| {
-                    Error::new(Code::UnsafePath, "目录中存在无法无损显示的文件名").at(&path)
-                })?;
+                let id = match f.file_name().into_string() {
+                    Ok(name) => name,
+                    Err(name) => {
+                        // 不把替换字符作为文件标识；显示原始字节，并保留其他可用项。
+                        let description = name
+                            .as_encoded_bytes()
+                            .iter()
+                            .take(64)
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>();
+                        cat.staging_notice = Some(format!(
+                            "已拒绝无法无损表示的文件名（非 UTF-8）：{description}"
+                        ));
+                        continue;
+                    }
+                };
                 let m = f.metadata().ok();
                 let mut r = Row::new(id, m.as_ref().is_some_and(|m| m.is_dir()));
                 if let Some(m) = m {
@@ -491,7 +504,10 @@ impl Browser {
         } else {
             Some((
                 Place::disk(source.parent()?).into(),
-                source.file_name().map(|s| s.to_string_lossy().into_owned()),
+                source
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned),
             ))
         }
     }

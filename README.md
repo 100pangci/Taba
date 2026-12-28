@@ -1,3 +1,15 @@
+# Taba · Linux 与 Windows 压缩管理器
+
+Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`（完整包）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。
+
+[Linux 操作与部署](docs/linux.md) · [构建与复验](docs/manual.md) · [Phase 2 实测与未完成项](docs/phase2-report.md) · [证据目录](evidence/phase2/)
+
+同一份打印机驱动样本的[终端选取画面](evidence/phase2/pty/keyboard-extract.txt)和[断线后 F8 接管画面](evidence/phase2/pty/rar-reconnect.txt)来自真实 PTY。下图是隔离 Xwayland 中的桌面窗口，仅选中两项。
+
+![桌面选择提取打印机 CAT 与 INF](evidence/phase2/gui/keyboard-extract.png)
+
+以下内容为 **Phase 1 Windows** 操作说明，DLL、便携配置及后台限制不用于推断 Linux 行为。
+
 # Taba · Windows x64 便携压缩管理器
 
 解开整个便携 ZIP，在包含两个 EXE 的目录打开 PowerShell。前两行也可以不带路径，桌面入口可直接双击。第三行给脚本使用。示例文件名可以换成自己的路径。

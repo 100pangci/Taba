@@ -113,6 +113,13 @@ fn sequence(seq: &str) -> Option<Event> {
     };
     Some(key(code, flags))
 }
+#[test]
+fn idle_parser_does_not_emit_escape() {
+    let mut parser = Parser::default();
+    parser.flush_escape();
+    assert!(!parser.waiting());
+    assert!(parser.events.is_empty());
+}
 impl Parser {
     pub fn flush_escape(&mut self) {
         if self

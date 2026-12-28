@@ -9,7 +9,8 @@ import tomllib
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
-OUT = BASE / "third-party"
+LINUX = os.environ.get("TABA_LINUX_NOTICES")
+OUT = Path(LINUX) if LINUX else BASE / "third-party"
 OUT.mkdir(exist_ok=True)
 
 
@@ -28,7 +29,7 @@ def collect():
             "--format-version",
             "1",
             "--filter-platform",
-            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu" if LINUX else "x86_64-pc-windows-msvc",
         )
     )
     deps = {}
@@ -92,6 +93,11 @@ def collect():
         ]
         if name in ("rust-i18n-macro", "rust-i18n-support"):
             files.append(longbridge)
+        if name == "harfrust" and version == "0.5.2":
+            files.append(BASE / "third-party" / "HARFRUST.txt")
+        # 三个 0.3.0 包均来自 xim-rs 同一提交，共用仓库 MIT 许可。
+        if name in ("zed-xim-parser", "zed-xim-ctext") and version == "0.3.0":
+            files.append(Path(packages[("zed-xim", version)]["manifest_path"]).parent / "LICENSE")
         if name == "taffy":
             files.append(OUT / "TAFFY.txt")
         if (
@@ -153,7 +159,7 @@ def collect():
         for ref, text in sorted(texts.items()):
             out.write(f"\n---------------- [{ref}] ----------------\n{text}\n")
     print(
-        "Windows release/build packages:",
+        "Linux release/build packages:" if LINUX else "Windows release/build packages:",
         len(set(packages) & set(deps)),
         "metadata total:",
         len(packages),

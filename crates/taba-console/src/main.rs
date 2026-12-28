@@ -1,5 +1,4 @@
 mod cli;
-#[cfg(windows)]
 mod close;
 #[cfg(feature = "tui")]
 mod tui;
@@ -19,6 +18,14 @@ fn password_argument(s: &std::ffi::OsStr) -> bool {
 }
 fn main() -> ExitCode {
     let mut args = std::env::args_os().collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if args.len() == 2 && args[1] == "__worker" {
+        return if taba_core::queue::worker().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     // Retain Clap's "help <command>" alias without advertising an extra command.
     if args.get(1).is_some_and(|s| s == "help")
         && (args.len() == 2
@@ -55,13 +62,15 @@ fn main() -> ExitCode {
     #[cfg(feature = "tui")]
     if !matches!(
         first.as_str(),
-        "list" | "test" | "extract" | "create" | "tui" | "help"
+        "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui" | "help"
     ) && !first.starts_with('-')
     {
         args.insert(1, "tui".into());
     }
     let name = match first.as_str() {
-        "list" | "test" | "extract" | "create" | "tui" => first.as_str(),
+        "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui" => {
+            first.as_str()
+        }
         _ => "help",
     };
     // Reject password options before a value-taking parameter (such as
@@ -101,7 +110,7 @@ fn main() -> ExitCode {
     let app = match cli::App::try_parse_from(args) {
         Ok(app) => app,
         Err(e) if e.exit_code() == 0 => {
-            if json && matches!(name, "list" | "extract" | "test" | "create") {
+            if json {
                 return cli::print_help(name, e.to_string());
             }
             let _ = e.print();

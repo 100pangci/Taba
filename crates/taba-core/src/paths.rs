@@ -73,6 +73,9 @@ pub fn is_volume(p: &Path) -> bool {
         .is_some_and(|s| s.len() >= 3 && s.bytes().all(|b| b.is_ascii_digit()))
 }
 pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
+    if let Some(group) = crate::rar_group::group(path, c)? {
+        return Ok(group);
+    }
     if !is_volume(path) {
         return Ok(vec![path.to_owned()]);
     }
@@ -229,7 +232,16 @@ pub(crate) fn file_identity(file: &File, path: &Path) -> Result<u128> {
         | ((info.nFileIndexHigh as u128) << 32)
         | info.nFileIndexLow as u128)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn file_identity(file: &File, path: &Path) -> Result<u128> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata().map_err(|e| Error::io(e, path))?;
+    if !m.is_file() && !m.is_dir() {
+        return Err(unsafe_name(path));
+    }
+    Ok((u128::from(m.dev()) << 64) | u128::from(m.ino()))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn file_identity(_file: &File, path: &Path) -> Result<u128> {
     Err(Error::new(Code::Unsupported, "此系统尚未支持安全提交").at(path))
 }
@@ -263,7 +275,19 @@ pub(crate) fn stamped_metadata(path: &Path) -> Result<(Metadata, Stamp)> {
         let changed = (available != 0 && basic.ChangeTime > 0).then_some(basic.ChangeTime);
         (f.metadata().map_err(|e| Error::io(e, path))?, id, changed)
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let (m, id, changed) = {
+        use std::os::unix::fs::MetadataExt;
+        let file = linux::open(path, libc::O_PATH)?;
+        let id = file_identity(&file, path)?;
+        let m = file.metadata()?;
+        let changed = m
+            .ctime()
+            .checked_mul(1_000_000_000)
+            .and_then(|n| n.checked_add(m.ctime_nsec()));
+        (m, id, changed)
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
     let (m, id, changed) = (
         fs::symlink_metadata(path).map_err(|e| Error::io(e, path))?,
         0,
@@ -300,6 +324,11 @@ impl DirGuard {
     pub(crate) fn release_leaf(&mut self) {
         self.locks.pop();
     }
+    #[cfg(target_os = "linux")]
+    pub fn take(dir: &Path, create: bool) -> Result<Self> {
+        linux::guard(dir, create)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn take(dir: &Path, create: bool) -> Result<Self> {
         let mut guard = Self::default();
         for ancestor in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -344,7 +373,7 @@ pub(crate) fn nearest(path: &Path) -> Result<PathBuf> {
             return Ok(p.to_owned());
         }
     }
-    Err(Error::new(Code::NotFound, "找不到目标所在的盘符").at(path))
+    Err(Error::new(Code::NotFound, "找不到目标所在的文件系统").at(path))
 }
 pub(crate) fn check_space(dir: &Path, need: u64) -> Result<()> {
     let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
@@ -358,6 +387,9 @@ pub(crate) fn check_space(dir: &Path, need: u64) -> Result<()> {
     Ok(())
 }
 pub fn suggest_dest(p: &Path) -> PathBuf {
+    if let Some(dest) = crate::rar_group::destination(p) {
+        return dest;
+    }
     let p = if is_volume(p) {
         p.with_extension("")
     } else {
@@ -382,10 +414,22 @@ pub fn logical_roots() -> Vec<PathBuf> {
     }
 }
 pub fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
+    #[cfg(not(target_os = "linux"))]
     validate_component(name)?;
+    #[cfg(target_os = "linux")]
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\0'])
+        || name.len() > 255
+    {
+        return Err(unsafe_name(name));
+    }
     let dir = normal(parent)?;
     let _parents = DirGuard::take(&dir, false)?;
     let path = dir.join(name);
+    #[cfg(target_os = "linux")]
+    linux::mkdir(_parents.leaf(), &path)?;
+    #[cfg(not(target_os = "linux"))]
     fs::create_dir(&path).map_err(|e| Error::io(e, &path))?;
     Ok(path)
 }
@@ -414,4 +458,204 @@ pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result
         }
         Ok(())
     })
+}
+
+// 所有目录逐层以 O_NOFOLLOW 打开。创建、提交与清理只使用目录描述符和单个文件名。
+#[cfg(target_os = "linux")]
+pub(crate) mod linux {
+    use super::*;
+    use std::{
+        ffi::{CString, OsStr},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Component,
+    };
+    fn name(v: &OsStr) -> Result<CString> {
+        CString::new(v.as_bytes()).map_err(|_| unsafe_name(v))
+    }
+    fn err(path: &Path) -> Error {
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => unsafe_name(path),
+            Some(libc::EEXIST) => Error::conflict(path),
+            _ => Error::io(e, path),
+        }
+    }
+    fn child(parent: &File, n: &OsStr, path: &Path, flags: i32) -> Result<File> {
+        let n = name(n)?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                n.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::mode_t,
+            )
+        };
+        if fd < 0 {
+            return Err(err(path));
+        }
+        // openat 返回一个新描述符，所有权唯一移交给 File。
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+    fn leaf(path: &Path) -> Result<&OsStr> {
+        path.file_name().ok_or_else(|| unsafe_name(path))
+    }
+    pub(super) fn mkdir(parent: &File, path: &Path) -> Result<()> {
+        let n = name(leaf(path)?)?;
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), n.as_ptr(), 0o700) } != 0 {
+            return Err(err(path));
+        }
+        Ok(())
+    }
+    impl DirGuard {
+        pub(crate) fn leaf(&self) -> &File {
+            self.locks.last().expect("目录句柄不能为空")
+        }
+        pub(crate) fn verify(&self, path: &Path) -> Result<()> {
+            let current = guard(path, false)?;
+            if file_identity(current.leaf(), path)? != file_identity(self.leaf(), path)? {
+                return Err(Error::new(Code::Changed, "目录身份已发生改变").at(path));
+            }
+            Ok(())
+        }
+        pub(crate) fn anchor(&self) -> PathBuf {
+            PathBuf::from(format!("/proc/self/fd/{}", self.leaf().as_raw_fd()))
+        }
+    }
+    pub(super) fn guard(path: &Path, create: bool) -> Result<DirGuard> {
+        let path = std::path::absolute(path)?;
+        let mut dir = File::open("/")?;
+        let mut current = PathBuf::from("/");
+        let mut created_leaf = false;
+        for part in path.components() {
+            let part = match part {
+                Component::RootDir | Component::CurDir => continue,
+                Component::Normal(n) => n,
+                Component::ParentDir => OsStr::new(".."),
+                _ => return Err(unsafe_name(&path)),
+            };
+            current.push(part);
+            let flags = libc::O_DIRECTORY | libc::O_PATH;
+            dir = match child(&dir, part, &current, flags) {
+                Ok(f) => f,
+                Err(e) if create && e.code == Code::NotFound => {
+                    mkdir(&dir, &current)?;
+                    created_leaf = current == path;
+                    child(&dir, part, &current, flags)?
+                }
+                Err(e) => return Err(e),
+            };
+        }
+        Ok(DirGuard {
+            locks: vec![dir],
+            created_leaf,
+        })
+    }
+    fn parent(path: &Path) -> Result<DirGuard> {
+        guard(path.parent().ok_or_else(|| unsafe_name(path))?, false)
+    }
+    pub(crate) fn open(path: &Path, flags: i32) -> Result<File> {
+        if path.file_name().is_none() {
+            return guard(path, false)?.leaf().try_clone().map_err(Into::into);
+        }
+        let d = parent(path)?;
+        child(d.leaf(), leaf(path)?, path, flags)
+    }
+    pub(crate) fn remove(path: &Path, id: u128, dir: bool) -> Result<()> {
+        let d = parent(path)?;
+        let n = leaf(path)?;
+        let file = child(d.leaf(), n, path, libc::O_PATH)?;
+        if file_identity(&file, path)? != id || file.metadata()?.is_dir() != dir {
+            return Err(unsafe_name(path));
+        }
+        if unsafe {
+            libc::unlinkat(
+                d.leaf().as_raw_fd(),
+                name(n)?.as_ptr(),
+                if dir { libc::AT_REMOVEDIR } else { 0 },
+            )
+        } != 0
+        {
+            return Err(err(path));
+        }
+        Ok(())
+    }
+    fn move_at(a: &DirGuard, from: &Path, b: &DirGuard, to: &Path, flags: u32) -> Result<()> {
+        if unsafe {
+            libc::renameat2(
+                a.leaf().as_raw_fd(),
+                name(leaf(from)?)?.as_ptr(),
+                b.leaf().as_raw_fd(),
+                name(leaf(to)?)?.as_ptr(),
+                flags,
+            )
+        } != 0
+        {
+            return Err(err(to));
+        }
+        Ok(())
+    }
+    pub(crate) fn publish(
+        from: &Path,
+        to: &Path,
+        verified: &File,
+        before: Option<(&Stamp, &Path)>,
+    ) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let a = parent(from)?;
+        let b = parent(to)?;
+        let origin = child(
+            a.leaf(),
+            leaf(from)?,
+            from,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+        )?;
+        if file_identity(&origin, from)? != file_identity(verified, from)?
+            || origin.metadata()?.nlink() != 1
+            || !origin.metadata()?.is_file()
+        {
+            return Err(unsafe_name(from));
+        }
+        let target_dir = child(
+            b.leaf(),
+            OsStr::new("."),
+            to,
+            libc::O_RDONLY | libc::O_DIRECTORY,
+        )?;
+        // 创建分卷时上层已经持有目录锁。单文件靠 NOREPLACE 仲裁，覆盖靠原件锁。
+        if before.is_some() {
+            target_dir.try_lock().map_err(|_| Error::conflict(to))?;
+        }
+        origin.sync_all()?;
+        if let Some((expected, saved)) = before {
+            if saved.parent() != from.parent() || stamp(to)? != *expected {
+                return Err(Error::conflict(to));
+            }
+            let old = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
+            if file_identity(&old, to)? != expected.id || old.metadata()?.nlink() != 1 {
+                return Err(Error::conflict(to));
+            }
+            // 原件与新件原子交换，随后核对被移入私有目录的原件。失败时保留两份副本。
+            move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
+            let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
+            if file_identity(&swapped, from)? != expected.id {
+                let now = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
+                if file_identity(&now, to)? == file_identity(&origin, from)? {
+                    move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
+                }
+                return Err(Error::conflict(to));
+            }
+            move_at(&a, from, &a, saved, libc::RENAME_NOREPLACE)?;
+        } else {
+            move_at(&a, from, &b, to, libc::RENAME_NOREPLACE)?;
+        }
+        target_dir.sync_all()?;
+        let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
+        if file_identity(&current, to)? != file_identity(&origin, from)? {
+            return Err(Error::conflict(to));
+        }
+        Ok(())
+    }
 }

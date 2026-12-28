@@ -3,12 +3,21 @@ mod view;
 mod vt;
 #[cfg(windows)]
 mod windows;
-fn native_event(wait: std::time::Duration) -> std::io::Result<Option<crossterm::event::Event>> {
-    if event::poll(wait)? {
-        Ok(Some(event::read()?))
-    } else {
-        Ok(None)
-    }
+// 终端挂断时 Crossterm 可能在 EPOLLHUP 后持续读到 EOF，无法返回主循环。
+// 单次 CLI 会话只有一个输入线程；让界面线程始终能看到信号并恢复终端。
+#[cfg(not(windows))]
+fn input_events() -> std::sync::mpsc::Receiver<io::Result<event::Event>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    std::thread::spawn(move || {
+        loop {
+            let next = event::read();
+            let stop = next.is_err();
+            if tx.send(next).is_err() || stop {
+                break;
+            }
+        }
+    });
+    rx
 }
 mod input;
 use crossterm::{
@@ -106,18 +115,20 @@ fn with_restore(run: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     run()
 }
 fn session(path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     let _close = crate::close::Guard::install()?;
     let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
     term.clear()?;
     let mut ui = Ui::new(path, true, Preferences::load());
     #[cfg(windows)]
     let mut reader = windows::Reader::new();
+    #[cfg(not(windows))]
+    let reader = input_events();
     let mut mouse = true;
     let mut redraw = true;
     let mut scene = Scene::build(&mut ui, 0, 0);
     while !ui.exit {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         if crate::close::lost() {
             // Ui::drop wakes paused / waiting jobs and joins each worker.
             return Err(io::Error::new(
@@ -154,9 +165,15 @@ fn session(path: &Path) -> io::Result<()> {
         #[cfg(windows)]
         let next = reader.next(wait)?;
         #[cfg(not(windows))]
-        let next = native_event(wait)?;
+        let next = match reader.recv_timeout(wait) {
+            Ok(result) => Some(result?),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(_) => return Err(io::Error::other("终端输入已关闭")),
+        };
         if let Some(e) = next {
             if matches!(e, event::Event::Resize(..)) {
+                // draw 自动调整缓冲区。clear 会同步查询光标，和 Unix 读取线程争用输入。
+                #[cfg(windows)]
                 term.clear()?;
                 redraw = true;
             }
@@ -198,4 +215,32 @@ fn console_scope_restores_on_panic_and_error() {
     assert!(reached && err.is_err());
     assert_eq!(modes(), before);
     eprintln!("Taba RESTORE PASS {before:?}");
+}
+
+#[cfg(all(test, unix))]
+#[test]
+#[ignore = "run via scripts/console_probes.py in an isolated Linux PTY"]
+fn console_scope_restores_on_panic_and_error() {
+    use std::panic::{catch_unwind, set_hook, take_hook};
+    let raw = || terminal::is_raw_mode_enabled().unwrap();
+    assert!(!raw());
+    let err = with_restore(|| {
+        assert!(raw());
+        Err(io::Error::other("injected error"))
+    });
+    assert!(err.is_err());
+    assert!(!raw());
+    let old = take_hook();
+    set_hook(Box::new(|_| {}));
+    let mut reached = false;
+    let err = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_restore(|| {
+            reached = raw();
+            panic!("injected panic");
+        })
+    }));
+    set_hook(old);
+    assert!(reached && err.is_err());
+    assert!(!raw());
+    eprintln!("Taba RESTORE PASS unix");
 }

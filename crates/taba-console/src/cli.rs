@@ -38,6 +38,24 @@ pub struct App {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    #[cfg(target_os = "linux")]
+    #[command(about = "检查本机归档引擎", after_help = "示例：taba engines --json")]
+    Engines {
+        #[arg(long)]
+        json: bool,
+    },
+    #[cfg(target_os = "linux")]
+    #[command(
+        about = "批量处理独立归档",
+        after_help = "示例：taba batch extract 输入 --recursive --dest 输出 --dry-run --json"
+    )]
+    Batch(Batch),
+    #[cfg(target_os = "linux")]
+    #[command(
+        about = "查询与管理本机后台任务",
+        after_help = "示例：taba jobs list --json；taba jobs wait ID --timeout 30 --json"
+    )]
+    Jobs(Jobs),
     #[cfg(feature = "tui")]
     #[command(about = "进入全屏终端，默认打开当前目录", help_template=COMMAND_HELP,after_help="需要交互式标准输入和输出。建议至少 80 × 24，Ctrl+G 切换鼠标捕获。")]
     Tui {
@@ -72,7 +90,7 @@ pub enum Command {
             help = "相对起点的字面名称，可多次指定。前导短横线可用 --entry=-名称"
         )]
         entries: Vec<String>,
-        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite"],hide_possible_values=true, hide_default_value=true, help="fail 中止（默认），skip 跳过，rename 自动改名，overwrite 覆盖")]
+        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","ask"],hide_possible_values=true, hide_default_value=true, help="fail 中止（默认），skip 跳过，rename 自动改名，overwrite 覆盖")]
         on_conflict: String,
     },
     #[command(about = "从磁盘创建新包，拒绝替换已有包", help_template=COMMAND_HELP, after_help="密码只接受 --password-stdin 加重定向输入。ZIP 密码限可打印 ASCII，中文密码请选择 7z。\n示例  taba create 交付.7z 素材 说明.txt --format 7z --level normal")]
@@ -81,16 +99,22 @@ pub enum Command {
         output: PathBuf,
         #[arg(required=true,num_args=1..,help="要收录的文件或目录，可提供多项")]
         sources: Vec<PathBuf>,
-        #[arg(long, value_parser=["7z","zip"],hide_possible_values=true, help="zip 或 7z。默认根据扩展名判断")]
+        #[arg(long, value_parser=["7z","zip","rar"],hide_possible_values=true, help="zip、7z 或 rar。默认根据扩展名判断")]
         format: Option<String>,
-        #[arg(long, default_value="normal",value_parser=["store","fast","normal","max"],hide_default_value=true, hide_possible_values=true, help="store 存储，fast 快速，normal 标准（默认），max 最大")]
+        #[arg(long, default_value="normal",value_parser=["store","fastest","fast","normal","good","max"],hide_default_value=true, hide_possible_values=true, help="store 存储，fastest 最快（RAR），fast 快速，normal 标准（默认），good 较好（RAR），max 最大")]
         level: String,
         #[arg(long, help = "7z LZMA2 字典，例如 8MiB")]
         dict_size: Option<String>,
-        #[arg(long, help = "7z 分卷大小，例如 512KiB")]
+        #[arg(long, help = "7z / RAR 分卷大小，例如 512KiB")]
         volume_size: Option<String>,
-        #[arg(long, help = "加密 7z 文件名，需要密码")]
+        #[arg(long, help = "加密 7z / RAR 文件名，需要密码")]
         encrypt_names: bool,
+        #[arg(long, help = "RAR 内置恢复记录百分比")]
+        recovery_percent: Option<u8>,
+        #[arg(long, help = "RAR 固实压缩")]
+        solid: bool,
+        #[arg(long, help = "RAR 工作目录")]
+        cache_dir: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -104,6 +128,12 @@ pub struct Source {
 }
 #[derive(Args)]
 pub struct Common {
+    #[cfg(target_os = "linux")]
+    #[arg(long, help = "交给本机后台进程执行")]
+    background: bool,
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "background", help = "提交去重键")]
+    request_id: Option<String>,
     #[arg(long, help = "从重定向的 stdin 读取一行 UTF-8 密码")]
     password_stdin: bool,
     #[arg(long, help = "输出单个 UTF-8 JSON 文档")]
@@ -146,6 +176,8 @@ fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Payload {
+    #[cfg(target_os = "linux")]
+    Extra(serde_json::Value),
     Help {
         text: String,
     },
@@ -190,6 +222,8 @@ impl Document<'_> {
             writeln!(w, "{}", safe_text(&e.to_string()))?;
         }
         match &self.data {
+            #[cfg(target_os = "linux")]
+            Some(Payload::Extra(v)) => writeln!(w, "{v:#}")?,
             Some(Payload::Help { text }) => writeln!(w, "{text}")?,
             Some(Payload::List(a)) => {
                 writeln!(
@@ -291,7 +325,7 @@ pub fn execute(cmd: Command) -> Result<Response> {
         .map_err(|_| Error::new(Code::Internal, "无法注册取消处理器"))?;
     // Register after ctrlc. Ctrl+C falls through to its handler, while the
     // host-close callback waits for owned staging files to be released.
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     let _close = {
         c.set_cancel_flag(&crate::close::LOST);
         crate::close::Guard::install()?
@@ -310,7 +344,19 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
     match cmd {
         #[cfg(feature = "tui")]
         Command::Tui { .. } => unreachable!(),
+        #[cfg(target_os = "linux")]
+        Command::Engines { .. } => Ok(extra(
+            serde_json::json!({"rar":rar::probe(),"seven_zip":seven_probe()}),
+        )),
+        #[cfg(target_os = "linux")]
+        Command::Jobs(args) => manage(args, c),
+        #[cfg(target_os = "linux")]
+        Command::Batch(args) => batch_command(args, c),
         Command::List(s) => {
+            #[cfg(target_os = "linux")]
+            if s.common.background {
+                return Err(Error::invalid("浏览仅支持前台"));
+            }
             let (a, _) = read(&s, c)?;
             Ok(Response {
                 partial: a.warnings != 0,
@@ -318,6 +364,10 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             })
         }
         Command::Test(s) => {
+            #[cfg(target_os = "linux")]
+            if s.common.background {
+                return accept(vec![queue::Plan::read(s.archive, None)?], &s.common);
+            }
             let (a, pass) = read(&s, c)?;
             test(&a, pass.as_ref().map(|s| s.as_str()), c)?;
             Ok(Response {
@@ -340,17 +390,28 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             on_conflict,
         } => {
             let conflict = match on_conflict.as_str() {
+                #[cfg(target_os = "linux")]
+                "ask" if source.common.background => Conflict::Ask,
+                "ask" => return Err(Error::invalid("等待询问需要后台运行")),
                 "rename" => Conflict::Rename,
                 "skip" => Conflict::Skip,
                 "overwrite" => Conflict::Overwrite,
                 _ => Conflict::Fail,
             };
-            let (a, pass) = read(&source, c)?;
+
             let req = ExtractRequest {
                 selection: Selection { base, entries },
                 dest,
                 conflict,
             };
+            #[cfg(target_os = "linux")]
+            if source.common.background {
+                return accept(
+                    vec![queue::Plan::read(source.archive, Some(&req))?],
+                    &source.common,
+                );
+            }
+            let (a, pass) = read(&source, c)?;
             Ok(written(extract(
                 &a,
                 &req,
@@ -366,17 +427,23 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             dict_size,
             volume_size,
             encrypt_names,
+            recovery_percent,
+            solid,
+            cache_dir,
             common,
         } => {
             let opts = CreateOptions {
                 format: match format.as_deref() {
                     Some("7z") => Format::Seven,
                     Some("zip") => Format::Zip,
+                    Some("rar") => Format::Rar,
                     _ => Format::for_path(&output).unwrap_or_default(),
                 },
                 level: match level.as_str() {
                     "store" => Level::Store,
+                    "fastest" => Level::Fastest,
                     "fast" => Level::Fast,
+                    "good" => Level::Good,
                     "max" => Level::Max,
                     _ => Level::Normal,
                 },
@@ -384,13 +451,47 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 volume: volume_size.as_deref().map(parse_size).transpose()?,
                 password: password(common.password_stdin)?,
                 encrypt_names,
+                recovery_percent,
+                solid,
+                cache_dir,
             };
+            #[cfg(target_os = "linux")]
+            if common.background {
+                return Ok(extra(queue::submit(
+                    vec![queue::Plan::create(output, sources, &opts)?],
+                    common.request_id,
+                    opts.password.as_ref().map(|p| p.as_str()),
+                )?));
+            }
             Ok(written(create(&output, &sources, &opts, c)?))
         }
     }
 }
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::*;
 pub fn output(command: &str, structured: bool, out: Result<Response>) -> ExitCode {
     let (exit, status, data, error) = match out {
+        #[cfg(target_os = "linux")]
+        Ok(Response {
+            data: Payload::Extra(v),
+            ..
+        }) if v.get("exit_code").is_some() => {
+            let exit = v["exit_code"].as_i64().unwrap_or(1) as i32;
+            (
+                exit,
+                match exit {
+                    0 => "ok",
+                    4 => "partial",
+                    130 => "cancelled",
+                    _ => "error",
+                },
+                Some(Payload::Extra(v)),
+                None,
+            )
+        }
         Ok(v) if v.partial => (4, "partial", Some(v.data), None),
         Ok(v) => (0, "ok", Some(v.data), None),
         Err(mut e) => {

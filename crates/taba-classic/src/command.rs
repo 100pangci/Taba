@@ -136,9 +136,13 @@ impl Ui {
             Next if b.forward.is_empty() => Some("没有后续位置"),
             Add if archive => Some("请返回磁盘选择来源"),
             Add if empty && !marked => Some("请选择来源"),
-            Test | Info | Extract if !archive && b.pos.marked.len() > 1 => {
-                Some("请只勾选一个压缩包")
+            Info if !archive && b.pos.marked.len() > 1 => Some("请只勾选一个压缩包"),
+            Test | Extract
+                if !archive && b.pos.marked.len() > 1 && self.batch_targets().is_none() =>
+            {
+                Some("请只勾选压缩包或目录进行批量处理")
             }
+            Test | Extract if !archive && self.batch_targets().is_some() => None,
             Test | Info | Extract if !package => Some("请选择压缩包"),
             Extract if archive && b.count() == 0 => Some("目录为空"),
             Preview if b.row().is_none_or(|r| r.dir) => Some("请选择文本文件"),

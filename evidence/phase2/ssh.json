@@ -1,0 +1,9 @@
+{
+  "ssh": "127.0.0.1",
+  "normal_exit_conflict_reconnect": true,
+  "tty": true,
+  "before": 758016,
+  "after": 7814272,
+  "status": "running",
+  "sha256": "45581d305941fbabc46eac1027f88e99fdc8dfd3de474343dc93a61766d2fd61"
+}

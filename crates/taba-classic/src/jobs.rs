@@ -35,6 +35,7 @@ pub(super) enum Operation {
     Read(PathBuf, Cmd),
     Test(Arc<Archive>),
     Extract(Arc<Archive>, ExtractRequest),
+    Batch(batch::BatchPlans),
 }
 impl Operation {
     pub fn label(&self) -> &'static str {
@@ -46,6 +47,7 @@ impl Operation {
             Self::Read(_, Cmd::Extract) => "解压到",
             Self::Read(_, _) => "读取压缩包",
             Self::Extract(_, _) => "解压到",
+            Self::Batch(_) => "批量处理",
         }
     }
     pub fn object(&self) -> String {
@@ -57,6 +59,7 @@ impl Operation {
             Self::Read(p, _) => p.display().to_string(),
             Self::Test(a) => a.path.display().to_string(),
             Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
+            Self::Batch(plans) => format!("{} 个压缩包", plans.infos().len()),
         }
     }
     fn details(&self) -> Vec<String> {
@@ -109,6 +112,21 @@ impl Operation {
                 }
             }
             Self::PreviewEntry(a, _) => lines.push(a.path.display().to_string()),
+            Self::Batch(plans) => {
+                let infos = plans.infos();
+                lines.push(format!("共 {} 个批处理计划", infos.len()));
+                lines.extend(infos.iter().take(64).map(|info| {
+                    let dest = info
+                        .dest
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "（内存测试）".into());
+                    format!("{} → {dest}", info.source.display())
+                }));
+                if infos.len() > 64 {
+                    lines.push("仅列出前 64 项".into());
+                }
+            }
             Self::Test(a) => lines.push(format!(
                 "{}  ·  {} 卷  ·  {} 个条目",
                 a.format.name(),
@@ -167,6 +185,7 @@ impl Operation {
                 ))
             }
             Self::Extract(a, r) => Ok(Outcome::Written(extract(a, r, pass, c)?)),
+            Self::Batch(plans) => Ok(Outcome::Written(crate::batch::run_plans(plans, pass, c)?)),
         }
     }
 }
@@ -624,6 +643,8 @@ impl Ui {
         }
         self.poll_picker();
         self.poll_mapping();
+        self.poll_batch();
+        self.poll_queue();
         let receive_error = || Error::new(Code::Internal, "工作线程意外退出，请刷新后重试");
         if let Some(n) = &mut self.nav
             && n.control.snapshot().phase != Phase::Password

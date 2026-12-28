@@ -6,10 +6,16 @@ use crate::{
     interaction::POLICIES,
 };
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "command", rename_all = "lowercase")]
 pub enum Review {
     Add {
+        #[serde(default, skip_serializing_if = "is_false")]
+        background: bool,
         directory: PathBuf,
         sources: Vec<PathBuf>,
         output: PathBuf,
@@ -20,8 +26,16 @@ pub enum Review {
         volume: Option<u64>,
         encrypted: bool,
         encrypt_names: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        solid: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovery_percent: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_dir: Option<PathBuf>,
     },
     Extract {
+        #[serde(default, skip_serializing_if = "is_false")]
+        background: bool,
         source: PathBuf,
         request: ExtractRequest,
     },
@@ -41,7 +55,10 @@ pub(super) fn create_destination(d: &Dialog, format: Format) -> Result<PathBuf> 
     if d.get("path").is_empty() {
         return Err(Error::invalid("请填写保存位置"));
     }
-    let mut output = normal(&d.directory.join(d.get("path")).join(name))?;
+    let mut output = normal(&resolve_input(
+        &resolve_input(&d.directory, d.get("path")),
+        name,
+    ))?;
     if output.extension().is_none() {
         output.set_extension(format.extension());
     }
@@ -65,7 +82,7 @@ impl Ui {
         match &d.sheet {
             Sheet::Add { sources } => {
                 let (format, level) = format_and_level(d);
-                let options = advanced_options(&d.advanced, format, level)?;
+                let options = advanced_options(&d.advanced, format, level, &d.directory)?;
                 let output = create_destination(d, format)?;
                 options.validate(&output)?;
                 Ok(Operation::Create(output, sources.clone(), options))
@@ -74,7 +91,7 @@ impl Ui {
                 if d.get("path").is_empty() {
                     return Err(Error::invalid("请填写目的地"));
                 }
-                let dest = normal(&d.directory.join(d.get("path")))?;
+                let dest = normal(&resolve_input(&d.directory, d.get("path")))?;
                 if !d.range_ready() {
                     return Err(Error::invalid("请等待提取范围核对完成"));
                 }
@@ -99,8 +116,15 @@ impl Ui {
         }
     }
     pub fn review(&self) -> Result<Review> {
+        let background = self
+            .dialogs
+            .iter()
+            .rev()
+            .find(|d| matches!(d.sheet, Sheet::Add { .. } | Sheet::Extract { .. }))
+            .is_some_and(|d| d.index("background") == 1);
         Ok(match self.form_operation()? {
             Operation::Create(output, sources, o) => Review::Add {
+                background,
                 directory: sources
                     .first()
                     .and_then(|p| p.parent())
@@ -110,13 +134,17 @@ impl Ui {
                 output,
                 format: o.format,
                 level: o.level,
-                method: o.level.method(o.format),
+                method: crate::actions::method_label(o.format, o.level),
                 dictionary: o.dictionary,
                 volume: o.volume,
                 encrypted: o.password.is_some(),
                 encrypt_names: o.encrypt_names,
+                solid: o.solid,
+                recovery_percent: o.recovery_percent,
+                cache_dir: o.cache_dir.clone(),
             },
             Operation::Extract(a, request) => Review::Extract {
+                background,
                 source: a.path.clone(),
                 request,
             },

@@ -15,8 +15,10 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
     let mut paths = Vec::new();
     let mut labels = Vec::new();
     if dir.as_os_str().is_empty() {
-        paths = logical_roots();
-        labels = paths.iter().map(|p| p.display().to_string()).collect();
+        for (label, path) in navigation_roots() {
+            labels.push(label);
+            paths.push(path);
+        }
     } else {
         dir = normal(&dir)?;
         if initial {

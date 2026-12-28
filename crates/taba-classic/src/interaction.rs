@@ -130,6 +130,13 @@ impl Ui {
             self.stop_navigation(false);
             self.message.clear();
         }
+        // A disk level batch selection is resolved before the view is
+        // borrowed mutably by the command match below.
+        let batch_paths = if matches!(cmd, Cmd::Extract | Cmd::Test) {
+            self.batch_targets()
+        } else {
+            None
+        };
         let b = &mut self.browser;
         match cmd {
             Open => {
@@ -248,9 +255,36 @@ impl Ui {
                 self.push(d)
             }
             Extract | Test | Info => {
+                #[cfg(target_os = "linux")]
+                if cmd == Cmd::Test && batch_paths.is_none() {
+                    let source = if let Some(a) = b.archive() {
+                        a.path.clone()
+                    } else if let Some(r) = b.package_row() {
+                        b.place().source.join(&r.id)
+                    } else {
+                        return;
+                    };
+                    let mut d = Dialog::new(
+                        Sheet::Test {
+                            source: source.clone(),
+                        },
+                        "完整性测试",
+                        &[Button::Ok, Button::Close],
+                    );
+                    d.lines = vec![
+                        source.display().to_string(),
+                        "只校验，不解压到磁盘。后台任务需要密码时可在 F8 补充。".into(),
+                    ];
+                    d.fields = vec![Field::check("background", "后台提交（F8 管理）", false)];
+                    d.focus_button(Button::Ok);
+                    self.push(d);
+                    return;
+                }
                 if let Some(a) = b.archive() {
                     let a = a.clone();
                     self.archive_action(a, cmd);
+                } else if let Some(paths) = batch_paths {
+                    self.batch_form(paths, cmd == Cmd::Test);
                 } else if let Some(r) = b.package_row() {
                     let p = b.place().source.join(&r.id);
                     self.run(Operation::Read(p, cmd));
@@ -262,22 +296,7 @@ impl Ui {
                 } else if self.nav.is_some() {
                     self.show_reader();
                 } else {
-                    let mut d = Dialog::new(Sheet::Tasks, "任务列表", &[Button::Ok]);
-                    if self.history.is_empty() {
-                        d.lines.push("暂无已完成的文件任务".into());
-                    } else {
-                        d.buttons.push(Button::Details);
-                        d.lines = self
-                            .history
-                            .iter()
-                            .rev()
-                            .map(|task| {
-                                let object = task.get(1).map_or("", String::as_str);
-                                format!("{}  ·  {object}", task[0])
-                            })
-                            .collect();
-                    }
-                    self.push(d)
+                    self.queue_open_tasks();
                 }
             }
             Help | About => {
@@ -340,6 +359,23 @@ impl Ui {
             }
             Add | Preview | Delete | Settings | Layout => self.extended(cmd),
         }
+    }
+    /// 仅 Linux 的显式目录选择和多选进入批量预览；普通包沿用单包流程。
+    pub(super) fn batch_targets(&self) -> Option<Vec<PathBuf>> {
+        let b = &self.browser;
+        if !cfg!(target_os = "linux") || b.archive().is_some() {
+            return None;
+        }
+        let ids = b.current_ids(true);
+        let mut paths = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let row = b.view.at(b.view.pos(id)?)?;
+            if row.link || row.staging || (!row.dir && (row.archive.is_none() || ids.len() == 1)) {
+                return None;
+            }
+            paths.push(b.place().source.join(&row.id));
+        }
+        (!paths.is_empty()).then_some(paths)
     }
     pub(super) fn archive_action(&mut self, arc: Arc<Archive>, cmd: Cmd) {
         match cmd {
@@ -443,6 +479,8 @@ impl Ui {
                     Field::link("browse", Button::Browse),
                     choice,
                     conflict_choice(self.prefs.conflict),
+                    #[cfg(target_os = "linux")]
+                    Field::check("background", "后台提交（F8 管理）", false),
                 ];
                 self.push(d);
                 self.changed();
@@ -457,6 +495,13 @@ impl Ui {
         }
         self.refresh_mapping();
         self.refresh_form();
+        if self
+            .dialogs
+            .last()
+            .is_some_and(|d| matches!(d.sheet, Sheet::Batch { .. }))
+        {
+            self.refresh_batch();
+        }
         if let Some(d) = self.dialogs.last_mut()
             && matches!(d.sheet, Sheet::Add { .. } | Sheet::Extract { .. })
         {
@@ -465,7 +510,7 @@ impl Ui {
         self.dirty = true;
     }
     fn submit_address(&mut self) {
-        let value = self.address.text.to_string();
+        let value = expand_path_text(&self.address.text);
         match Place::parse(&value, &self.current_dir()) {
             Ok(loc) => self.travel(loc.into(), None),
             Err(e) => self.fail(e),
@@ -564,6 +609,11 @@ impl Ui {
                 }
                 Sheet::Directory { .. } => self.stop_picker(),
                 Sheet::Open => self.stop_navigation(true),
+                Sheet::Batch { .. } => self.stop_batch(),
+                Sheet::Tasks => {
+                    self.queue_manager_open = false;
+                    self.queue_rows.clear();
+                }
                 Sheet::Extract { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
                         self.cancel_form(&control, &arc.path, "解压到")
@@ -589,7 +639,15 @@ impl Ui {
         if b == Ok && self.dialogs.last().is_some_and(|d| !d.range_ready()) {
             return Success(());
         }
-        if matches!(b, Pause | Resume | Cancel) && !b.enabled(self.progress().map(|p| p.phase)) {
+        let queue_manager = self.queue_manager_open
+            && self
+                .dialogs
+                .last()
+                .is_some_and(|d| matches!(d.sheet, Sheet::Tasks));
+        if !queue_manager
+            && matches!(b, Pause | Resume | Cancel)
+            && !b.enabled(self.progress().map(|p| p.phase))
+        {
             return Success(());
         }
         if b == Close {
@@ -634,7 +692,7 @@ impl Ui {
                     });
                     return Success(());
                 }
-                let path = dir.join(d.get(d.browse_key));
+                let path = resolve_input(&dir, d.get(d.browse_key));
                 self.picker(path, false);
             }
             Go | Up | Roots | New | OpenFolder => {
@@ -646,7 +704,7 @@ impl Ui {
                             self.picker(p, true)
                         }
                         Go => {
-                            let p = normal(&folder.join(d.get("path")))?;
+                            let p = normal(&resolve_input(folder, d.get("path")))?;
                             self.picker(p, true)
                         }
                         New => {
@@ -693,7 +751,7 @@ impl Ui {
                         return Err(Error::invalid("目录读取中，请稍候或取消"));
                     }
                     let p = if d.focus == 0 {
-                        normal(&dir.join(d.get("path")))?
+                        normal(&resolve_input(dir, d.get("path")))?
                     } else if let Some(p) = paths.get(d.chosen).filter(|_| {
                         d.lines.get(d.chosen).is_some_and(|v| v != "..") && d.focus == 1
                     }) {
@@ -720,7 +778,8 @@ impl Ui {
                     }
                 }
                 Sheet::Open => {
-                    let place = Place::parse(d.get("path"), &dir)?;
+                    let value = expand_path_text(d.get("path"));
+                    let place = Place::parse(&value, &dir)?;
                     self.travel(place.into(), None);
                 }
                 Sheet::Password { job } => {
@@ -892,12 +951,15 @@ impl Ui {
                 .min(d.lines.len().saturating_sub(1));
             return;
         }
+        // A batch destination is previewed live, so every edit has to rebuild
+        // the plan list.
+        let batch = matches!(d.sheet, Sheet::Batch { .. });
         if let Some(ed) = d.edit() {
             if k == "enter" {
                 self.press(if directory { Button::Go } else { Button::Ok });
             } else {
                 ed.key(k);
-                if matches!(k.trim_start_matches("shift-"), "backspace" | "delete") {
+                if batch || matches!(k.trim_start_matches("shift-"), "backspace" | "delete") {
                     self.changed();
                 }
             }

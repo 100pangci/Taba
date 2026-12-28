@@ -10,6 +10,21 @@
 #include <new>
 #include <limits>
 #include <cstring>
+#ifdef _WIN32
+#else
+#include <cerrno>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+
+#ifndef STG_E_SEEKERROR
+#define STG_E_SEEKERROR ((HRESULT)0x80030019L)
+#endif
 
 namespace {
 using U = UInt64;
@@ -40,6 +55,11 @@ struct Request {
     int (*row)(void *, const Row *);
     int (*created)(void *, D, D, U);
     D mode, format, part_count, count, level, dict, headers;
+    // Native volume sets (RAR) are never concatenated. The first member is the
+    // archive stream and the remaining ones are handed out one by one through
+    // IArchiveOpenVolumeCallback.
+    D volume_count;
+    W volume_base;
 };
 struct Job {
     const Request &r;
@@ -52,10 +72,21 @@ struct Job {
         return E_ABORT;
     }
     HRESULT io() {
+#ifdef _WIN32
         auto c = GetLastError();
         return fail(c == ERROR_DISK_FULL                                         ? 15
                     : (c == ERROR_ACCESS_DENIED || c == ERROR_SHARING_VIOLATION) ? 14
                                                                                  : 10);
+#else
+        int c = errno;
+        return fail((c == ENOSPC
+#ifdef EDQUOT
+                     || c == EDQUOT
+#endif
+                         )                                           ? 15
+                    : (c == EACCES || c == EPERM || c == EBUSY || c == EROFS) ? 14
+                                                                              : 10);
+#endif
     }
     HRESULT check(D kind = 0, D i = 0, U bytes = 0) {
         if (error.load() != 0)
@@ -129,6 +160,7 @@ template <class I> struct Owned {
     I *operator->() const { return p; }
     void **put() { return reinterpret_cast<void **>(&p); }
 };
+#ifdef _WIN32
 struct Handle {
     HANDLE h;
     Handle(W path, bool output)
@@ -143,6 +175,60 @@ struct Handle {
     }
     bool valid() const { return h != INVALID_HANDLE_VALUE; }
 };
+#else
+static bool path_utf8(W wide, std::string &out) {
+    if (!wide)
+        return false;
+    out.clear();
+    for (const wchar_t *p = wide; *p; ++p) {
+        uint32_t c = (uint32_t)*p;
+        if (c == 0 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+            return false;
+        if (c < 0x80) {
+            out.push_back((char)c);
+        } else if (c < 0x800) {
+            out.push_back((char)(0xc0 | (c >> 6)));
+            out.push_back((char)(0x80 | (c & 0x3f)));
+        } else if (c < 0x10000) {
+            out.push_back((char)(0xe0 | (c >> 12)));
+            out.push_back((char)(0x80 | ((c >> 6) & 0x3f)));
+            out.push_back((char)(0x80 | (c & 0x3f)));
+        } else {
+            out.push_back((char)(0xf0 | (c >> 18)));
+            out.push_back((char)(0x80 | ((c >> 12) & 0x3f)));
+            out.push_back((char)(0x80 | ((c >> 6) & 0x3f)));
+            out.push_back((char)(0x80 | (c & 0x3f)));
+        }
+    }
+    return true;
+}
+static U filetime_of(const struct timespec &t) {
+    const Int64 epoch = 11644473600LL;
+    Int64 sec = (Int64)t.tv_sec + epoch;
+    if (sec < 0)
+        return 0;
+    return (U)sec * 10000000ULL + (U)t.tv_nsec / 100ULL;
+}
+struct Handle {
+    int fd;
+    Handle(W path, bool output) : fd(-1) {
+        std::string p;
+        if (!path_utf8(path, p))
+            return;
+        if (output)
+            fd = ::open(p.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0666);
+        else
+            fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    }
+    Handle(Handle &&other) noexcept : fd(other.fd) { other.fd = -1; }
+    Handle(const Handle &) = delete;
+    ~Handle() {
+        if (valid())
+            ::close(fd);
+    }
+    bool valid() const { return fd >= 0; }
+};
+#endif
 struct Input final : IInStream {
     REFCOUNT
     QUERY(IInStream) MORE(ISequentialInStream) END_QUERY
@@ -156,6 +242,7 @@ struct Input final : IInStream {
         auto &file = files.emplace_back(expected.disk, false);
         if (!file.valid())
             return job.io();
+#ifdef _WIN32
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(file.h, &info))
             return job.io();
@@ -169,6 +256,24 @@ struct Input final : IInStream {
         if (n != expected.size || file_index != expected.file_index ||
             info.dwVolumeSerialNumber != expected.volume || (expected.mtime && mtime != expected.mtime))
             return job.fail(12);
+#else
+        struct stat st{};
+        if (::fstat(file.fd, &st) != 0)
+            return job.io();
+        if (!S_ISREG(st.st_mode))
+            return job.fail(11);
+        U n = (U)st.st_size;
+        U file_index = (U)st.st_ino;
+        D volume = (D)((U)st.st_dev & 0xffffffffu);
+        U mtime = filetime_of(st.st_mtim);
+        // Linux sources may arrive without an identity when the caller could
+        // not sample one. Keep strict verification whenever an id is present.
+        bool identified = expected.file_index != 0 || expected.volume != 0;
+        if (n != expected.size ||
+            (identified && (file_index != expected.file_index || volume != expected.volume)) ||
+            (expected.mtime && mtime != expected.mtime))
+            return job.fail(12);
+#endif
         if (n > INT64_MAX - offsets.back())
             return job.fail(8);
         offsets.push_back(offsets.back() + n);
@@ -181,6 +286,7 @@ struct Input final : IInStream {
         if (pos >= offsets.back() || !size)
             return S_OK;
         auto index = std::upper_bound(offsets.begin(), offsets.end(), pos) - offsets.begin() - 1;
+#ifdef _WIN32
         HANDLE h = files[index].h;
         LARGE_INTEGER to{};
         to.QuadPart = pos - offsets[index];
@@ -196,6 +302,21 @@ struct Input final : IInStream {
         if (done)
             *done = read;
         return job.check(source ? 4 : 5, 0, read);
+#else
+        size_t want = (size_t)std::min<U>({(U)size, offsets[index + 1] - pos, 262144});
+        ssize_t read;
+        do {
+            read = ::pread(files[index].fd, data, want, (off_t)(pos - offsets[index]));
+        } while (read < 0 && errno == EINTR);
+        if (read < 0)
+            return job.io();
+        if (!read)
+            return job.fail(10);
+        pos += (U)read;
+        if (done)
+            *done = (D)read;
+        return job.check(source ? 4 : 5, 0, (U)read);
+#endif
     }
     HR Seek(Int64 by, D origin, U *newpos) noexcept override {
         if (origin > 2)
@@ -219,12 +340,22 @@ struct Output final : IOutStream {
     U pos = 0, limit;
     Output(Job &j, W path, U max) : job(j), file(path, true), limit(max) {}
     HRESULT register_file(D slot) {
+#ifdef _WIN32
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandle(file.h, &info))
             return job.io();
         U index = (U(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
         if (job.r.created(job.r.user, slot, info.dwVolumeSerialNumber, index))
             return job.fail(12);
+#else
+        struct stat st{};
+        if (::fstat(file.fd, &st) != 0)
+            return job.io();
+        U index = (U)st.st_ino;
+        D volume = (D)((U)st.st_dev & 0xffffffffu);
+        if (job.r.created(job.r.user, slot, volume, index))
+            return job.fail(12);
+#endif
         return S_OK;
     }
     HR Write(const void *data, D size, D *done) noexcept override {
@@ -233,6 +364,7 @@ struct Output final : IOutStream {
         CHECK(job.check());
         if (pos > limit || limit - pos < size)
             return job.fail(8);
+#ifdef _WIN32
         DWORD n = 0;
         if (!WriteFile(file.h, data, size, &n, nullptr))
             return job.io();
@@ -240,15 +372,37 @@ struct Output final : IOutStream {
         if (done)
             *done = n;
         return job.check(6, 0, n);
+#else
+        ssize_t n;
+        do {
+            n = ::write(file.fd, data, size);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0)
+            return job.io();
+        if (!n && size)
+            return job.fail(10);
+        pos += (U)n;
+        if (done)
+            *done = (D)n;
+        return job.check(6, 0, (U)n);
+#endif
     }
     HR Seek(Int64 by, D origin, U *newpos) noexcept override {
         if (origin > 2)
             return STG_E_INVALIDFUNCTION;
+#ifdef _WIN32
         LARGE_INTEGER to{}, at{};
         to.QuadPart = by;
         if (!SetFilePointerEx(file.h, to, &at, origin))
             return job.io();
         pos = at.QuadPart;
+#else
+        int whence = origin == 0 ? SEEK_SET : (origin == 1 ? SEEK_CUR : SEEK_END);
+        off_t at = ::lseek(file.fd, (off_t)by, whence);
+        if (at < 0)
+            return job.io();
+        pos = (U)at;
+#endif
         if (newpos)
             *newpos = pos;
         return S_OK;
@@ -258,22 +412,90 @@ struct Output final : IOutStream {
             return job.fail(8);
         auto old = pos;
         CHECK(Seek(n, 0, nullptr));
+#ifdef _WIN32
         if (!SetEndOfFile(file.h))
             return job.io();
+#else
+        if (::ftruncate(file.fd, (off_t)n) != 0)
+            return job.io();
+#endif
         return Seek(old, 0, nullptr);
     }
 };
-struct Open final : IArchiveOpenCallback, ICryptoGetTextPassword {
+// Compare the file name of a verified member with a name the backend asked
+// for. Only exact matches are served, so the backend can never make the
+// bridge open a file that was not checked by the caller.
+static bool same_member(W path, const wchar_t *name) {
+    if (!path || !name)
+        return false;
+    const wchar_t *base = path;
+    for (const wchar_t *p = path; *p; ++p)
+#ifdef _WIN32
+        if (*p == L'/' || *p == L'\\')
+#else
+        if (*p == L'/')
+#endif
+            base = p + 1;
+    for (const wchar_t *a = base, *b = name;; ++a, ++b) {
+        if (*a != *b)
+            return false;
+        if (!*a)
+            return true;
+    }
+}
+struct Open final : IArchiveOpenCallback, ICryptoGetTextPassword, IArchiveOpenVolumeCallback {
     Job &job;
     explicit Open(Job &j) : job(j) {}
     REFCOUNT
     QUERY(IArchiveOpenCallback)
-    MORE(ICryptoGetTextPassword) END_QUERY
+    MORE(ICryptoGetTextPassword) MORE(IArchiveOpenVolumeCallback) END_QUERY
     HR SetTotal(const U *, const U *) noexcept override {
         return job.check();
     }
     HR SetCompleted(const U *, const U *) noexcept override { return job.check(); }
     HR CryptoGetTextPassword(BSTR *pass) noexcept override { return job.password(pass); }
+    // The backend asks for the base name of the volume set.
+    HR GetProperty(PROPID id, PROPVARIANT *value) noexcept override {
+#ifdef _WIN32
+        PropVariantInit(value);
+#else
+        std::memset(value, 0, sizeof(*value));
+        value->vt = VT_EMPTY;
+#endif
+        if (id == kpidName && job.r.volume_base) {
+            value->vt = VT_BSTR;
+            value->bstrVal = SysAllocString(job.r.volume_base);
+            if (!value->bstrVal)
+                return E_OUTOFMEMORY;
+        }
+        return S_OK;
+    }
+    // Only members that the caller verified are served. The name the backend
+    // asks for must match one of them exactly.
+    HR GetStream(const wchar_t *name, IInStream **inStream) noexcept override {
+        if (inStream)
+            *inStream = nullptr;
+        if (!name || !inStream || !job.r.volume_base)
+            return S_FALSE;
+        const auto &r = job.r;
+        for (D i = 0; i < r.volume_count; i++) {
+            const FileSpec &member = r.parts[i];
+            if (!same_member(member.disk, name))
+                continue;
+            try {
+                Owned<Input> file(new Input(job, false));
+                const auto hr = file->add(member);
+                if (hr != S_OK)
+                    return hr;
+                file->AddRef();
+                *inStream = file.p;
+                return S_OK;
+            } catch (...) {
+                return E_OUTOFMEMORY;
+            }
+        }
+        return S_FALSE;
+    }
 };
 #define PROGRESS                                                                                       \
     HR SetTotal(U n) noexcept override {                                                               \
@@ -365,7 +587,12 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         if (i >= job.r.count)
             return E_INVALIDARG;
         auto &it = job.r.items[i];
+#ifdef _WIN32
         PropVariantInit(v);
+#else
+        std::memset(v, 0, sizeof(*v));
+        v->vt = VT_EMPTY;
+#endif
         switch (id) {
         case kpidPath:
             v->vt = VT_BSTR;
@@ -422,8 +649,22 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
     }
 };
 struct Value : PROPVARIANT {
+#ifdef _WIN32
     Value() { PropVariantInit(this); }
     ~Value() { PropVariantClear(this); }
+#else
+    Value() {
+        vt = VT_EMPTY;
+        wReserved1 = wReserved2 = wReserved3 = 0;
+        bstrVal = nullptr;
+    }
+    ~Value() {
+        if (vt == VT_BSTR)
+            SysFreeString(bstrVal);
+        vt = VT_EMPTY;
+        bstrVal = nullptr;
+    }
+#endif
     U num(U other = 0) const {
         if (vt == VT_UI8)
             return uhVal.QuadPart;
@@ -547,6 +788,18 @@ HRESULT execute(Job &job, Factory create) {
         Owned<Open> open(new Open(job));
         U start = 0;
         CHECK(arc->Open(source.p, &start, open.p));
+        if (r.volume_count) {
+            // RAR 与 RAR5 将必需但缺失的后续卷记录在 kpidError。
+            Value missing, used, first;
+            if (arc->GetArchiveProperty(kpidError, &missing) == S_OK &&
+                missing.vt == VT_BSTR && missing.bstrVal && missing.bstrVal[0])
+                return job.fail(16);
+            if (arc->GetArchiveProperty(kpidVolumeIndex, &first) == S_OK && first.num())
+                return job.fail(16);
+            if (arc->GetArchiveProperty(kpidNumVolumes, &used) == S_OK && used.num() &&
+                used.num() != r.volume_count)
+                return job.fail(17);
+        }
         Value err;
         if (arc->GetArchiveProperty(kpidErrorFlags, &err) == S_OK && err.num())
             return job.fail(job.asked ? 3 : 4);
@@ -588,12 +841,42 @@ HRESULT execute(Job &job, Factory create) {
     CHECK(dest->register_file(UINT32_MAX));
     Owned<Update> cb(new Update(job));
     CHECK(writer->UpdateItems(dest.p, r.count, cb.p));
+#ifdef _WIN32
     if (!FlushFileBuffers(dest->file.h))
         return job.io();
+#else
+    if (::fsync(dest->file.fd) != 0)
+        return job.io();
+#endif
     return S_OK;
 }
 }
+#ifndef _WIN32
+extern "C" unsigned taba_probe(const char *path) noexcept {
+    if (!path || path[0] != '/') return 0;
+    void *library = ::dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) return 0;
+    unsigned mask = 0;
+    auto create = reinterpret_cast<Factory>(::dlsym(library, "CreateObject"));
+    if (create) {
+        const BYTE formats[] = {1, 7, 3, 0xcc};
+        for (unsigned i = 0; i < 4; ++i) {
+            GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, formats[i], 0, 0}};
+            Owned<IInArchive> reader;
+            Owned<IOutArchive> writer;
+            if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p)
+                mask |= 1u << i;
+            if (i < 2 && create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
+                mask |= 16u << i;
+        }
+    }
+    ::dlclose(library);
+    return mask;
+}
+#endif
+
 extern "C" int taba_seven(const Request *req, D *index) noexcept {
+#ifdef _WIN32
     // Absolute path only. Never let a document directory participate in DLL resolution.
     auto library = LoadLibraryExW(req->dll, nullptr,
                                   LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -612,4 +895,28 @@ extern "C" int taba_seven(const Request *req, D *index) noexcept {
     }
     FreeLibrary(library);
     return code;
+#else
+    // Load the exact absolute path chosen by the caller; never search cwd or LD_LIBRARY_PATH.
+    if (!req || !req->dll)
+        return 6;
+    std::string path;
+    if (!path_utf8(req->dll, path) || path.empty() || path[0] != '/')
+        return 6;
+    void *library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library)
+        return 6;
+    auto factory = reinterpret_cast<Factory>(::dlsym(library, "CreateObject"));
+    int code = 6;
+    if (factory) {
+        try {
+            Job job{*req};
+            code = job.result(execute(job, factory));
+            *index = job.bad;
+        } catch (...) {
+            code = 8;
+        }
+    }
+    ::dlclose(library);
+    return code;
+#endif
 }

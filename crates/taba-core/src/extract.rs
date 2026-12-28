@@ -222,6 +222,7 @@ pub(crate) fn hash_open(mut file: &File, c: &Control) -> Result<[u8; 32]> {
     }
     Ok(h.finalize().into())
 }
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn place_new(from: &Path, to: &Path) -> Result<()> {
     #[cfg(windows)]
     {
@@ -243,7 +244,7 @@ pub(crate) fn place_new(from: &Path, to: &Path) -> Result<()> {
             return Err(Error::io(err, to));
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         fs::hard_link(from, to).map_err(|e| Error::io(e, to))?;
     }
@@ -252,23 +253,44 @@ pub(crate) fn place_new(from: &Path, to: &Path) -> Result<()> {
 /// Keep in-place writers out while allowing ReplaceFileW to detach the
 /// named file. Check identity on the actual handle, then again by name.
 pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::*;
-        options
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(to).map_err(|e| Error::io(e, to))?;
+    #[cfg(target_os = "linux")]
+    let file = {
+        if before.readonly {
+            return Err(Error::new(Code::ReadOnly, "目标为只读，不能替换").at(to));
+        }
+        // rename 只检查目录写权限；另以读写方式打开原件，确认模式位和 ACL 允许更新。
+        let file = linux::open(to, libc::O_RDWR | libc::O_NONBLOCK)?;
+        if file.metadata()?.permissions().readonly() {
+            return Err(Error::new(Code::ReadOnly, "目标为只读，不能替换").at(to));
+        }
+        file
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file = {
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::*;
+            options
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        options.open(to).map_err(|e| Error::io(e, to))?
+    };
     if file_identity(&file, to)? != before.id {
         return Err(Error::conflict(to));
     }
     Ok(file)
 }
-pub(crate) fn replace(from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
+pub(crate) fn replace(
+    from: &Path,
+    to: &Path,
+    before: &Stamp,
+    saved: &Path,
+    #[cfg(target_os = "linux")] verified: &File,
+) -> Result<()> {
     // Cooperating writers acquire this lock before the final stamp check.
     let lease = read_for_replacement(to, before)?;
     lease.try_lock().map_err(|_| Error::conflict(to))?;
@@ -305,11 +327,10 @@ pub(crate) fn replace(from: &Path, to: &Path, before: &Stamp, saved: &Path) -> R
             .at(to));
         }
     }
-    #[cfg(not(windows))]
-    {
-        fs::hard_link(to, saved)?;
-        fs::rename(from, to)?;
-    }
+    #[cfg(target_os = "linux")]
+    linux::publish(from, to, verified, Some((before, saved)))?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    return Err(Error::new(Code::Unsupported, "此系统不支持安全替换"));
     Ok(())
 }
 fn conflict_detail(
@@ -367,12 +388,20 @@ struct Delivery {
     old: Option<Stamp>,
     dir: bool,
     rename: Option<String>,
+    #[cfg(target_os = "linux")]
+    directory_id: Option<u128>,
 }
 impl Delivery {
     // A later prompt or a long staging pass can invalidate earlier decisions.
     // Check the full set before publishing anything, then check per operation
     // again at the point of the actual no-replace move or authorized swap.
     fn recheck(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(id) = self.directory_id
+            && stamp(&self.out)?.id != id
+        {
+            return Err(Error::new(Code::Changed, "交付目录已被替换").at(&self.out));
+        }
         let compatible = match (&self.old, existing(&self.out)?) {
             (None, None) => true,
             (None, Some(meta)) => self.dir && meta.is_dir(),
@@ -484,6 +513,12 @@ fn resolve(
             .replace('\\', "/");
         let rename = (relative != rel).then_some(rel);
         result.push(Delivery {
+            #[cfg(target_os = "linux")]
+            directory_id: if dir && existing(&out)?.is_some() {
+                Some(stamp(&out)?.id)
+            } else {
+                None
+            },
             id,
             out,
             relative,
@@ -601,6 +636,8 @@ pub fn extract(
     let result = (|| {
         let output = resolve(archive, &root, &mapped, req.conflict, c, &mut report)?;
         let ids = output.iter().filter_map(|v| v.id).collect::<Vec<_>>();
+        #[cfg(target_os = "linux")]
+        _guard.verify(&base)?;
         Stage::write(&base, |stage| {
             unpack(archive, &ids, stage, password, c)?;
             c.stage("复核交付目标", Some(output.len() as u64))?;
@@ -618,6 +655,8 @@ pub fn extract(
             c.stage("提交文件", Some(output.len() as u64))?;
             c.check()?;
             archive.check_source()?;
+            #[cfg(target_os = "linux")]
+            _guard.verify(&base)?;
             let _root_guard = DirGuard::take(&root, true)?;
             for (pos, d) in output.iter().enumerate() {
                 let backup = stage.path().join(format!("saved-{pos}"));
@@ -627,6 +666,8 @@ pub fn extract(
                         p.done = pos as u64;
                         p.items = pos as u64;
                     })?;
+                    #[cfg(target_os = "linux")]
+                    _root_guard.verify(&root)?;
                     if d.dir {
                         let directory = DirGuard::take(&d.out, true)?;
                         if d.id.is_none() && directory.created_leaf {

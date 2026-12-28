@@ -1,8 +1,27 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
 fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").unwrap() != "windows" {
-        return;
+    match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "windows" => build_windows(),
+        "linux" => build_linux(),
+        _ => {}
     }
+}
+
+fn target_bin_dir(out: &Path) -> PathBuf {
+    out.ancestors()
+        .find(|p| p.file_name() == Some(std::ffi::OsStr::new("build")))
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned()
+}
+
+fn build_windows() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let src = "../../engine/7z2606-src.tar.xz";
     println!("cargo:rerun-if-changed={src}");
@@ -41,18 +60,113 @@ fn main() {
         println!("cargo:rustc-link-lib={lib}");
     }
     // Cargo run and integration tests use the same relative layout as the portable build.
-    let bin = out
-        .ancestors()
-        .find(|p| p.file_name() == Some(std::ffi::OsStr::new("build")))
-        .unwrap()
-        .parent()
-        .unwrap();
+    let bin = target_bin_dir(&out);
     for path in [bin.join("engine"), bin.join("deps/engine")] {
-        std::fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&path).unwrap();
         let dll = path.join("7z.dll");
-        let bytes = std::fs::read("../../engine/7z.dll").unwrap();
-        if std::fs::read(&dll).ok().as_ref() != Some(&bytes) {
-            std::fs::write(dll, &bytes).unwrap();
+        let bytes = fs::read("../../engine/7z.dll").unwrap();
+        if fs::read(&dll).ok().as_ref() != Some(&bytes) {
+            fs::write(dll, &bytes).unwrap();
+        }
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn tail(text: &str, lines: usize) -> String {
+    let all = text.lines().collect::<Vec<_>>();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+fn run_build(mut command: Command, log: &Path, what: &str) {
+    let output = command.output().unwrap_or_else(|e| panic!("{what}: {e}"));
+    if output.status.success() {
+        return;
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    let _ = fs::write(log, &text);
+    panic!(
+        "{what} 失败（{}），完整日志：{}\n{}",
+        output.status,
+        log.display(),
+        tail(&text, 40)
+    );
+}
+
+fn build_linux() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let src = Path::new("../../engine/7z2606-src.tar.xz");
+    println!("cargo:rerun-if-changed={}", src.display());
+    println!("cargo:rerun-if-changed=src/seven.cpp");
+
+    let tree = out.join("seven-src");
+    let build = out.join("seven-build");
+    let so = build.join("7z.so");
+    let stamp = out.join("seven-build.stamp");
+    let archive = fs::read(src).expect("读取 7-Zip 源码包");
+    let want = format!("{:016x}\n", fnv1a(&archive));
+    let makefile = tree.join("CPP/7zip/Bundles/Format7zF/makefile.gcc");
+    let fresh = so.is_file()
+        && makefile.is_file()
+        && fs::read_to_string(&stamp).ok().as_deref() == Some(want.as_str());
+
+    if !fresh {
+        let _ = fs::remove_dir_all(&tree);
+        let _ = fs::remove_dir_all(&build);
+        fs::create_dir_all(&tree).unwrap();
+        let mut tar = Command::new("tar");
+        tar.args(["-xf"]).arg(src).arg("-C").arg(&tree);
+        run_build(tar, &out.join("seven-tar.log"), "解压 7-Zip 源码包");
+
+        fs::create_dir_all(&build).unwrap();
+        let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "2".into());
+        let mut make = Command::new("make");
+        make.current_dir(tree.join("CPP/7zip/Bundles/Format7zF"))
+            .arg("-f")
+            .arg("makefile.gcc")
+            .arg(format!("-j{jobs}"))
+            .arg(format!("O={}", build.display()))
+            // Newer GCC can warn in upstream code; keep the full format set
+            // (including RAR/RAR5 decoders) instead of dropping handlers.
+            .arg("CXX_WARN_FLAGS=-Wno-error");
+        run_build(make, &out.join("seven-make.log"), "编译 7z.so");
+        if !so.is_file() {
+            panic!("7-Zip 构建未生成 {}", so.display());
+        }
+        fs::write(&stamp, want).unwrap();
+    }
+
+    cc::Build::new()
+        .cpp(true)
+        .include(tree.join("CPP"))
+        .define("NOMINMAX", None)
+        .define("UNICODE", None)
+        .define("_UNICODE", None)
+        .define("_GNU_SOURCE", None)
+        .define("_FILE_OFFSET_BITS", Some("64"))
+        .flag_if_supported("-std=c++17")
+        .flag_if_supported("-fPIC")
+        .file("src/seven.cpp")
+        .file(tree.join("CPP/Common/MyWindows.cpp"))
+        .compile("taba_seven");
+    println!("cargo:rustc-link-lib=dl");
+
+    // Cargo run and integration tests use the same relative layout as the portable build.
+    let bin = target_bin_dir(&out);
+    let bytes = fs::read(&so).unwrap();
+    for path in [bin.join("engine"), bin.join("deps/engine")] {
+        fs::create_dir_all(&path).unwrap();
+        let lib = path.join("7z.so");
+        if fs::read(&lib).ok().as_ref() != Some(&bytes) {
+            fs::write(lib, &bytes).unwrap();
         }
     }
 }

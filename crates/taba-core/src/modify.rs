@@ -3,9 +3,10 @@ use crate::{
     extract::{hash, hash_open, read_for_replacement, unpack},
     *,
 };
+#[cfg(not(target_os = "linux"))]
+use std::fs::File;
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
     io::{Read, Write},
     path::Path,
 };
@@ -37,6 +38,9 @@ impl DeleteRequest {
     }
 }
 fn duplicate(tmp: &Stage, source: &Path, copy: &Path, c: &Control) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut file = linux::open(source, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    #[cfg(not(target_os = "linux"))]
     let mut file = File::open(source).map_err(|e| Error::io(e, source))?;
     let mut dest = tmp.create(copy)?;
     c.stage("制作同卷临时副本", Some(file.metadata()?.len()))?;
@@ -197,6 +201,8 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         if hash_open(&original, c)? != digest {
             return Err(Error::new(Code::Changed, "源包校验值已改变，请刷新后重试").at(source));
         }
+        #[cfg(target_os = "linux")]
+        _guard.verify(dir)?;
         c.commit()?;
         let saved = tmp.path().join(format!("restore.{suffix}"));
         tmp.swap(&new, source, stamps, &saved)?;

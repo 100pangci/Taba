@@ -1,0 +1,43 @@
+# Taba · Linux x86_64 本地构建
+
+解开后保留 `engine/7z.so` 与程序的相对位置。终端包运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径`；含桌面的包另有 `./taba-desktop /路径`。全屏终端需要真实 TTY，建议至少 80×24，中文等宽字体。无显示会话时使用终端版。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
+
+当前仅识别已核对摘要的 RARLAB Linux x64 7.23。`engines` 的 `seven_zip.read` 和 `seven_zip.create` 由随包动态库的实际格式接口探测得出。官方编码程序独立探测。多源创建 RAR 需在同一父目录选择。跨盘缓存先完成整套卷，再逐卷校验转存，需为两份卷组预留空间。首卷最后发布，多文件交付可能部分完成。请勿在任务运行时移动工作目录或替换其父目录。
+
+## 使用
+
+- 列表用标记列或 Space 多选。右键或顶部“操作”展开命令，终端也可按 `m`。F2 添加，F6 解压，F7 测试，F8 查看任务。Tab 和 Shift+Tab 移动焦点，左右调选项，Esc 返回。密码框不要放入录屏。
+- 前台任务由窗口进程持有；关闭它不会转为后台。后台模式需在启动前选定。命令行用 `--background`，回执的 `data.job_id` 只代表已经接收。保留任务 ID，需要幂等重投时第一次就指定 `--request-id`，重投时保持来源及选项不变。
+- RAR 创建程序不随包提供。由用户按 RARLAB 许可独立安装对应架构的官方 RAR for Linux（https://www.rarlab.com/download.htm），检查 `./taba engines --json`。没有通过探测时不能新建 RAR，不影响 7-Zip 库读取已有档案。不得用改扩展名方式代替创建。RAR 不支持包内删除或更新。正式使用前先用合成样本试读、试解并核对哈希。
+
+## 脚本示例
+
+```bash
+./taba list ./sample.zip --json
+./taba extract ./sample.zip --base Drivers/x64 --entry 打印机.inf --entry 打印机.cat --dest ./selected --json
+./taba create ./new.7z ./input --volume-size 8MiB --json
+./taba batch test ./a.zip ./b.7z --json
+./taba batch extract ./incoming --recursive --dest ./unpacked --layout per-archive --on-conflict rename --dry-run --json
+./taba batch extract ./incoming --recursive --dest ./unpacked --layout per-archive --on-conflict rename --background --json
+./taba jobs list --json
+./taba jobs show "$job_id" --json
+./taba jobs wait "$job_id" --timeout 30 --json
+```
+
+传目录时用 `--scan` 仅扫当前层，或 `--recursive` 递归。`per-archive` 独立子目录，`beside` 放在原包旁，`preserve` 保留扫描根下相对层级，`merge` 显式合并。冲突默认 `fail`，另有 `skip`、`rename`、`overwrite`，后台还可选 `ask`。授权覆盖会改变目标普通文件，先核对来源和目标。建包不覆盖。预览不写目标，不锁定此后可能变化的文件。
+
+任务管理：`jobs pause ID`、`jobs resume ID`、`jobs cancel ID [--child 编号]`、`jobs resolve ID --request 请求ID --action rename`、`jobs password ID --request 请求ID --password-stdin`、`jobs retry ID --failed-only`、`jobs retry ID --child 编号`。请求 ID 取自 `jobs show` 的 `children[].request_id`，不是父任务提交去重键。来源变更后检查替换物，确认再加 `--confirm-changed`。不要对不明的部分交付直接重试。`jobs clear ID` 只清除完成记录。`--password-stdin` 必须从非终端输入 UTF-8 首行，保留首尾空格；用能通过匿名管道交付秘密的调用方，不要在命令行、脚本、环境或历史中写密码。
+
+JSON v1 保持 `schema_version / command / status / data / error`。退出 0 成功或提交成功，1 操作失败，2 参数错误，3 冲突或变更，4 部分完成、警告或等待需要输入/超时，130 取消。`jobs wait` 不会因超时取消任务；`jobs show` 成功指成功查询，操作结果读 `data.status`。
+
+## SSH 和持久化边界
+
+后台由本机同用户的 `taba __worker` 管理，优先 `systemd-run --user`，不可用时另建会话。仅本机 Unix socket，无网络端口。重新登录后需保持相同用户和 XDG 目录。配置 `$XDG_CONFIG_HOME/taba`，记录 `$XDG_STATE_HOME/taba/jobs-v1`，运行目录 `$XDG_RUNTIME_DIR/taba`。默认分别回退到 `~/.config`、`~/.local/state` 下的应用目录和本人私有临时目录。不要手工编辑活动任务文件。目录包含来源及目标位置，应按私人数据保护。
+
+断开客户端与最后一次注销不同。通过 `systemctl --user is-system-running` 和 `loginctl show-user "$UID" -p Linger` 检查策略。用户管理器退出或会话 cgroup 被回收时不保证继续；如有需要请管理员评估用户服务与 linger。应用不修改这些策略。进程丢失后不续写旧卷，保留暂存，先核查成品，再决定是否按包重试。多文件不是一次原子提交。
+
+## 依赖与许可
+
+构建基于 Fedora 45、glibc 2.44、x86_64。其他系统要检查 `ldd ./taba`、`ldd ./engine/7z.so`，完整包还需检查 `ldd ./taba-desktop`，桌面需 GPUI 支持的图形会话、驱动与中文字体。未声明跨发行版静态便携。
+
+随包的 7-Zip 26.06 动态库从 `engine/7z2606-src.tar.xz` 中未修改的上游源码构建，可用兼容构建替换。版权 Igor Pavlov 等，见 `engine/License.txt`、`COPYING.txt`、`unRarLicense.txt`。含受 unRAR 限制的解码代码，不得用于开发 RAR 兼容压缩程序。Rust 依赖来源、版本、校验值和许可证见 `third-party/cargo-licenses.tsv` 和 `cargo-notices.txt`；相关源码链接为对应版本 crate。HarfRust 许可来自上游提交 efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca。本地测试构建不决定 Taba 自身许可证。

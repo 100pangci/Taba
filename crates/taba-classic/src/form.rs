@@ -117,6 +117,7 @@ impl Editor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    SavePreset,
     Advanced,
     Apply,
     Ok,
@@ -144,6 +145,10 @@ pub enum Button {
     Copy,
     Confirm,
     Clear,
+    Refresh,
+    Retry,
+    Password,
+    Resolve,
 }
 impl Button {
     pub(crate) fn enabled(self, phase: Option<Phase>) -> bool {
@@ -158,6 +163,7 @@ impl Button {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::SavePreset => "另存为预设…",
             Self::Advanced => "字典、分卷与密码…",
             Self::Apply => "应用",
             Self::Ok => "确定",
@@ -165,7 +171,16 @@ impl Button {
             Self::Browse => "浏览…",
             Self::ChooseFile => "选文件…",
             Self::Up => "上一级",
-            Self::Roots => "盘符",
+            Self::Roots => {
+                #[cfg(target_os = "linux")]
+                {
+                    "位置"
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    "盘符"
+                }
+            }
             Self::New => "新建目录",
             Self::Go => "转到",
             Self::OpenFolder => "进入",
@@ -185,6 +200,10 @@ impl Button {
             Self::Copy => "复制",
             Self::Confirm => "确认删除",
             Self::Clear => "清空",
+            Self::Refresh => "刷新",
+            Self::Retry => "重试",
+            Self::Password => "密码",
+            Self::Resolve => "冲突",
         }
     }
 }
@@ -324,6 +343,29 @@ pub enum Sheet {
         hidden: Vec<String>,
     },
     Confirm,
+    SavePreset,
+    BatchEdit,
+    BatchOverwrite,
+    #[cfg(target_os = "linux")]
+    Test {
+        source: PathBuf,
+    },
+    Batch {
+        test: bool,
+        paths: Vec<PathBuf>,
+    },
+    QueuePassword {
+        job: String,
+        request: String,
+    },
+    QueueResolve {
+        job: String,
+        request: String,
+    },
+    QueueRetry {
+        job: String,
+        child: String,
+    },
 }
 pub struct Dialog {
     /// Captured when the form opens. A background navigation cannot change

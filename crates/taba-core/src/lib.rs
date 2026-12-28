@@ -2,8 +2,11 @@
 mod engine;
 mod model;
 mod paths;
+mod rar_group;
 mod stage;
 mod task;
+#[cfg(target_os = "linux")]
+pub use engine::seven_probe;
 pub use engine::{backend_path, list, test};
 pub use model::*;
 pub use paths::*;
@@ -22,3 +25,9 @@ mod modify;
 pub use modify::*;
 mod preview;
 pub use preview::*;
+
+#[cfg(target_os = "linux")]
+pub mod rar;
+
+#[cfg(target_os = "linux")]
+pub mod queue;
