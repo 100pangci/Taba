@@ -1,6 +1,6 @@
 # Taba 使用的 7-Zip 引擎
 
-Taba 动态加载 `engine/7z.dll`，Windows x64，版本 26.06。7-Zip © 1999–2026 Igor Pavlov。这里保留从官方发布包原样提取的完整 DLL 和对应源码。用户可以在退出程序后替换为自行构建的兼容 DLL。请先在隔离目录验证版本和数据，再用于真实文件。
+Taba 动态加载 `engine/7z.dll`，Windows x64，版本 26.06。7-Zip © 1999–2026 Igor Pavlov。发行包保留从官方发布包原样提取的完整 DLL 和对应源码。用户可以在退出程序后替换为自行构建的兼容 DLL。请先在隔离目录验证版本和数据，再用于真实文件。
 
 - [官方发布与源码](https://github.com/ip7z/7zip/releases/tag/26.06) · [官方下载入口](https://www.7-zip.org/download.html) · [许可说明](https://www.7-zip.org/license.txt)
 - `7z.dll` 与 `License.txt` 来自 `7z2606-x64.exe`。开发脚本用系统 tar 解包，未运行安装程序。

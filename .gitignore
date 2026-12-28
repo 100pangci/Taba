@@ -10,3 +10,14 @@
 
 __pycache__/
 *.pyc
+
+/evidence/
+/engine/7z.dll
+/engine/7z2606-src.tar.xz
+/third-party/cargo-licenses.tsv
+/third-party/cargo-notices.txt
+/third-party/option-ext-0.2.0.crate
+/third-party/rust/COPYRIGHT-library.html
+/.vscode/
+/.idea/
+*.log

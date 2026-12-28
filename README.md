@@ -1,12 +1,12 @@
 # Taba · Linux 与 Windows 压缩管理器
 
-Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`（完整包）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。见 [Phase 2.6 候选验收与缺口](docs/phase2.6-report.md) 及 [历史报告](docs/phase2.5-report.md)。
+Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`（完整包）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。
 
-[Linux 操作与部署](docs/linux.md) · [构建与复验](docs/manual.md) · [Phase 2 实测与未完成项](docs/phase2-report.md) · [证据目录](evidence/phase2/)
+[Linux 操作与部署](docs/linux.md) · [构建与复验](docs/manual.md)
 
-同一份打印机驱动样本的[终端选取画面](evidence/phase2/pty/keyboard-extract.txt)和[断线后 F8 接管画面](evidence/phase2/pty/rar-reconnect.txt)来自真实 PTY。下图是隔离 Xwayland 中的桌面窗口，仅选中两项。
+下图是隔离 Xwayland 中的桌面窗口，仅选中两项。
 
-![桌面选择提取打印机 CAT 与 INF](evidence/phase2/gui/keyboard-extract.png)
+![桌面选择提取打印机 CAT 与 INF](docs/assets/keyboard-extract.png)
 
 以下内容为 **Phase 1 Windows** 操作说明，DLL、便携配置及后台限制不用于推断 Linux 行为。
 

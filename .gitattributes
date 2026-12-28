@@ -1,5 +1,3 @@
-# Keep evidence, manifests and third-party files byte-for-byte. Several of
-# these are bound to SHA-256 values used by the local verification scripts.
 * -text
 *.rs text eol=lf
 *.cpp text eol=lf
@@ -14,3 +12,9 @@
 *.png binary
 *.jpg binary
 
+docs/** linguist-documentation
+docs/parity.md linguist-generated
+Cargo.lock linguist-generated
+engine/*.txt linguist-vendored
+third-party/**/*.txt linguist-vendored
+crates/taba-core/tests/data/libarchive/** linguist-vendored

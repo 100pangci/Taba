@@ -5,6 +5,7 @@ param([switch]$SkipRender)
 Enter-TabaProject
 try {
   if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64'){throw '需要 Windows x64'}
+  & "$PSScriptRoot/backend.ps1"
   Assert-TabaBackend
   python scripts/parity.py --check
   if ($LASTEXITCODE){throw "命令对照表需要更新"}

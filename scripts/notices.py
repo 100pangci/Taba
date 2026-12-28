@@ -22,6 +22,16 @@ def cargo(*args):
 
 
 def collect():
+    sysroot = Path(subprocess.check_output(
+        ["rustc", "--print", "sysroot"], cwd=BASE, text=True
+    ).strip())
+    rust = OUT / "rust"
+    rust.mkdir(exist_ok=True)
+    for license_file in (BASE / "third-party/rust").glob("*.txt"):
+        if LINUX:
+            shutil.copyfile(license_file, rust / license_file.name)
+    shutil.copyfile(sysroot / "share/doc/rust/COPYRIGHT-library.html",
+                    rust / "COPYRIGHT-library.html")
     data = json.loads(
         cargo(
             "metadata",
@@ -134,7 +144,8 @@ def collect():
                 / folder.parent.name
                 / (folder.name + ".crate")
             )
-            assert hashlib.sha256(cached.read_bytes()).hexdigest() == checksums[key]
+            if hashlib.sha256(cached.read_bytes()).hexdigest() != checksums[key]:
+                raise ValueError(f"Invalid crate checksum: {cached}")
             shutil.copyfile(cached, OUT / cached.name)
         url = f"https://crates.io/api/v1/crates/{name}/{version}/download"
         rows.append(

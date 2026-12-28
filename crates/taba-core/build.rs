@@ -5,6 +5,10 @@ use std::{
 };
 
 fn main() {
+    assert!(
+        Path::new("../../engine/7z2606-src.tar.xz").is_file(),
+        "Run python3 scripts/backend.py (Windows: python scripts/backend.py)"
+    );
     match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "windows" => build_windows(),
         "linux" => build_linux(),
@@ -22,6 +26,10 @@ fn target_bin_dir(out: &Path) -> PathBuf {
 }
 
 fn build_windows() {
+    assert!(
+        Path::new("../../engine/7z.dll").is_file(),
+        "Run python scripts/backend.py"
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let src = "../../engine/7z2606-src.tar.xz";
     println!("cargo:rerun-if-changed={src}");

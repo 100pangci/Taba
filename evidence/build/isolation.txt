@@ -1,6 +1,0 @@
-05-terminal gui_in_log=False tui_in_log=True compiles=3
-06-cli gui_in_log=False tui_in_log=False compiles=2
-05-terminal-clean gui_in_log=False tui_in_log=True compiles=122
-06-cli-clean gui_in_log=False tui_in_log=False compiles=78
-08-tree-terminal gui_in_log=False tui_in_log=True compiles=0
-09-tree-cli gui_in_log=False tui_in_log=False compiles=0

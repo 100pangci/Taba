@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -I scripts/backend.py
 arch=$(uname -m)
 [[ $arch == x86_64 ]] || { printf '当前许可清单仅核验了 x86_64\n' >&2; exit 1; }
 mkdir -p target/p2 dist

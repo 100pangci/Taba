@@ -154,18 +154,9 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     opts = parser.parse_args()
     acceptance(False)
-    path = ROOT / "docs/phase1-report.md"
-    before = path.read_text(encoding="utf8")
-    head, body = before.split("<!-- measurements:start -->")
-    _, tail = body.split("<!-- measurements:end -->")
-    after = (
-        head
-        + "<!-- measurements:start -->\n"
-        + table()
-        + "\n<!-- measurements:end -->"
-        + tail
-    )
+    path = ROOT / "evidence/measurements.md"
+    after = table() + "\n"
     if opts.check:
-        require(after == before, "报告中的量化数据已过期")
+        require(path.read_text(encoding="utf8") == after, "报告中的量化数据已过期")
     else:
         path.write_text(after, encoding="utf8", newline="\n")
