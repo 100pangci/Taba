@@ -120,7 +120,9 @@ jobs:
           cp target/p25-cli/release/taba "$RUNNER_TEMP/Taba-cli/"
           cp target/p25-cli/release/engine/7z.so engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$RUNNER_TEMP/Taba-cli/engine/"
           cp docs/linux.md "$RUNNER_TEMP/Taba-cli/README.md"
-          cp -r target/p2/build.*/notices "$RUNNER_TEMP/Taba-cli/third-party"
+          package=Taba-Phase2.5-linux-x86_64-terminal
+          tar -xzf "dist/$package.tar.gz" -C "$RUNNER_TEMP/Taba-cli" --strip-components=1 "$package/third-party"
+          test -s "$RUNNER_TEMP/Taba-cli/third-party/TAFFY.txt"
           tar -C "$RUNNER_TEMP" -czf dist/Taba-cli-linux-x86_64.tar.gz Taba-cli
           (cd dist && sha256sum Taba-cli-linux-x86_64.tar.gz > Taba-cli-linux-x86_64.tar.gz.sha256)
           scripts/verify-linux.sh "$RUNNER_TEMP/Taba-cli/taba"
