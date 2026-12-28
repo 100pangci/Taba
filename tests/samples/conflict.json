@@ -1,0 +1,11 @@
+{
+  "command": "extract",
+  "data": null,
+  "error": {
+    "code": "conflict",
+    "message": "目标已存在或已变化，请换名、选择其他目录或取消",
+    "path": "<cwd>\\CLI 输出\\打印机.cat"
+  },
+  "schema_version": 1,
+  "status": "error"
+}

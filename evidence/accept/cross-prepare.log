@@ -1,0 +1,3 @@
+Taba | python scripts/cross.py cross-ef2f24e1 --prepare full-ef2f24e1 tui-ef2f24e1
+交叉样本就绪 cross-ef2f24e1
+exit=0 elapsed_ms=197

@@ -1,0 +1,50 @@
+Taba | cargo test --release --locked -p taba-desktop -- --test-threads=1
+   Compiling taba-core v0.1.0 (<workspace>\crates\taba-core)
+   Compiling taba-classic v0.1.0 (<workspace>\crates\taba-classic)
+   Compiling taba-desktop v0.1.0 (<workspace>\crates\taba-desktop)
+    Finished `release` profile [optimized] target(s) in 16.09s
+     Running unittests src\main.rs (target\release\build\taba-desktop/5f713dc9e45f7fda\out\taba_desktop-5f713dc9e45f7fda.exe)
+
+running 38 tests
+test frames::offscreen_windows_frames ... ignored, Requires Windows D3D11. Writes only Taba's own off-screen textures.
+test tests::desktop_keyboard_route ... ok
+test tests::desktop_pointer_route ... ok
+test tests::help_reports_pointer_delivery_and_size ... ok
+test tests::ime_composition_does_not_navigate_or_move_focus ... ok
+test tests::keyboard_address_history ... ok
+test tests::keyboard_changed_target_and_cancelled_conflict ... ok
+test tests::keyboard_encryption_conflict_cancel ... ok
+test tests::keyboard_implicit_parents ... ok
+test tests::keyboard_large_scope ... ok
+test tests::keyboard_menus_and_recovery ... ok
+test tests::keyboard_overwrite_requires_consent ... ok
+test tests::keyboard_package_search_remove ... ok
+test tests::keyboard_pause_read_tasks ... ok
+test tests::keyboard_rar_and_rar5 ... ok
+test tests::keyboard_seven_delete_and_zip_aes ... ok
+test tests::keyboard_stage_recovery ... ok
+test tests::keyboard_zip64_limits ... ok
+test tests::keyboard_zip_header_warning ... ok
+test tests::mixed_keyboard_marks_and_pointer_confirmation ... ok
+test tests::native_close_callback_while_backend_paused ... ok
+test tests::pointer_address_history ... ok
+test tests::pointer_changed_target_and_cancelled_conflict ... ok
+test tests::pointer_drag_wheel_scale_and_release ... ok
+test tests::pointer_encryption_conflict_cancel ... ok
+test tests::pointer_implicit_parents ... ok
+test tests::pointer_large_scope ... ok
+test tests::pointer_menus_and_recovery ... ok
+test tests::pointer_overwrite_requires_consent ... ok
+test tests::pointer_package_search_remove ... ok
+test tests::pointer_pause_read_tasks ... ok
+test tests::pointer_rar_and_rar5 ... ok
+test tests::pointer_seven_delete_and_zip_aes ... ok
+test tests::pointer_shift_click_from_cursor_and_fast_ctrl_toggle ... ok
+test tests::pointer_stage_recovery ... ok
+test tests::pointer_zip64_limits ... ok
+test tests::pointer_zip_header_warning ... ok
+test tests::secret_reconceal_keeps_in_progress_value ... ok
+
+test result: ok. 37 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 15.95s
+
+exit=0 elapsed_ms=32719

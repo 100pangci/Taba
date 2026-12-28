@@ -1,0 +1,1557 @@
+use crate::*;
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    None,
+    Background,
+    Menu(usize),
+    Command(Cmd),
+    More,
+    MenuItem(usize),
+    Go,
+    Address,
+    Restore,
+    Row(usize),
+    Mark(usize),
+    All,
+    Header(usize),
+    Divider(usize),
+    Scroll,
+    ScrollBy(isize),
+    Horizontal(isize),
+    ClearAddress,
+    EditSelectAll,
+    EditCopy,
+    EditPaste,
+    ClearField(usize),
+    OnlyCurrent,
+    Field(usize),
+    Button(Button),
+    Item(usize),
+    Option(usize),
+    Popup,
+    Cancel,
+    Page(isize),
+}
+#[derive(Clone, Copy, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+}
+pub struct Capture {
+    modifiers: Mods,
+    pub target: Target,
+    pub right: bool,
+    pub at: (i32, i32),
+    pub moved: bool,
+    pub width: usize,
+    pub text_drag: Option<(i32, usize)>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pointer {
+    Left,
+    Right,
+    Move,
+    Up,
+    RightUp,
+    Wheel(i32),
+    Pan(isize),
+}
+impl Ui {
+    pub fn select_menu(&mut self, menu: Menu, x: i32, y: i32) {
+        self.invalidate_input();
+        if self.menu.is_none() {
+            self.return_focus = self.focus
+        }
+        self.menu = Some(menu);
+        self.menu_item = 0;
+        self.menu_at = (x, y);
+        if let Menu::Main(i) = menu {
+            self.active = i;
+        }
+    }
+    pub fn close_menu(&mut self) {
+        if self.menu.take().is_some() {
+            self.focus = self.return_focus;
+            self.invalidate_input();
+        }
+    }
+    fn sort_by(&mut self, i: usize) {
+        let column = COLUMNS[i];
+        self.prefs.sort = Sort {
+            column,
+            reverse: self.browser.view.sort.column == column && !self.browser.view.sort.reverse,
+        };
+        self.navigate(self.browser.view.location.clone(), Travel::Refresh, None);
+    }
+    fn travel(&mut self, loc: Location, locate: Option<String>) {
+        self.navigate(loc, Travel::Visit, locate)
+    }
+    fn open_row(&mut self) {
+        let b = &self.browser;
+        let Some(r) = b.row() else {
+            self.execute(Cmd::Up);
+            return;
+        };
+        if r.link {
+            self.fail(Error::new(
+                Code::UnsafePath,
+                "不自动跟随链接，请在地址栏填写实际目录",
+            ));
+            return;
+        }
+        if b.archive().is_some() && r.dir {
+            self.travel(
+                Place {
+                    source: b.place().source.clone(),
+                    base: r.id.clone(),
+                }
+                .into(),
+                None,
+            );
+        } else if b.archive().is_none() && (r.dir || r.archive.is_some()) {
+            self.travel(Place::disk(self.current_dir().join(&r.id)).into(), None);
+        } else {
+            self.execute(Cmd::Preview);
+        }
+    }
+    pub fn execute(&mut self, cmd: Cmd) {
+        self.close_menu();
+        self.dirty = true;
+        if let Some(reason) = self.reason(cmd) {
+            self.message = reason;
+            return;
+        }
+        use Cmd::*;
+        // Editing the next destination supersedes any unfinished listing,
+        // otherwise an arriving result can take the focus away mid-paste.
+        if matches!(cmd, Address | History | Open) && self.nav.is_some() {
+            self.stop_navigation(false);
+            self.message.clear();
+        }
+        let b = &mut self.browser;
+        match cmd {
+            Open => {
+                let mut d = Dialog::new(
+                    Sheet::Open,
+                    "打开目录或压缩包",
+                    &[Button::Ok, Button::Close],
+                );
+                d.fields = vec![
+                    Field::text("path", "路径", self.current_dir().display().to_string()),
+                    Field::link("browse", Button::Browse),
+                ];
+                if !self.terminal {
+                    d.fields.push(Field::link("file", Button::ChooseFile))
+                }
+                d.lines = vec!["输入路径，或浏览选择可用位置".into()];
+                self.push(d);
+            }
+            Enter => self.open_row(),
+            Up | Unfilter => {
+                if let Some((loc, at)) = b.up() {
+                    self.travel(loc, at)
+                }
+            }
+            Back | Next => {
+                let v = if cmd == Back {
+                    b.back.last()
+                } else {
+                    b.forward.last()
+                }
+                .cloned();
+                if let Some(loc) = v {
+                    self.navigate(
+                        loc,
+                        if cmd == Back {
+                            Travel::Back
+                        } else {
+                            Travel::Forward
+                        },
+                        None,
+                    )
+                }
+            }
+            Refresh => {
+                let loc = b.view.location.clone();
+                self.load(loc, Travel::Refresh, None, None, true)
+            }
+            History => {
+                let mut d = Dialog::new(
+                    Sheet::History,
+                    "地址历史 · 仅本次会话",
+                    &[Button::Close, Button::Ok],
+                );
+                d.lines = b.address_history();
+                if !d.lines.is_empty() {
+                    d.focus = 1;
+                    self.push(d)
+                }
+            }
+            Address => {
+                self.address.set(b.address());
+                self.focus = Focus::Address;
+            }
+            Locate => {
+                if let Some(r) = b.row() {
+                    let mut place = b.place().clone();
+                    place.base = parent_entry(&r.id).into();
+                    let id = r.id.clone();
+                    self.travel(place.into(), Some(id));
+                }
+            }
+            Actions => {
+                // The keyboard / toolbar context menu must never offer a
+                // default whole-folder extraction for a single unmarked row.
+                let menu = if b.row().is_none() && b.pos.marked.is_empty() {
+                    Menu::Blank
+                } else {
+                    if b.pos.marked.is_empty() {
+                        b.toggle(b.pos.cursor)
+                    }
+                    Menu::Context
+                };
+                self.select_menu(menu, 0, 0)
+            }
+            Select => b.toggle(b.pos.cursor),
+            All => b.mark_all(false),
+            Invert => b.mark_all(true),
+            Clear => b.clear_marks(),
+            Anchor => {
+                b.pin_start();
+                self.message = "范围起点已设置".into();
+            }
+            Range => {
+                b.finish_range();
+                self.message.clear();
+            }
+            Mouse => {
+                self.mouse = !self.mouse;
+                self.invalidate_input();
+                self.message = if self.mouse {
+                    "鼠标已开启"
+                } else {
+                    "鼠标已关闭 · Ctrl+G 或 m → 选项恢复"
+                }
+                .into();
+            }
+            Exit => self.request_exit(),
+            Find | Filter => {
+                let mut d = Dialog::new(Sheet::Find, "查找名称", &[Button::Ok, Button::Close]);
+                d.lines = vec![b.address()];
+                d.fields = vec![Field::text("query", "名称包含", "")];
+                if b.archive().is_some() {
+                    d.fields
+                        .push(Field::check("recursive", "在包内递归查找", cmd == Find))
+                }
+                self.push(d)
+            }
+            Extract | Test | Info => {
+                if let Some(a) = b.archive() {
+                    let a = a.clone();
+                    self.archive_action(a, cmd);
+                } else if let Some(r) = b.package_row() {
+                    let p = b.place().source.join(&r.id);
+                    self.run(Operation::Read(p, cmd));
+                }
+            }
+            Tasks => {
+                if self.busy() {
+                    self.progress_dialog()
+                } else if self.nav.is_some() {
+                    self.show_reader();
+                } else {
+                    let mut d = Dialog::new(Sheet::Tasks, "任务列表", &[Button::Ok]);
+                    if self.history.is_empty() {
+                        d.lines.push("暂无已完成的文件任务".into());
+                    } else {
+                        d.buttons.push(Button::Details);
+                        d.lines = self
+                            .history
+                            .iter()
+                            .rev()
+                            .map(|task| {
+                                let object = task.get(1).map_or("", String::as_str);
+                                format!("{}  ·  {object}", task[0])
+                            })
+                            .collect();
+                    }
+                    self.push(d)
+                }
+            }
+            Help | About => {
+                let mut lines = Vec::from(self.events.header(self.terminal, self.mouse));
+                lines.extend([
+                    "右键没反应时点“操作”，快捷键受限时在列表按 m。".into(),
+                    format!(
+                        "随包 7-Zip 26.06  {}  {}",
+                        if backend_path().is_file() {
+                            "已找到"
+                        } else {
+                            "缺失"
+                        },
+                        backend_path().display()
+                    ),
+                    "双击或 Enter 进入目录。勾选列或 Space 标记，移动光标保留标记。".into(),
+                    "Tab 轮转区域，F9 或 m 打开菜单，方向键选择，Esc 返回。".into(),
+                    "F6 按选区解压。无标记时先确认范围。删除仅作用于明确勾选的包内条目。".into(),
+                ]);
+                if cmd == Help {
+                    lines.extend(
+                        COMMANDS
+                            .iter()
+                            .filter(|c| {
+                                !c.displayed_keys(self.terminal).is_empty()
+                                    && (self.terminal || **c != Mouse)
+                            })
+                            .map(|c| {
+                                format!(
+                                    "{}   {}  /  {}",
+                                    c.displayed_keys(self.terminal),
+                                    MENUS[c.menu()],
+                                    c.label()
+                                )
+                            }),
+                    )
+                }
+                let title = if cmd == Help {
+                    "操作与快捷键"
+                } else {
+                    "关于 Taba"
+                };
+                let mut d = Dialog::new(Sheet::Help, title, &[Button::Ok]);
+                d.lines = lines;
+                self.push(d)
+            }
+            Reset => {
+                let mut p = self.prefs.clone();
+                p.widths = Preferences::default().widths;
+                p.resized = [false; 6];
+                p.visible = [true; 6];
+                p.sort = Sort::default();
+                if let Err(e) = p.save(SaveGroup::Layout) {
+                    self.fail(e);
+                    return;
+                }
+                self.prefs = p;
+                self.horizontal = 0;
+                self.navigate(self.browser.view.location.clone(), Travel::Refresh, None);
+            }
+            Add | Preview | Delete | Settings | Layout => self.extended(cmd),
+        }
+    }
+    pub(super) fn archive_action(&mut self, arc: Arc<Archive>, cmd: Cmd) {
+        match cmd {
+            Cmd::Test => self.run(Operation::Test(arc)),
+            Cmd::Info => {
+                let methods = arc
+                    .entries
+                    .iter()
+                    .filter(|v| !v.method.is_empty())
+                    .map(|v| v.method.as_str())
+                    .collect::<std::collections::BTreeSet<_>>();
+                let raw = arc
+                    .entries
+                    .iter()
+                    .filter(|e| !e.dir())
+                    .try_fold(0u64, |n, e| n.checked_add(e.size?));
+                let packed = arc
+                    .stamps
+                    .iter()
+                    .try_fold(0u64, |n, s| n.checked_add(s.size));
+                let shown = |n: Option<u64>| n.map(size).unwrap_or_else(|| "–".into());
+                let mut info = vec![
+                    arc.path.display().to_string(),
+                    format!(
+                        "{}   {} 条目   {} 卷",
+                        arc.format.name(),
+                        arc.entries.len(),
+                        arc.parts.len()
+                    ),
+                    format!("原始大小 {}   压缩包 {}", shown(raw), shown(packed)),
+                    format!(
+                        "方法  {}",
+                        if methods.is_empty() {
+                            "–".to_owned()
+                        } else {
+                            methods.into_iter().collect::<Vec<_>>().join(" / ")
+                        }
+                    ),
+                    format!(
+                        "加密  {}   文件名加密  {}",
+                        if arc.encrypted() { "是" } else { "否" },
+                        if arc.header_encrypted { "是" } else { "否" }
+                    ),
+                ];
+                if arc.warnings != 0 {
+                    info.push(format!("包头警告 0x{:X}", arc.warnings));
+                }
+                let problem = self
+                    .browser
+                    .archive()
+                    .filter(|current| Arc::ptr_eq(current, &arc))
+                    .and(self.browser.view.catalog.unsafe_reason.as_ref());
+                if let Some(reason) = problem {
+                    info.push(reason.clone());
+                } else if let Some(reason) = arc.delete_reason() {
+                    info.push(reason.to_owned());
+                } else {
+                    info.push("可在包内选择条目后请求删除".into());
+                }
+                self.tell("压缩包信息", info);
+            }
+            Cmd::Extract => {
+                let mut scopes = Vec::new();
+                // A delayed disk Read owns a separate Arc, even if the user
+                // has entered the same disk file in another navigation.
+                let from_view = self
+                    .browser
+                    .archive()
+                    .is_some_and(|current| Arc::ptr_eq(current, &arc));
+                if from_view {
+                    for scope in [Scope::Selected, Scope::Folder, Scope::Current] {
+                        if let Ok(s) = self.browser.extraction_scope(scope) {
+                            scopes.push(s)
+                        }
+                    }
+                }
+                let filtered = from_view && self.browser.view.location.filter.is_some();
+                if !filtered {
+                    scopes.push(ExtractionScope::archive(&arc));
+                }
+                let choice = Field::choice(
+                    "scope",
+                    "提取范围",
+                    scopes.iter().map(ExtractionScope::label),
+                    0,
+                );
+                let mut d = Dialog::new(
+                    Sheet::Extract {
+                        arc: arc.clone(),
+                        scopes,
+                    },
+                    "解压到",
+                    &[Button::Ok, Button::Close],
+                );
+                d.fields = vec![
+                    Field::text(
+                        "path",
+                        "目的地",
+                        suggest_dest(&arc.path).display().to_string(),
+                    ),
+                    Field::link("browse", Button::Browse),
+                    choice,
+                    conflict_choice(self.prefs.conflict),
+                ];
+                self.push(d);
+                self.changed();
+            }
+            _ => (),
+        }
+    }
+    pub fn changed(&mut self) {
+        if let Some(d) = self.dialogs.last_mut() {
+            d.error.clear();
+            d.show = d.index("show") == 1;
+        }
+        self.refresh_mapping();
+        self.refresh_form();
+        if let Some(d) = self.dialogs.last_mut()
+            && matches!(d.sheet, Sheet::Add { .. } | Sheet::Extract { .. })
+        {
+            d.wrap_lines(self.terminal)
+        }
+        self.dirty = true;
+    }
+    fn submit_address(&mut self) {
+        let value = self.address.text.to_string();
+        match Place::parse(&value, &self.current_dir()) {
+            Ok(loc) => self.travel(loc.into(), None),
+            Err(e) => self.fail(e),
+        }
+    }
+    pub fn request_exit(&mut self) {
+        if self.pending_exit {
+            return;
+        }
+        if self.busy() || self.is_loading() || self.dialogs.iter().any(|d| d.continuation.is_some())
+        {
+            if !self
+                .dialogs
+                .last()
+                .is_some_and(|d| matches!(d.sheet, Sheet::Exit))
+            {
+                let mut d =
+                    Dialog::new(Sheet::Exit, "任务尚未结束", &[Button::Close, Button::Quit]);
+                d.lines = vec!["返回任务，或取消并等待临时文件清理后退出。".into()];
+                self.push(d)
+            }
+        } else {
+            self.exit_after_work();
+        }
+    }
+    pub(super) fn end_waits(&mut self) {
+        if self.pending_exit {
+            self.stop_navigation(false);
+            self.stop_picker();
+            for d in std::mem::take(&mut self.dialogs) {
+                if let Some((c, _)) = d.continuation {
+                    match d.sheet {
+                        Sheet::Extract { arc, .. } => self.cancel_form(&c, &arc.path, "解压到"),
+                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc.path, "删除"),
+                        _ => {
+                            c.cancel();
+                            c.finish(Phase::Cancelled);
+                        }
+                    }
+                }
+            }
+            self.pending_exit = false;
+        }
+    }
+    pub(super) fn exit_after_work(&mut self) {
+        self.end_waits();
+        if !self.terminal && self.last_open.is_some() && self.last_open != self.prefs.last {
+            self.prefs.last = self.last_open.clone();
+            if let Err(e) = self.prefs.save(SaveGroup::Recent) {
+                self.tell(
+                    "无法保存最近目录",
+                    vec![e.to_string(), "再次退出可忽略本次保存".into()],
+                );
+                return;
+            }
+        }
+        self.exit = true;
+    }
+}
+pub const POLICIES: [Conflict; 5] = [
+    Conflict::Ask,
+    Conflict::Fail,
+    Conflict::Skip,
+    Conflict::Rename,
+    Conflict::Overwrite,
+];
+pub(crate) fn conflict_choice(value: Conflict) -> Field {
+    Field::choice(
+        "conflict",
+        "同名处理",
+        POLICIES.map(Conflict::label),
+        POLICIES.iter().position(|&p| p == value).unwrap(),
+    )
+}
+impl Ui {
+    fn select_folder(&mut self, p: PathBuf) {
+        self.pop();
+        self.finish_native(Some(p));
+    }
+    pub fn close_dialog(&mut self) {
+        if let Some(d) = self.dialogs.last_mut()
+            && d.options.take().is_some()
+        {
+            self.invalidate_input();
+            return;
+        }
+        if let Some(d) = self.pop() {
+            match d.sheet {
+                Sheet::Password { job } => {
+                    if job {
+                        self.cancel_job()
+                    } else {
+                        self.stop_navigation(true)
+                    }
+                    self.message = "已取消密码输入".into();
+                }
+                Sheet::Directory { .. } => self.stop_picker(),
+                Sheet::Open => self.stop_navigation(true),
+                Sheet::Extract { arc, .. } => {
+                    if let Some((control, _)) = d.continuation {
+                        self.cancel_form(&control, &arc.path, "解压到")
+                    }
+                }
+                Sheet::Delete { arc, .. } => {
+                    if let Some((control, _)) = d.continuation {
+                        self.cancel_form(&control, &arc.path, "删除")
+                    }
+                }
+                Sheet::Conflict => {
+                    if let Some(j) = &self.job {
+                        j.control.cancel();
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    fn button(&mut self, b: Button) -> Result<()> {
+        use Button::*;
+        use std::result::Result::Ok as Success;
+        if b == Ok && self.dialogs.last().is_some_and(|d| !d.range_ready()) {
+            return Success(());
+        }
+        if matches!(b, Pause | Resume | Cancel) && !b.enabled(self.progress().map(|p| p.phase)) {
+            return Success(());
+        }
+        if b == Close {
+            let returning = self
+                .dialogs
+                .last()
+                .is_some_and(|d| matches!(d.sheet, Sheet::Exit));
+            self.close_dialog();
+            if returning && self.dialogs.is_empty() {
+                if self.busy() {
+                    self.progress_dialog()
+                } else if self.nav.is_some() {
+                    self.show_reader()
+                }
+            }
+            return Success(());
+        }
+        if b == Explain {
+            if let Some(d) = self.dialogs.last().filter(|d| !d.error.is_empty()) {
+                self.tell(
+                    "错误详情",
+                    vec![d.error.clone(), "关闭可返回原表单继续修改。".into()],
+                );
+            }
+            return Success(());
+        }
+        if self.business(b)? {
+            return Success(());
+        }
+        let Some(d) = self.dialogs.last_mut() else {
+            return Success(());
+        };
+        let dir = d.directory.clone();
+        d.error.clear();
+        match b {
+            Browse | ChooseFile => {
+                if !self.terminal {
+                    self.native = Some(if b == ChooseFile {
+                        PlatformRequest::File
+                    } else {
+                        PlatformRequest::Folder
+                    });
+                    return Success(());
+                }
+                let path = dir.join(d.get(d.browse_key));
+                self.picker(path, false);
+            }
+            Go | Up | Roots | New | OpenFolder => {
+                if let Sheet::Directory { dir: folder, paths } = &d.sheet {
+                    match b {
+                        Roots => self.picker(PathBuf::new(), true),
+                        Up => {
+                            let p = folder.parent().map(Path::to_owned).unwrap_or_default();
+                            self.picker(p, true)
+                        }
+                        Go => {
+                            let p = normal(&folder.join(d.get("path")))?;
+                            self.picker(p, true)
+                        }
+                        New => {
+                            if folder.as_os_str().is_empty() {
+                                return Err(Error::invalid("请先选择盘符"));
+                            }
+                            let mut sub = Dialog::new(Sheet::NewDir, "新建目录", &[Ok, Close]);
+                            sub.fields.push(Field::text("name", "目录名称", ""));
+                            self.push(sub)
+                        }
+                        OpenFolder => {
+                            if let Some(p) = paths.get(d.chosen).cloned() {
+                                if d.lines.get(d.chosen).is_some_and(|v| {
+                                    !v.starts_with('[')
+                                        && v != ".."
+                                        && !folder.as_os_str().is_empty()
+                                }) {
+                                    self.select_folder(p)
+                                } else {
+                                    self.picker(p, true)
+                                }
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            Ok => match &d.sheet {
+                Sheet::History => {
+                    let address = d
+                        .lines
+                        .get(d.chosen)
+                        .ok_or_else(|| Error::invalid("请选择历史位置"))?
+                        .clone();
+                    self.pop();
+                    self.focus = Focus::Address;
+                    self.address.set(address);
+                }
+                Sheet::Help | Sheet::Message | Sheet::Tasks | Sheet::Preview | Sheet::Details => {
+                    self.pop();
+                }
+                Sheet::Directory { dir, paths } => {
+                    if self.picker_job.is_some() {
+                        return Err(Error::invalid("目录读取中，请稍候或取消"));
+                    }
+                    let p = if d.focus == 0 {
+                        normal(&dir.join(d.get("path")))?
+                    } else if let Some(p) = paths.get(d.chosen).filter(|_| {
+                        d.lines.get(d.chosen).is_some_and(|v| v != "..") && d.focus == 1
+                    }) {
+                        p.clone()
+                    } else {
+                        dir.clone()
+                    };
+                    if p.as_os_str().is_empty() {
+                        return Err(Error::invalid("请选择有效位置"));
+                    }
+                    self.select_folder(p);
+                }
+                Sheet::NewDir => {
+                    let name = d.get("name").to_owned();
+                    validate_component(&name)?;
+                    if let Some(Dialog {
+                        sheet: Sheet::Directory { dir, .. },
+                        ..
+                    }) = self.dialogs.iter().rev().nth(1)
+                    {
+                        let p = new_folder(dir, &name)?;
+                        self.pop();
+                        self.picker(p, true);
+                    }
+                }
+                Sheet::Open => {
+                    let place = Place::parse(d.get("path"), &dir)?;
+                    self.travel(place.into(), None);
+                }
+                Sheet::Password { job } => {
+                    let job = *job;
+                    let pass = Secret::new(d.get("pass").into());
+                    validate_password(&pass)?;
+                    self.pop();
+                    self.retry(pass, job)
+                }
+                Sheet::Find => {
+                    let query = d.get("query").to_owned();
+                    if query.is_empty() {
+                        return Err(Error::invalid("请输入名称的一部分"));
+                    }
+                    let filter = Some(Filter {
+                        query,
+                        recursive: d.index("recursive") == 1,
+                    });
+                    self.pop();
+                    self.travel(
+                        Location {
+                            place: self.browser.place().clone(),
+                            filter,
+                        },
+                        None,
+                    )
+                }
+                _ => (),
+            },
+            Rename | Skip | Overwrite => {
+                let all = d.index("all") == 1;
+                if let Some(j) = &self.job {
+                    j.control.answer(
+                        match b {
+                            Rename => Conflict::Rename,
+                            Skip => Conflict::Skip,
+                            _ => Conflict::Overwrite,
+                        },
+                        all,
+                    )
+                }
+                self.pop();
+            }
+            Pause | Resume => {
+                if let Some(j) = &self.job {
+                    if matches!(j.control.snapshot().phase, Phase::Paused | Phase::Pausing) {
+                        j.control.resume()
+                    } else {
+                        j.control.pause()
+                    }
+                }
+            }
+            Cancel if matches!(d.sheet, Sheet::Reading(_)) => {
+                self.stop_navigation(true);
+                self.message = "已停止读取".into()
+            }
+            Cancel | Quit => {
+                if b == Quit {
+                    self.pending_exit = true;
+                    self.pop();
+                    if !self.busy() {
+                        self.exit_after_work();
+                        return Success(());
+                    }
+                }
+                self.cancel_job()
+            }
+            Hide => {
+                self.pop();
+            }
+            Expand | Collapse => {
+                if let Sheet::Delete {
+                    summary, hidden, ..
+                } = &mut d.sheet
+                    && let Some(item) = d.buttons.iter_mut().find(|item| **item == b)
+                {
+                    if b == Expand {
+                        d.lines.append(hidden);
+                        *item = Collapse;
+                    } else {
+                        *hidden = d.lines.split_off(*summary);
+                        *item = Expand;
+                    }
+                    d.top = 0;
+                    self.invalidate_input();
+                }
+            }
+            Details if matches!(d.sheet, Sheet::Tasks) => {
+                if let Some(record) = self.history.iter().rev().nth(d.chosen) {
+                    let mut view = Dialog::new(Sheet::Message, "任务记录", &[Ok, Copy]);
+                    view.lines = record.clone();
+                    self.push(view);
+                }
+            }
+            Details => {
+                let mut details = Dialog::new(Sheet::Details, "任务详情", &[Ok]);
+                details.lines = self.progress_details();
+                self.push(details)
+            }
+            Copy => {
+                self.clipboard = Some(d.copy_text.clone().unwrap_or_else(|| d.lines.join("\n")));
+                self.message = if self.terminal {
+                    "已复制到 Taba 内部缓冲区，编辑时 Ctrl+V 粘贴"
+                } else {
+                    "已复制到剪贴板"
+                }
+                .into();
+                d.error.clear();
+            }
+            _ => (),
+        }
+        Success(())
+    }
+    pub fn press(&mut self, b: Button) {
+        self.dirty = true;
+        if let Err(e) = self.button(b) {
+            self.fail(e)
+        }
+    }
+    fn dialog_key(&mut self, k: &str) {
+        let d = self.dialogs.last_mut().unwrap();
+        if k == "escape" {
+            self.close_dialog();
+            return;
+        }
+        if let Some(i) = d.options {
+            if let Value::Option(values, n) = &mut d.fields[i].value {
+                match k {
+                    "enter" | "space" => {
+                        *n = d.option_cursor;
+                        d.options = None;
+                        self.invalidate_input();
+                        self.changed();
+                    }
+                    "up" | "left" | "shift-tab" => {
+                        d.option_cursor = (d.option_cursor + values.len() - 1) % values.len()
+                    }
+                    "down" | "right" | "tab" => {
+                        d.option_cursor = (d.option_cursor + 1) % values.len()
+                    }
+                    _ => (),
+                }
+            }
+            return;
+        }
+        if k == "f1" && !d.error.is_empty() {
+            self.press(Button::Explain);
+            return;
+        }
+        let directory = matches!(d.sheet, Sheet::Directory { .. });
+        if k == "tab" || k == "shift-tab" {
+            d.tab(if k == "tab" { 1 } else { -1 });
+            return;
+        }
+        if directory && d.focus == 1 && k == "enter" {
+            self.press(Button::OpenFolder);
+            return;
+        }
+        if directory && d.focus != 0 && k == "backspace" {
+            self.press(Button::Up);
+            return;
+        }
+        let records = d.selectable_records();
+        if !directory && !records && matches!(k, "pageup" | "pagedown") {
+            let step = self.dialog_page as isize;
+            d.top = d
+                .top
+                .saturating_add_signed(if k == "pageup" { -step } else { step })
+                .min(d.lines.len().saturating_sub(1));
+            return;
+        }
+        if let Some(ed) = d.edit() {
+            if k == "enter" {
+                self.press(if directory { Button::Go } else { Button::Ok });
+            } else {
+                ed.key(k);
+                if matches!(k.trim_start_matches("shift-"), "backspace" | "delete") {
+                    self.changed();
+                }
+            }
+            return;
+        }
+        if matches!(k, "pageup" | "pagedown" | "home" | "end" | "up" | "down")
+            && (directory || d.fields.is_empty())
+        {
+            let n = if directory || records {
+                &mut d.chosen
+            } else {
+                &mut d.top
+            };
+            *n = match k {
+                "home" => 0,
+                "end" => d.lines.len().saturating_sub(1),
+                "up" => n.saturating_sub(1),
+                "down" => *n + 1,
+                "pageup" => n.saturating_sub(self.dialog_page),
+                _ => *n + self.dialog_page,
+            }
+            .min(d.lines.len().saturating_sub(1));
+            if directory || records {
+                d.focus = 1;
+            }
+            return;
+        }
+        if matches!(k, "enter" | "space") {
+            let btn = d.button().or_else(|| {
+                if let Some(Field {
+                    value: Value::Link(b),
+                    ..
+                }) = d.fields.get(d.focus)
+                {
+                    Some(*b)
+                } else {
+                    None
+                }
+            });
+            if let Some(b) = btn {
+                self.press(b)
+            } else if k == "enter"
+                && let Some(Field {
+                    value: Value::Option(_, n),
+                    ..
+                }) = d.fields.get(d.focus)
+            {
+                d.option_cursor = *n;
+                d.options = Some(d.focus);
+                self.invalidate_input()
+            } else if d.step(1) {
+                self.changed()
+            }
+        } else if matches!(k, "left" | "right" | "up" | "down") {
+            let delta = if matches!(k, "left" | "up") { -1 } else { 1 };
+            if d.step(delta) {
+                self.changed()
+            } else {
+                d.tab(delta)
+            }
+        }
+    }
+}
+impl Ui {
+    pub fn key(&mut self, k: &str, repeat: bool) {
+        let k = k.trim_start_matches("plain-");
+        if repeat
+            && !matches!(
+                k,
+                "up" | "down"
+                    | "left"
+                    | "right"
+                    | "shift-up"
+                    | "shift-down"
+                    | "pageup"
+                    | "pagedown"
+                    | "backspace"
+            )
+        {
+            return;
+        }
+        // A keyboard action between two clicks starts a new interaction.
+        self.last_click = None;
+        self.capture = None;
+        self.dirty = true;
+        if self.terminal
+            && k == "ctrl-v"
+            && let Some(text) = self.clipboard.clone()
+            && let Some(ed) = self.editor()
+        {
+            ed.insert(&text);
+            self.changed();
+            return;
+        }
+        if k == "ctrl-c" {
+            if self.terminal
+                && self
+                    .dialogs
+                    .last()
+                    .is_some_and(|d| matches!(d.sheet, Sheet::Exit))
+            {
+                self.pop();
+            }
+            if let Some(copy) = self.editor().and_then(|e| e.copy()) {
+                self.clipboard = Some(copy);
+                return;
+            }
+            if self.terminal
+                && self
+                    .dialogs
+                    .last()
+                    .is_some_and(|d| matches!(d.sheet, Sheet::Password { .. }))
+            {
+                self.close_dialog();
+                return;
+            }
+            if self.terminal {
+                if self.busy() {
+                    if self.dialogs.last().is_some_and(|d| {
+                        matches!(d.sheet, Sheet::Conflict | Sheet::Password { .. })
+                    }) {
+                        self.close_dialog();
+                    } else {
+                        self.cancel_job()
+                    }
+                } else if let Some(waiting) =
+                    self.dialogs.iter().rposition(|d| d.continuation.is_some())
+                {
+                    while self.dialogs.len() > waiting {
+                        self.close_dialog();
+                    }
+                } else if self.nav.is_some() {
+                    self.stop_navigation(true);
+                    self.message = "已停止读取".into();
+                } else {
+                    self.request_exit()
+                }
+            }
+            return;
+        }
+        if self.terminal && k == "f10" {
+            self.request_exit();
+            return;
+        }
+        if let Some(menu) = self.menu {
+            let commands = self.commands(menu);
+            let n = commands.len();
+            match k {
+                "escape" => self.close_menu(),
+                "up" => self.menu_item = (self.menu_item + n - 1) % n,
+                "down" => self.menu_item = (self.menu_item + 1) % n,
+                "left" | "right" | "tab" | "shift-tab" => {
+                    let idx = if let Menu::Main(i) = menu { i } else { 0 };
+                    self.select_menu(
+                        Menu::Main(
+                            (idx + if k == "left" || k == "shift-tab" {
+                                4
+                            } else {
+                                1
+                            }) % 5,
+                        ),
+                        0,
+                        0,
+                    )
+                }
+                "enter" | "space" => {
+                    let cmd = commands[self.menu_item];
+                    self.execute(cmd)
+                }
+                _ => (),
+            }
+            return;
+        }
+        if !self.dialogs.is_empty() {
+            self.dialog_key(k);
+            return;
+        }
+        if self.focus == Focus::Address && !matches!(k, "tab" | "shift-tab") {
+            match k {
+                "escape" => {
+                    self.address.set(self.browser.address());
+                    self.focus = Focus::List
+                }
+                "enter" => self.submit_address(),
+                "down" | "alt-down" => self.execute(Cmd::History),
+                _ => self.address.key(k),
+            }
+            return;
+        }
+        if k == "tab" || k == "shift-tab" {
+            let zones = [
+                Focus::List,
+                Focus::Menu,
+                Focus::Tools,
+                Focus::Address,
+                Focus::Header,
+                Focus::Status,
+            ];
+            self.focus = zones[(zones.iter().position(|&v| v == self.focus).unwrap()
+                + if k == "tab" { 1 } else { 5 })
+                % 6];
+            self.active = 0;
+            if self.focus == Focus::Address {
+                self.address.select()
+            }
+            return;
+        }
+        if k == "escape" {
+            if self.nav.is_some() {
+                self.stop_navigation(true);
+                self.message = "已停止读取".into();
+            } else if self.focus != Focus::List {
+                self.focus = Focus::List
+            } else if self.browser.view.location.filter.is_some() {
+                self.execute(Cmd::Unfilter)
+            } else {
+                self.execute(Cmd::Clear)
+            }
+            return;
+        }
+        if self.focus != Focus::List && matches!(k, "left" | "right" | "enter" | "space" | "down") {
+            let n = match self.focus {
+                Focus::Tools => 7,
+                Focus::Menu => 5,
+                Focus::Header => {
+                    if self.browser.archive().is_some() {
+                        6
+                    } else {
+                        4
+                    }
+                }
+                _ => 1,
+            };
+            if k == "left" || k == "right" {
+                for _ in 0..n {
+                    self.active = (self.active + if k == "left" { n - 1 } else { 1 }) % n;
+                    if self.focus != Focus::Header || self.prefs.visible[self.active] {
+                        break;
+                    }
+                }
+            } else {
+                match self.focus {
+                    Focus::Menu => self.select_menu(Menu::Main(self.active % 5), 0, 0),
+                    Focus::Tools => self.execute(TOOLBAR[self.active % 7]),
+                    Focus::Header => self.sort_by(self.active % n),
+                    Focus::Status => self.execute(Cmd::Tasks),
+                    _ => (),
+                }
+            }
+            return;
+        }
+        if let Some(command) = COMMANDS.iter().find(|cmd| cmd.keys().contains(&k)) {
+            self.execute(*command);
+            return;
+        }
+        match k {
+            "m" | "f9" => self.select_menu(Menu::Main(0), 0, 0),
+            "q" | "f10" if self.terminal && self.focus == Focus::List => self.request_exit(),
+            "left" => self.horizontal = self.horizontal.saturating_sub(4),
+            "right" => self.horizontal = (self.horizontal + 4).min(768),
+            _ => {
+                let i = self.browser.pos.cursor;
+                let next = match k.trim_start_matches("shift-") {
+                    "up" => i.saturating_sub(1),
+                    "down" => i + 1,
+                    "home" => 0,
+                    "end" => self.browser.count(),
+                    "pageup" => i.saturating_sub(self.page),
+                    "pagedown" => i + self.page,
+                    _ => return,
+                };
+                self.browser.cursor(next, k.starts_with("shift-"));
+                self.browser.ensure_visible(self.page);
+            }
+        }
+    }
+    fn text_pointer(&mut self, x: i32, left: i32, offset: usize, shift: bool) {
+        let show = self.dialogs.last().is_some_and(|d| d.show);
+        if let Some(ed) = self.editor() {
+            let cell = offset.saturating_add_signed((x - left) as isize);
+            ed.move_to(ed.byte_for_cell(cell, show), shift);
+            self.dirty = true;
+        }
+    }
+    pub fn pointer(&mut self, scene: &Scene, x: i32, y: i32, event: Pointer, mods: Mods) {
+        let hit = scene.hit(x, y);
+        match event {
+            Pointer::Left => self.events.left += 1,
+            Pointer::Up => self.events.left_up += 1,
+            Pointer::Right => self.events.right += 1,
+            Pointer::RightUp => self.events.right_up += 1,
+            Pointer::Wheel(_) | Pointer::Pan(_) => self.events.wheels += 1,
+            Pointer::Move => (),
+        }
+        if matches!(event, Pointer::Wheel(_) | Pointer::Pan(_)) {
+            self.capture = None;
+            self.last_click = None;
+        }
+        if let Pointer::Pan(delta) = event {
+            // A horizontal wheel must never act like Left or Right inside a
+            // form, change a drop-down choice or move the edit caret.
+            if self.menu.is_none() && self.dialogs.is_empty() && scene.list.contains(x, y) {
+                self.horizontal = self.horizontal.saturating_add_signed(delta).min(768);
+                self.dirty = true;
+            }
+            return;
+        }
+        if let Pointer::Wheel(n) = event {
+            if self.menu.is_some() {
+                return;
+            }
+            if let Some(d) = self.dialogs.last_mut() {
+                if let Some(i) = d.options {
+                    // A dropdown may extend beyond the parent dialog. No wheel
+                    // input may reach the form or its list through the overlay.
+                    if matches!(hit, Target::Option(_))
+                        && let Value::Option(values, _) = &d.fields[i].value
+                    {
+                        d.option_cursor = d
+                            .option_cursor
+                            .saturating_add_signed(n.signum() as isize)
+                            .min(values.len().saturating_sub(1));
+                        self.dirty = true;
+                    }
+                } else if scene.modal_content.contains(x, y) {
+                    if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
+                        d.chosen = d
+                            .chosen
+                            .saturating_add_signed(n as isize)
+                            .min(d.lines.len().saturating_sub(1));
+                        d.focus = 1;
+                    } else {
+                        d.top = d
+                            .top
+                            .saturating_add_signed(n as isize)
+                            .min(d.lines.len().saturating_sub(1));
+                    }
+                    self.dirty = true;
+                }
+            } else if scene.list.contains(x, y) {
+                self.browser.scroll(n as isize, self.page);
+                self.dirty = true
+            }
+            return;
+        }
+        if event == Pointer::Move {
+            if let Some((left, offset)) = self.capture.as_ref().and_then(|c| c.text_drag) {
+                self.text_pointer(x, left, offset, true);
+                return;
+            }
+            if let Some(c) = &mut self.capture {
+                if hit != c.target
+                    || (x - c.at.0).abs() > scene.unit
+                    || (y - c.at.1).abs() > scene.unit
+                {
+                    if !c.moved {
+                        self.events.drags += 1;
+                    }
+                    c.moved = true;
+                }
+                match c.target {
+                    Target::Divider(i) => {
+                        self.prefs.resized[i] = true;
+                        self.prefs.widths[i] =
+                            (c.width as i32 + (x - c.at.0) / scene.unit).clamp(6, 128) as usize;
+                        self.dirty = true;
+                    }
+                    Target::Scroll => {
+                        self.browser.pos.top =
+                            scene.scroll_to(y, self.browser.count() + 1, self.page);
+                        self.dirty = true;
+                    }
+                    _ => (),
+                }
+            } else if let Some(Menu::Main(i)) = self.menu
+                && let Target::Menu(j) = hit
+                && i != j
+            {
+                self.select_menu(Menu::Main(j), x, y)
+            } else if let Target::MenuItem(i) = hit {
+                self.menu_item = i;
+                self.dirty = true
+            }
+            return;
+        }
+        let right = matches!(event, Pointer::Right | Pointer::RightUp);
+        if matches!(event, Pointer::Left | Pointer::Right) {
+            let width = if let Target::Divider(i) = hit {
+                scene
+                    .tiles
+                    .iter()
+                    .find(|t| t.target == Target::Header(i))
+                    .map_or(self.prefs.widths[i], |t| (t.area.w / scene.unit) as usize)
+            } else {
+                0
+            };
+            let mut text_drag = None;
+            if self.terminal
+                && !right
+                && let Some(tile) =
+                    scene.tiles.iter().rev().find(|t| {
+                        t.area.contains(x, y) && t.role == Role::Editing && t.target == hit
+                    })
+                && matches!(hit, Target::Address | Target::Field(_))
+            {
+                let show = self.dialogs.last().is_some_and(|d| d.show);
+                if let Some(ed) = self.editor() {
+                    let offset = ed.first_cell(tile.area.w as usize, show);
+                    text_drag = Some((tile.area.x, offset));
+                    self.text_pointer(x, tile.area.x, offset, mods.shift);
+                }
+            }
+            self.capture = Some(Capture {
+                modifiers: mods,
+                target: hit,
+                right,
+                at: (x, y),
+                moved: false,
+                width,
+                text_drag,
+            });
+            return;
+        }
+        let Some(c) = self.capture.take() else { return };
+        if c.target != hit || c.right != right || c.moved || c.text_drag.is_some() {
+            return;
+        }
+        self.dirty = true;
+        if self.menu.is_some() && !matches!(hit, Target::MenuItem(_) | Target::Menu(_)) {
+            self.close_menu();
+            return;
+        }
+        if right && self.dialogs.is_empty() {
+            if let Target::Row(pos) | Target::Mark(pos) = hit
+                && pos > 0
+            {
+                self.browser.cursor(pos, false);
+                if !self
+                    .browser
+                    .row()
+                    .is_some_and(|r| self.browser.pos.marked.contains(&r.id))
+                {
+                    self.browser.pos.marked.clear();
+                    self.browser.toggle(pos)
+                }
+                self.focus = Focus::List;
+                self.select_menu(Menu::Context, x, y);
+            } else {
+                self.select_menu(Menu::Blank, x, y)
+            }
+            return;
+        }
+        if right {
+            return;
+        }
+        // Windows and VT hosts can omit modifier bits on release. A
+        // modified selection gesture must never complete an opening click.
+        let mods = Mods {
+            ctrl: mods.ctrl || c.modifiers.ctrl,
+            shift: mods.shift || c.modifiers.shift,
+        };
+        let simple = !mods.ctrl && !mods.shift;
+        let double = self.last_click.take().is_some_and(|(t, time, g)| {
+            simple
+                && t == hit
+                && time.elapsed() < Duration::from_millis(500)
+                && g == self.browser.generation
+        });
+        if !double && simple {
+            self.last_click = Some((hit.clone(), Instant::now(), self.browser.generation))
+        }
+        match hit {
+            Target::Menu(i) => {
+                if self.menu == Some(Menu::Main(i)) {
+                    self.close_menu()
+                } else {
+                    self.select_menu(Menu::Main(i), x, y)
+                }
+            }
+            Target::MenuItem(i) => {
+                if let Some(menu) = self.menu
+                    && let Some(&cmd) = self.commands(menu).get(i)
+                {
+                    self.execute(cmd)
+                }
+            }
+            Target::More => self.select_menu(Menu::More, x, y),
+            Target::Command(cmd) => self.execute(cmd),
+            Target::Address => {
+                if self.focus != Focus::Address {
+                    self.execute(Cmd::Address)
+                }
+            }
+            Target::EditSelectAll => {
+                if let Some(ed) = self.editor() {
+                    ed.select()
+                }
+            }
+            Target::EditCopy => {
+                if let Some(s) = self.editor().and_then(|ed| ed.copy()) {
+                    self.clipboard = Some(s);
+                    self.message = "已复制到 Taba 内部缓冲区".into();
+                }
+            }
+            Target::EditPaste => self.key("ctrl-v", false),
+            Target::ClearAddress => {
+                self.address.set("");
+                self.focus = Focus::Address;
+                self.invalidate_input();
+            }
+            Target::ClearField(i) => {
+                if let Some(d) = self.dialogs.last_mut() {
+                    d.focus = i;
+                    if let Some(ed) = d.edit() {
+                        ed.set("")
+                    }
+                }
+                self.invalidate_input();
+                self.changed()
+            }
+            Target::OnlyCurrent => {
+                if let Some(d) = self.dialogs.last_mut()
+                    && let Sheet::Extract { scopes, .. } = &d.sheet
+                    && let Some(n) = scopes.iter().position(|s| s.scope == Scope::Current)
+                    && let Some(Field {
+                        value: Value::Option(_, v),
+                        ..
+                    }) = d.fields.iter_mut().find(|f| f.id == "scope")
+                {
+                    *v = n;
+                    d.focus_button(Button::Ok);
+                    self.changed();
+                }
+            }
+            Target::Go => self.submit_address(),
+            Target::Restore => self.key("escape", false),
+            Target::Row(pos) => {
+                self.focus = Focus::List;
+                let b = &mut self.browser;
+                b.cursor(pos, mods.shift && pos > 0);
+                if double {
+                    self.events.doubles += 1;
+                    self.open_row()
+                } else if mods.ctrl && !mods.shift {
+                    b.toggle(pos)
+                } else if simple {
+                    b.pos.marked.clear();
+                    b.toggle(pos);
+                    if pos == 0 {
+                        b.clear_marks()
+                    }
+                }
+            }
+            Target::Mark(pos) => {
+                self.focus = Focus::List;
+                if !double {
+                    self.browser.toggle(pos);
+                }
+            }
+            Target::All => {
+                if self.browser.pos.marked.len() == self.browser.count() {
+                    self.execute(Cmd::Clear)
+                } else {
+                    self.execute(Cmd::All)
+                }
+            }
+            Target::Header(i) => self.sort_by(i),
+            Target::Scroll => {
+                self.browser.pos.top = scene.scroll_to(y, self.browser.count() + 1, self.page)
+            }
+            Target::ScrollBy(n) => self.browser.scroll(n, self.page),
+            Target::Horizontal(n) => {
+                self.horizontal = self.horizontal.saturating_add_signed(n).min(768)
+            }
+            Target::Cancel => self.close_dialog(),
+            Target::Button(b) => self.press(b),
+            Target::Field(i) => {
+                if let Some(d) = self.dialogs.last_mut() {
+                    if let Some(why) = d.fields[i].disabled {
+                        d.error = why.into();
+                        return;
+                    }
+                    if matches!(d.fields[i].value, Value::Line(_)) {
+                        return;
+                    }
+                    d.focus = i;
+                    match &d.fields[i].value {
+                        Value::Check(_) => {
+                            d.step(1);
+                            self.changed()
+                        }
+                        Value::Link(b) => {
+                            let b = *b;
+                            self.press(b)
+                        }
+                        Value::Option(_, n) => {
+                            d.options = Some(i);
+                            d.option_cursor = *n;
+                            self.invalidate_input()
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            Target::Option(i) => {
+                if let Some(d) = self.dialogs.last_mut()
+                    && let Some(f) = d.options.take()
+                    && let Value::Option(_, n) = &mut d.fields[f].value
+                {
+                    *n = i;
+                    self.invalidate_input();
+                    self.changed()
+                }
+            }
+            Target::Item(i) => {
+                if let Some(d) = self.dialogs.last_mut() {
+                    d.chosen = i;
+                    d.focus = 1;
+                    if matches!(d.sheet, Sheet::History) {
+                        self.press(Button::Ok)
+                    } else if matches!(d.sheet, Sheet::Tasks) {
+                        self.press(Button::Details)
+                    } else if double {
+                        self.press(Button::OpenFolder)
+                    }
+                }
+            }
+            Target::Page(n) => {
+                if let Some(d) = self.dialogs.last_mut() {
+                    if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
+                        d.chosen = d
+                            .chosen
+                            .saturating_add_signed(n)
+                            .min(d.lines.len().saturating_sub(1));
+                        d.focus = 1;
+                    } else {
+                        d.top = d
+                            .top
+                            .saturating_add_signed(n)
+                            .min(d.lines.len().saturating_sub(1));
+                    }
+                }
+            }
+            Target::Popup => {
+                if let Some(d) = self.dialogs.last_mut()
+                    && d.options.take().is_some()
+                {
+                    self.invalidate_input()
+                }
+            }
+            Target::Background => {
+                self.focus = Focus::List;
+            }
+            _ => (),
+        }
+    }
+}

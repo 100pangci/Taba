@@ -1,0 +1,530 @@
+use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
+use std::{
+    io::{self, BufRead, IsTerminal, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+use taba_core::*;
+use zeroize::Zeroizing;
+
+const COMMAND_HELP: &str =
+    "{about}\n\n用法  {usage}\n\n路径\n{positionals}\n\n选项\n{options}{after-help}";
+#[cfg(feature = "tui")]
+const START: &str = "交互终端可用 taba tui [路径] 或直接给出路径。列表按 m 打开菜单，F1 查看帮助。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
+#[cfg(not(feature = "tui"))]
+const START: &str =
+    "精简脚本版。所有命令均不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
+
+#[derive(Parser)]
+#[command(
+    name = "taba",
+    version,
+    about = "Taba · 便携压缩管理器",
+    propagate_version = true,
+    disable_help_flag = true,
+    disable_help_subcommand = true,
+    disable_version_flag = true,
+    help_template = "{about}  {version}\n\n用法  {usage}\n\n命令\n{subcommands}\n\n选项\n{options}{after-help}",
+    after_help = START
+)]
+pub struct App {
+    #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help, display_order=90, help="查看帮助")]
+    help: Option<bool>,
+    #[arg(short = 'V', long, global = true, action = clap::ArgAction::Version, display_order=91, help="查看版本")]
+    version: Option<bool>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+#[derive(Subcommand)]
+pub enum Command {
+    #[cfg(feature = "tui")]
+    #[command(about = "进入全屏终端，默认打开当前目录", help_template=COMMAND_HELP,after_help="需要交互式标准输入和输出。建议至少 80 × 24，Ctrl+G 切换鼠标捕获。")]
+    Tui {
+        #[arg(
+            default_value = ".",
+            hide_default_value = true,
+            help = "本机目录或压缩包"
+        )]
+        path: PathBuf,
+    },
+    #[command(about = "列举压缩包条目", help_template=COMMAND_HELP)]
+    List(Source),
+    #[command(about = "完整性测试", help_template=COMMAND_HELP)]
+    Test(Source),
+    #[command(about = "以包内起点为基准，按原名提取文件和目录", help_template=COMMAND_HELP, after_help="目录包含所有后代。省略 --entry 提取起点内全部条目。\n示例  taba extract 驱动.zip --dest 输出 --base Drivers/x64 --entry 打印机.inf --json")]
+    Extract {
+        #[command(flatten)]
+        source: Source,
+        #[arg(long, help = "输出目录")]
+        dest: PathBuf,
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            help = "包内起点，默认包根"
+        )]
+        base: String,
+        #[arg(
+            long = "entry",
+            value_name = "ENTRY",
+            allow_hyphen_values = true,
+            help = "相对起点的字面名称，可多次指定。前导短横线可用 --entry=-名称"
+        )]
+        entries: Vec<String>,
+        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite"],hide_possible_values=true, hide_default_value=true, help="fail 中止（默认），skip 跳过，rename 自动改名，overwrite 覆盖")]
+        on_conflict: String,
+    },
+    #[command(about = "从磁盘创建新包，拒绝替换已有包", help_template=COMMAND_HELP, after_help="密码只接受 --password-stdin 加重定向输入。ZIP 密码限可打印 ASCII，中文密码请选择 7z。\n示例  taba create 交付.7z 素材 说明.txt --format 7z --level normal")]
+    Create {
+        #[arg(help = "新包保存路径")]
+        output: PathBuf,
+        #[arg(required=true,num_args=1..,help="要收录的文件或目录，可提供多项")]
+        sources: Vec<PathBuf>,
+        #[arg(long, value_parser=["7z","zip"],hide_possible_values=true, help="zip 或 7z。默认根据扩展名判断")]
+        format: Option<String>,
+        #[arg(long, default_value="normal",value_parser=["store","fast","normal","max"],hide_default_value=true, hide_possible_values=true, help="store 存储，fast 快速，normal 标准（默认），max 最大")]
+        level: String,
+        #[arg(long, help = "7z LZMA2 字典，例如 8MiB")]
+        dict_size: Option<String>,
+        #[arg(long, help = "7z 分卷大小，例如 512KiB")]
+        volume_size: Option<String>,
+        #[arg(long, help = "加密 7z 文件名，需要密码")]
+        encrypt_names: bool,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+#[derive(Args)]
+pub struct Source {
+    #[arg(help = "ZIP、7z、RAR 或 RAR5 路径。分卷 7z 指定 .001 首卷")]
+    archive: PathBuf,
+    #[command(flatten)]
+    common: Common,
+}
+#[derive(Args)]
+pub struct Common {
+    #[arg(long, help = "从重定向的 stdin 读取一行 UTF-8 密码")]
+    password_stdin: bool,
+    #[arg(long, help = "输出单个 UTF-8 JSON 文档")]
+    json: bool,
+}
+fn password(requested: bool) -> Result<Option<Secret>> {
+    if !requested {
+        return Ok(None);
+    }
+    if io::stdin().is_terminal() {
+        return Err(Error::invalid(
+            "--password-stdin 需要将密码重定向至标准输入",
+        ));
+    }
+    password_line(io::stdin().lock()).map(Some)
+}
+fn password_line(reader: impl BufRead) -> Result<Secret> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    reader
+        .take(8194)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| Error::invalid("密码读取失败"))?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    let s = std::str::from_utf8(&bytes).map_err(|_| Error::invalid("密码输入必须为 UTF-8"))?;
+    validate_password(s)?;
+    Ok(Secret::new(s.to_owned()))
+}
+fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
+    let pass = password(source.common.password_stdin)?;
+    let archive = list(&source.archive, pass.as_ref().map(|s| s.as_str()), c)?;
+    Ok((archive, pass))
+}
+// Keep the archive in its native form. A 100k item list should occupy one
+// index plus a fixed output buffer, including for a non-JSON invocation.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Payload {
+    Help {
+        text: String,
+    },
+    List(Archive),
+    Write(Report),
+    Test {
+        format: Format,
+        entries: usize,
+        warnings: u64,
+        verified: bool,
+        volumes: usize,
+        #[serde(skip)]
+        path: PathBuf,
+    },
+}
+#[derive(Serialize)]
+struct Document<'a> {
+    schema_version: u32,
+    command: &'a str,
+    status: &'static str,
+    data: Option<Payload>,
+    error: Option<Error>,
+}
+
+pub struct Response {
+    data: Payload,
+    partial: bool,
+}
+fn written(r: Report) -> Response {
+    Response {
+        partial: r.is_partial(),
+        data: Payload::Write(r),
+    }
+}
+impl Document<'_> {
+    fn write_json(&self, w: &mut impl Write) -> io::Result<()> {
+        serde_json::to_writer(&mut *w, self).map_err(io::Error::other)?;
+        w.write_all(b"\n")
+    }
+    fn write_human(&self, w: &mut impl Write) -> io::Result<()> {
+        if let Some(e) = &self.error {
+            writeln!(w, "{}", safe_text(&e.to_string()))?;
+        }
+        match &self.data {
+            Some(Payload::Help { text }) => writeln!(w, "{text}")?,
+            Some(Payload::List(a)) => {
+                writeln!(
+                    w,
+                    "{}  ·  {}  ·  {} 项",
+                    a.format.name(),
+                    safe_text(&a.path.to_string_lossy()),
+                    a.entries.len()
+                )?;
+                if a.warnings != 0 {
+                    writeln!(w, "包头警告 0x{:X}", a.warnings)?;
+                }
+                for e in &a.entries {
+                    let bytes = if e.dir() {
+                        "<DIR>".into()
+                    } else {
+                        e.size.map(size).unwrap_or_else(|| "–".into())
+                    };
+                    writeln!(w, "{:>12}  {}", bytes, safe_text(&e.path))?;
+                }
+            }
+            Some(Payload::Test {
+                path,
+                entries,
+                warnings,
+                ..
+            }) => {
+                writeln!(
+                    w,
+                    "{}  ·  {}  ·  {} 个条目",
+                    if *warnings == 0 {
+                        "测试通过".into()
+                    } else {
+                        format!("有警告 0x{warnings:X}")
+                    },
+                    safe_text(&path.to_string_lossy()),
+                    entries
+                )?;
+            }
+            Some(Payload::Write(r)) => {
+                writeln!(
+                    w,
+                    "完成 {} 项，跳过 {} 项，改名 {} 项，失败 {} 项",
+                    r.completed.len(),
+                    r.skipped.len(),
+                    r.renamed.len(),
+                    r.failed.len()
+                )?;
+                if r.warnings != 0 {
+                    writeln!(w, "包头警告 0x{:X}", r.warnings)?;
+                }
+                if let Some(comp) = &r.compression {
+                    writeln!(w, "{}", safe_text(&comp.describe()))?;
+                }
+                for name in &r.created_parents {
+                    writeln!(w, "新建父目录  {}", safe_text(name))?;
+                }
+                for name in &r.completed {
+                    writeln!(w, "{}", safe_text(name))?;
+                }
+                for name in &r.skipped {
+                    writeln!(w, "跳过  {}", safe_text(name))?;
+                }
+                for (from, to) in &r.renamed {
+                    writeln!(w, "改名  {} → {}", safe_text(from), safe_text(to))?;
+                }
+                for name in &r.failed {
+                    writeln!(w, "失败  {}", safe_text(name))?;
+                }
+            }
+            None => (),
+        }
+        Ok(())
+    }
+    fn send(&self, out: impl Write, structured: bool) -> io::Result<()> {
+        let mut w = io::BufWriter::with_capacity(65536, out);
+        if structured {
+            self.write_json(&mut w)?;
+        } else {
+            self.write_human(&mut w)?;
+        }
+        w.flush()
+    }
+}
+pub fn print_help(command: &str, text: String) -> ExitCode {
+    output(
+        command,
+        true,
+        Ok(Response {
+            data: Payload::Help { text },
+            partial: false,
+        }),
+    )
+}
+pub fn execute(cmd: Command) -> Result<Response> {
+    let c = Control::default();
+    let cancel = c.clone();
+    ctrlc::set_handler(move || cancel.cancel())
+        .map_err(|_| Error::new(Code::Internal, "无法注册取消处理器"))?;
+    // Register after ctrlc. Ctrl+C falls through to its handler, while the
+    // host-close callback waits for owned staging files to be released.
+    #[cfg(windows)]
+    let _close = {
+        c.set_cancel_flag(&crate::close::LOST);
+        crate::close::Guard::install()?
+    };
+    let result = perform(cmd, &c);
+    c.finish(match &result {
+        Ok(v) if v.partial => Phase::Partial,
+        Ok(_) => Phase::Completed,
+        Err(e) if e.code == Code::Cancelled => Phase::Cancelled,
+        Err(e) if e.exit_code() == 4 => Phase::Partial,
+        Err(_) => Phase::Failed,
+    });
+    result
+}
+fn perform(cmd: Command, c: &Control) -> Result<Response> {
+    match cmd {
+        #[cfg(feature = "tui")]
+        Command::Tui { .. } => unreachable!(),
+        Command::List(s) => {
+            let (a, _) = read(&s, c)?;
+            Ok(Response {
+                partial: a.warnings != 0,
+                data: Payload::List(a),
+            })
+        }
+        Command::Test(s) => {
+            let (a, pass) = read(&s, c)?;
+            test(&a, pass.as_ref().map(|s| s.as_str()), c)?;
+            Ok(Response {
+                partial: a.warnings != 0,
+                data: Payload::Test {
+                    format: a.format,
+                    entries: a.entries.len(),
+                    warnings: a.warnings,
+                    verified: true,
+                    volumes: a.parts.len(),
+                    path: a.path,
+                },
+            })
+        }
+        Command::Extract {
+            source,
+            dest,
+            base,
+            entries,
+            on_conflict,
+        } => {
+            let conflict = match on_conflict.as_str() {
+                "rename" => Conflict::Rename,
+                "skip" => Conflict::Skip,
+                "overwrite" => Conflict::Overwrite,
+                _ => Conflict::Fail,
+            };
+            let (a, pass) = read(&source, c)?;
+            let req = ExtractRequest {
+                selection: Selection { base, entries },
+                dest,
+                conflict,
+            };
+            Ok(written(extract(
+                &a,
+                &req,
+                pass.as_ref().map(|s| s.as_str()),
+                c,
+            )?))
+        }
+        Command::Create {
+            output,
+            sources,
+            format,
+            level,
+            dict_size,
+            volume_size,
+            encrypt_names,
+            common,
+        } => {
+            let opts = CreateOptions {
+                format: match format.as_deref() {
+                    Some("7z") => Format::Seven,
+                    Some("zip") => Format::Zip,
+                    _ => Format::for_path(&output).unwrap_or_default(),
+                },
+                level: match level.as_str() {
+                    "store" => Level::Store,
+                    "fast" => Level::Fast,
+                    "max" => Level::Max,
+                    _ => Level::Normal,
+                },
+                dictionary: dict_size.as_deref().map(parse_size).transpose()?,
+                volume: volume_size.as_deref().map(parse_size).transpose()?,
+                password: password(common.password_stdin)?,
+                encrypt_names,
+            };
+            Ok(written(create(&output, &sources, &opts, c)?))
+        }
+    }
+}
+pub fn output(command: &str, structured: bool, out: Result<Response>) -> ExitCode {
+    let (exit, status, data, error) = match out {
+        Ok(v) if v.partial => (4, "partial", Some(v.data), None),
+        Ok(v) => (0, "ok", Some(v.data), None),
+        Err(mut e) => {
+            let exit = e.exit_code();
+            let status = match exit {
+                130 => "cancelled",
+                4 => "partial",
+                _ => "error",
+            };
+            let partial = e.partial.take().map(|r| Payload::Write(*r));
+            (exit, status, partial, Some(e))
+        }
+    };
+    let doc = Document {
+        schema_version: 1,
+        command,
+        status,
+        data,
+        error,
+    };
+    let write = if structured || doc.error.is_none() {
+        doc.send(io::stdout().lock(), structured)
+    } else {
+        doc.send(io::stderr().lock(), false)
+    };
+    ExitCode::from(if write.is_err() { 1 } else { exit as u8 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdin_one_line_only_keeps_spaces_no_secret_in_diagnostics() {
+        let first = Zeroizing::new(format!("  中文 {:?}  ", std::time::Instant::now()));
+        for ending in ["", "\r", "\n", "\r\n", "\nignored"] {
+            let line = Zeroizing::new(format!("{}{ending}", first.as_str()));
+            let secret = password_line(line.as_bytes()).expect("有效的 UTF-8 行");
+            assert!(secret.as_str() == first.as_str());
+        }
+        for bad in [&b""[..], b"\n", b"\r\n", b"\xFF", b"\0", b"\rinside"] {
+            assert!(matches!(
+                password_line(bad),
+                Err(Error {
+                    code: Code::InvalidOption,
+                    ..
+                })
+            ));
+        }
+        let invalid = Zeroizing::new(first.repeat(100));
+        let Err(error) = password_line(invalid.as_bytes()) else {
+            panic!("未拒绝超长输入")
+        };
+        assert!(!error.to_string().contains(first.as_str()));
+    }
+
+    #[test]
+    fn clap_defaults_literal_entries_and_noninteractive_contract() {
+        use clap::CommandFactory;
+        App::command().debug_assert();
+        let cmd = App::try_parse_from([
+            "taba",
+            "extract",
+            "中文 名.zip",
+            "--dest",
+            "目标",
+            "--entry",
+            "@文件",
+            "--entry=-a",
+        ])
+        .unwrap()
+        .command;
+        let Command::Extract {
+            base,
+            entries,
+            on_conflict,
+            source,
+            ..
+        } = cmd
+        else {
+            panic!()
+        };
+        assert!(base.is_empty() && !source.common.password_stdin && !source.common.json);
+        assert_eq!(entries, ["@文件", "-a"]);
+        assert_eq!(on_conflict, "fail");
+        let cmd = App::try_parse_from(["taba", "create", "输出.7z", "文件"])
+            .unwrap()
+            .command;
+        let Command::Create {
+            level,
+            common,
+            encrypt_names,
+            dict_size: None,
+            ..
+        } = cmd
+        else {
+            panic!()
+        };
+        assert!(level == "normal" && !common.password_stdin && !encrypt_names);
+        assert!(App::try_parse_from(["taba", "test", "a.zip", "--password"]).is_err());
+        assert!(App::try_parse_from(["taba", "delete", "a.zip"]).is_err());
+        assert_eq!(
+            App::try_parse_from(["taba", "tui", "."]).is_ok(),
+            cfg!(feature = "tui")
+        );
+    }
+
+    #[test]
+    fn error_exit_contract_and_report() {
+        for (code, exit) in [
+            (Code::Internal, 1),
+            (Code::InvalidOption, 2),
+            (Code::Usage, 2),
+            (Code::Conflict, 3),
+            (Code::Changed, 3),
+            (Code::Cancelled, 130),
+        ] {
+            let mut e = Error::new(code, "测试");
+            assert_eq!(e.exit_code(), exit);
+            e.partial = Some(Box::new(Report {
+                completed: vec!["完成".into()],
+                ..Report::default()
+            }));
+            assert_eq!(e.exit_code(), if exit == 130 { 130 } else { 4 });
+        }
+        let clean = written(Report::default());
+        let skipped = written(Report {
+            skipped: vec!["已存在".into()],
+            ..Report::default()
+        });
+        assert!(
+            !clean.partial
+                && skipped.partial
+                && serde_json::to_value(skipped.data).unwrap()["skipped"][0] == "已存在"
+        );
+    }
+}

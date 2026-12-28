@@ -1,0 +1,670 @@
+use crate::{
+    engine::{FileItem, Mode, Run},
+    *,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Selection {
+    pub base: String,
+    pub entries: Vec<String>,
+}
+impl Selection {
+    pub fn all() -> Self {
+        Self {
+            base: String::new(),
+            entries: Vec::new(),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Mapping {
+    pub index: u32,
+    pub output: String,
+}
+pub fn validate_index(archive: &Archive) -> Result<()> {
+    check_index(archive, None)
+}
+pub fn validate_index_with_control(archive: &Archive, c: &Control) -> Result<()> {
+    check_index(archive, Some(c))
+}
+pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Result<()> {
+    let mut budget = IndexBudget::default();
+    let mut paths = HashMap::<String, (&str, bool, bool)>::new();
+    for e in &archive.entries {
+        if e.index.is_multiple_of(256)
+            && let Some(c) = control
+        {
+            c.check()?;
+        }
+        IndexBudget::path_depth(&e.path)?;
+        if e.link {
+            return Err(Error::new(Code::UnsafePath, "包内含链接或特殊条目，拒绝写入").at(&e.path));
+        }
+        relative(&e.path)?;
+        let mut name = e.path.as_str();
+        let mut exact = true;
+        while !name.is_empty() {
+            let dir = !exact || e.dir();
+            let k = key(name);
+            if let Some((previous, was_dir, explicit)) = paths.get_mut(&k) {
+                if *previous != name || *was_dir != dir || (exact && *explicit) {
+                    return Err(Error::new(
+                        Code::Ambiguous,
+                        "重名、大小写或文件与目录存在歧义，拒绝写入",
+                    )
+                    .at(name));
+                }
+                *explicit |= exact;
+                break;
+            }
+            budget.charge(k.len())?;
+            paths.insert(k, (name, dir, exact));
+            name = parent_entry(name);
+            exact = false;
+        }
+    }
+    Ok(())
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MappingSummary {
+    pub count: usize,
+    pub examples: Vec<String>,
+}
+impl MappingSummary {
+    pub(crate) fn all(a: &Archive) -> Self {
+        Self {
+            count: a.entries.len(),
+            examples: a.entries.iter().take(3).map(|e| e.path.clone()).collect(),
+        }
+    }
+}
+/// The catalog is validated when opened. Re-use that validation for this
+/// read-only preview and repeat all checks immediately before extraction.
+pub fn mapping_summary(archive: &Archive, selection: &Selection) -> Result<MappingSummary> {
+    summarize(archive, selection, None)
+}
+pub fn mapping_summary_with_control(
+    archive: &Archive,
+    selection: &Selection,
+    c: &Control,
+) -> Result<MappingSummary> {
+    summarize(archive, selection, Some(c))
+}
+fn summarize(
+    archive: &Archive,
+    selection: &Selection,
+    control: Option<&Control>,
+) -> Result<MappingSummary> {
+    if let Some(c) = control {
+        c.check()?;
+    }
+    if selection.entries.is_empty() && selection.base.is_empty() {
+        return Ok(MappingSummary::all(archive));
+    }
+    let mut summary = MappingSummary::default();
+    visit_selection(archive, selection, control, |_, path| {
+        summary.count += 1;
+        if summary.examples.len() < 3 {
+            summary.examples.push(path.to_owned())
+        }
+    })?;
+    Ok(summary)
+}
+pub fn mapping(archive: &Archive, selection: &Selection) -> Result<Vec<Mapping>> {
+    map_with_control(archive, selection, None)
+}
+pub(crate) fn map_with_control(
+    archive: &Archive,
+    selection: &Selection,
+    c: Option<&Control>,
+) -> Result<Vec<Mapping>> {
+    check_index(archive, c)?;
+    let mut mapped = Vec::new();
+    visit_selection(archive, selection, c, |index, path| {
+        mapped.push(Mapping {
+            index,
+            output: path.to_owned(),
+        })
+    })?;
+    Ok(mapped)
+}
+pub(crate) fn visit_selection(
+    archive: &Archive,
+    selection: &Selection,
+    control: Option<&Control>,
+    mut visit: impl FnMut(u32, &str),
+) -> Result<()> {
+    let base = if selection.base.is_empty() {
+        String::new()
+    } else {
+        relative(&selection.base)?
+    };
+    let mut selected = HashSet::with_capacity(selection.entries.len());
+    for (index, path) in selection.entries.iter().enumerate() {
+        if index % 256 == 0
+            && let Some(c) = control
+        {
+            c.check()?;
+        }
+        selected.insert(relative(path)?);
+    }
+    let mut found = HashSet::new();
+    let mut valid_base = base.is_empty();
+    for e in &archive.entries {
+        if e.index.is_multiple_of(256)
+            && let Some(c) = control
+        {
+            c.check()?;
+        }
+        if e.path == base && e.dir() {
+            valid_base = true;
+            continue;
+        }
+        if !is_below(&e.path, &base) {
+            continue;
+        }
+        valid_base = true;
+        let rel = if base.is_empty() {
+            e.path.as_str()
+        } else {
+            &e.path[base.len() + 1..]
+        };
+        let mut path = rel;
+        let mut chosen = selected.is_empty();
+        while !path.is_empty() && !selected.is_empty() {
+            if selected.contains(path) {
+                found.insert(path);
+                chosen = true;
+            }
+            path = parent_entry(path);
+        }
+        if chosen {
+            visit(e.index, rel)
+        }
+    }
+    if !valid_base {
+        return Err(Error::new(Code::MissingEntry, "包内起点不是有效目录").at(base));
+    }
+    if let Some(missing) = selected.iter().find(|p| !found.contains(p.as_str())) {
+        return Err(
+            Error::new(Code::MissingEntry, "起点下没有此条目，请使用完整相对名称").at(missing),
+        );
+    }
+    Ok(())
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ExtractRequest {
+    pub selection: Selection,
+    pub dest: PathBuf,
+    pub conflict: Conflict,
+}
+pub(crate) fn hash(path: &Path, c: &Control) -> Result<[u8; 32]> {
+    let file = File::open(path).map_err(|e| Error::io(e, path))?;
+    hash_open(&file, c)
+}
+pub(crate) fn hash_open(mut file: &File, c: &Control) -> Result<[u8; 32]> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0; 256 * 1024];
+    loop {
+        c.check()?;
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().into())
+}
+pub(crate) fn place_new(from: &Path, to: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use crate::paths::win_path as wide;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+        if unsafe {
+            MoveFileExW(
+                wide(from).as_ptr(),
+                wide(to).as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            let err = std::io::Error::last_os_error();
+            if to.exists() {
+                return Err(Error::conflict(to));
+            }
+            return Err(Error::io(err, to));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(from, to).map_err(|e| Error::io(e, to))?;
+    }
+    Ok(())
+}
+/// Keep in-place writers out while allowing ReplaceFileW to detach the
+/// named file. Check identity on the actual handle, then again by name.
+pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        options
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(to).map_err(|e| Error::io(e, to))?;
+    if file_identity(&file, to)? != before.id {
+        return Err(Error::conflict(to));
+    }
+    Ok(file)
+}
+pub(crate) fn replace(from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
+    // Cooperating writers acquire this lock before the final stamp check.
+    let lease = read_for_replacement(to, before)?;
+    lease.try_lock().map_err(|_| Error::conflict(to))?;
+    if stamp(to)? != *before {
+        return Err(Error::conflict(to));
+    }
+    #[cfg(windows)]
+    {
+        use crate::paths::win_path as wide;
+        use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+
+        if unsafe {
+            ReplaceFileW(
+                wide(to).as_ptr(),
+                wide(from).as_ptr(),
+                wide(saved).as_ptr(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            let e = std::io::Error::last_os_error();
+            if saved.exists() && !to.exists() {
+                place_new(saved, to)?;
+            }
+            return Err(Error::io(e, to));
+        }
+        if stamp(saved)?.id != before.id {
+            return Err(Error::new(
+                Code::Changed,
+                "提交时原件被其他进程替换，请从恢复目录核对原件",
+            )
+            .at(to));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(to, saved)?;
+        fs::rename(from, to)?;
+    }
+    Ok(())
+}
+fn conflict_detail(
+    path: &Path,
+    archive: &Archive,
+    rel: &str,
+    e: Option<&Entry>,
+    m: &fs::Metadata,
+    dir: bool,
+) -> Collision {
+    let describe = |is_dir: bool, n: Option<u64>, t: Option<u64>| {
+        format!(
+            "{}  {}",
+            if is_dir {
+                "文件夹".into()
+            } else {
+                n.map(size).unwrap_or("–".into())
+            },
+            t.map(timestamp).unwrap_or("–".into())
+        )
+    };
+    Collision {
+        path: path.display().to_string(),
+        source: format!(
+            "{} » /{}",
+            archive.path.display(),
+            e.map_or(rel, |e| e.path.as_str())
+        ),
+        incoming: describe(dir, e.and_then(|v| v.size), e.and_then(|v| v.modified)),
+        existing: describe(m.is_dir(), Some(m.len()), modified(m)),
+        type_mismatch: dir != m.is_dir(),
+    }
+}
+fn unique(path: &Path, used: &HashSet<String>, c: &Control) -> Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1..=100000 {
+        if n % 32 == 0 {
+            c.check()?;
+        }
+        let p = path.with_file_name(format!("{stem} ({n}){ext}"));
+        if !used.contains(&key(&p.to_string_lossy())) && existing(&p)?.is_none() {
+            return Ok(p);
+        }
+    }
+    Err(Error::conflict(path))
+}
+struct Delivery {
+    id: Option<u32>,
+    out: PathBuf,
+    relative: String,
+    old: Option<Stamp>,
+    dir: bool,
+    rename: Option<String>,
+}
+impl Delivery {
+    // A later prompt or a long staging pass can invalidate earlier decisions.
+    // Check the full set before publishing anything, then check per operation
+    // again at the point of the actual no-replace move or authorized swap.
+    fn recheck(&self) -> Result<()> {
+        let compatible = match (&self.old, existing(&self.out)?) {
+            (None, None) => true,
+            (None, Some(meta)) => self.dir && meta.is_dir(),
+            (Some(before), Some(meta)) if meta.is_file() => stamp(&self.out)? == *before,
+            _ => false,
+        };
+        if !compatible {
+            return Err(Error::conflict(&self.out));
+        }
+        Ok(())
+    }
+}
+fn resolve(
+    archive: &Archive,
+    root: &Path,
+    mapped: &[Mapping],
+    policy: Conflict,
+    c: &Control,
+    report: &mut Report,
+) -> Result<Vec<Delivery>> {
+    let mut paths = BTreeMap::<String, Option<u32>>::new();
+    for (i, m) in mapped.iter().enumerate() {
+        if i % 256 == 0 {
+            c.check()?;
+        }
+        let mut parent = parent_entry(&m.output);
+        while !parent.is_empty() {
+            if paths.contains_key(parent) {
+                break;
+            }
+            paths.insert(parent.into(), None);
+            parent = parent_entry(parent);
+        }
+        paths.insert(m.output.clone(), Some(m.index));
+    }
+    let mut used = HashSet::with_capacity(paths.len());
+    for (i, v) in paths.keys().enumerate() {
+        if i % 256 == 0 {
+            c.check()?;
+        }
+        used.insert(key(&root.join(v).to_string_lossy()));
+    }
+    let mut folders = HashMap::<String, Option<PathBuf>>::new();
+    folders.insert(String::new(), Some(root.to_owned()));
+    let mut policies = [policy; 2];
+    let mut result = Vec::new();
+    for (rel, id) in paths {
+        c.check()?;
+        let e = id.map(|i| &archive.entries[i as usize]);
+        let dir = e.is_none_or(Entry::dir);
+        let Some(parent) = folders.get(parent_entry(&rel)).and_then(|v| v.as_ref()) else {
+            if id.is_some() {
+                report.skipped.push(rel)
+            }
+            continue;
+        };
+        let mut out = parent.join(leaf(&rel));
+        let mut old = None;
+        if let Some(m) = existing(&out)?
+            && !(dir && m.is_dir())
+        {
+            let mixed = dir != m.is_dir();
+            let group = usize::from(mixed);
+            // The decision applies only to the object shown to the user, even
+            // if another process changes it while the question is open.
+            let observed = (!mixed).then(|| stamp(&out)).transpose()?;
+            let mut action = policies[group];
+            if action == Conflict::Ask {
+                let (p, all) = c.ask(conflict_detail(&out, archive, &rel, e, &m, dir))?;
+                action = p;
+                if all {
+                    policies[group] = p;
+                }
+            }
+            match action {
+                Conflict::Skip => {
+                    if id.is_some() {
+                        report.skipped.push(rel);
+                    }
+                    continue;
+                }
+                Conflict::Rename => {
+                    out = unique(&out, &used, c)?;
+                }
+                Conflict::Overwrite if !mixed => {
+                    let s = observed.ok_or_else(|| Error::conflict(&out))?;
+                    if stamp(&out)? != s {
+                        return Err(Error::conflict(&out));
+                    }
+                    if archive.stamps.iter().any(|v| v.id == s.id && v.id != 0) {
+                        return Err(Error::new(Code::UnsafePath, "禁止覆盖来源压缩包").at(out));
+                    }
+                    if s.readonly {
+                        return Err(Error::new(Code::ReadOnly, "目标为只读，请改名或跳过").at(out));
+                    }
+                    old = Some(s);
+                }
+                _ => return Err(Error::conflict(out)),
+            }
+        }
+        if dir {
+            folders.insert(rel.clone(), Some(out.clone()));
+        }
+        used.insert(key(&out.to_string_lossy()));
+        let relative = out
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let rename = (relative != rel).then_some(rel);
+        result.push(Delivery {
+            id,
+            out,
+            relative,
+            old,
+            dir,
+            rename,
+        });
+    }
+    Ok(result)
+}
+pub(crate) fn unpack(
+    archive: &Archive,
+    ids: &[u32],
+    stage: &Stage,
+    password: Option<&str>,
+    c: &Control,
+) -> Result<()> {
+    let mut items = Vec::new();
+    let mut total = 0_u64;
+    for (i, &id) in ids.iter().enumerate() {
+        if i % 256 == 0 {
+            c.check()?;
+        }
+        let e = &archive.entries[id as usize];
+        if e.dir() {
+            continue;
+        }
+        let bytes = e
+            .size
+            .ok_or_else(|| Error::new(Code::Limit, "展开大小未知，无法安全提取").at(&e.path))?;
+        total = total
+            .checked_add(bytes)
+            .filter(|v| *v <= 1_u64 << 40)
+            .ok_or_else(|| {
+                Error::new(Code::Limit, "单次展开上限为 1 TiB，请减少选择范围").at(&archive.path)
+            })?;
+        items.push(FileItem {
+            index: id,
+            dir: false,
+            path: e.path.clone(),
+            size: bytes,
+            disk: stage.path().join(id.to_string()),
+            mtime: e.modified.unwrap_or(0),
+            source_id: 0,
+            source_change: None,
+        });
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    items.sort_unstable_by_key(|v| v.index);
+    check_space(stage.path(), total)?;
+    archive.check_source()?;
+    c.stage("解压并校验", Some(total))?;
+    Run {
+        mode: Mode::Extract,
+        format: archive.format,
+        parts: &archive.parts,
+        stamps: &archive.stamps,
+        test_entries: &[],
+        items: &items,
+        password,
+        output: None,
+        stage: Some(stage),
+        settings: None,
+    }
+    .execute(c)?;
+    for it in &items {
+        c.check()?;
+        let owned = stage.open_owned(&it.disk, it.mtime > 0)?;
+        let m = owned.metadata().map_err(|e| Error::io(e, &it.disk))?;
+        if !m.is_file() || m.len() != it.size {
+            return Err(Error::new(Code::Corrupt, "展开长度与索引不符").at(&it.path));
+        }
+        if it.mtime > 0 {
+            let time = filetime::FileTime::from_unix_time(
+                (it.mtime / 10000000) as i64 - 11644473600,
+                ((it.mtime % 10000000) * 100) as u32,
+            );
+            owned.set_modified(time.into())?;
+        }
+        drop(owned);
+        stage.seal(&it.disk)?;
+    }
+    archive.check_source()
+}
+pub fn extract(
+    archive: &Archive,
+    req: &ExtractRequest,
+    password: Option<&str>,
+    c: &Control,
+) -> Result<Report> {
+    c.stage("检查输出映射", None)?;
+    let mapped = map_with_control(archive, &req.selection, Some(c))?;
+    if password.is_none()
+        && (archive.header_encrypted
+            || mapped
+                .iter()
+                .any(|m| archive.entries[m.index as usize].encrypted))
+    {
+        return Err(
+            Error::new(Code::PasswordRequired, "所选条目需要密码，请输入后重试").at(&archive.path),
+        );
+    }
+    let root = normal(&req.dest)?;
+    archive.check_source()?;
+    let base = nearest(&root)?;
+    let _guard = DirGuard::take(&base, false)?;
+    let mut report = Report {
+        warnings: archive.warnings,
+        ..Default::default()
+    };
+    // A pending decision may follow successful skips. Carry those decisions
+    // into all later error paths, including preflight and staging cancellation.
+    let result = (|| {
+        let output = resolve(archive, &root, &mapped, req.conflict, c, &mut report)?;
+        let ids = output.iter().filter_map(|v| v.id).collect::<Vec<_>>();
+        Stage::write(&base, |stage| {
+            unpack(archive, &ids, stage, password, c)?;
+            c.stage("复核交付目标", Some(output.len() as u64))?;
+            for (pos, d) in output.iter().enumerate() {
+                c.update(|p| {
+                    p.item.clone_from(&d.relative);
+                    p.done = pos as u64;
+                    p.items = pos as u64;
+                })?;
+                if let Err(e) = d.recheck() {
+                    report.failed.push(d.relative.clone());
+                    return Err(e);
+                }
+            }
+            c.stage("提交文件", Some(output.len() as u64))?;
+            c.check()?;
+            archive.check_source()?;
+            let _root_guard = DirGuard::take(&root, true)?;
+            for (pos, d) in output.iter().enumerate() {
+                let backup = stage.path().join(format!("saved-{pos}"));
+                let mut action = || -> Result<()> {
+                    c.update(|p| {
+                        p.item = d.relative.clone();
+                        p.done = pos as u64;
+                        p.items = pos as u64;
+                    })?;
+                    if d.dir {
+                        let directory = DirGuard::take(&d.out, true)?;
+                        if d.id.is_none() && directory.created_leaf {
+                            report.created_parents.push(d.relative.clone());
+                        }
+                    } else {
+                        let _parents = DirGuard::take(d.out.parent().unwrap(), false)?;
+                        let temp = stage.path().join(d.id.unwrap().to_string());
+                        if let Some(old) = &d.old {
+                            stage.swap(&temp, &d.out, old, &backup)?;
+                        } else {
+                            stage.publish(&temp, &d.out)?;
+                        }
+                    }
+                    Ok(())
+                };
+                if let Err(err) = action() {
+                    if err.code != Code::Cancelled {
+                        report.failed.push(d.relative.clone());
+                    }
+                    return Err(err);
+                }
+                if d.id.is_some() {
+                    report.completed.push(d.relative.clone());
+                    if let Some(from) = &d.rename {
+                        report.renamed.push((from.clone(), d.relative.clone()));
+                    }
+                }
+            }
+            Ok(std::mem::take(&mut report))
+        })
+    })();
+    result.map_err(|mut err| {
+        if err.partial.is_none()
+            && (report.has_output() || !report.skipped.is_empty() || !report.failed.is_empty())
+        {
+            err.partial = Some(Box::new(report));
+        }
+        err.space_at(&root)
+    })
+}

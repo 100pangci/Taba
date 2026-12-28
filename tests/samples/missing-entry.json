@@ -1,0 +1,11 @@
+{
+  "command": "extract",
+  "data": null,
+  "error": {
+    "code": "missing_entry",
+    "message": "起点下没有此条目，请使用完整相对名称",
+    "path": "不存在.inf"
+  },
+  "schema_version": 1,
+  "status": "error"
+}

@@ -1,0 +1,2 @@
+{"binary": "b2fae50f6dc3cd1ad2e866c159781a8c363b62d364eefca11b9de1166eab3853", "format": "text", "entries": 100000, "milliseconds": 476.3, "peak_bytes": 289792000, "stdout_bytes": 3200081}
+{"binary": "b2fae50f6dc3cd1ad2e866c159781a8c363b62d364eefca11b9de1166eab3853", "format": "json", "entries": 100000, "milliseconds": 698.2, "peak_bytes": 490311680, "stdout_bytes": 23189180}

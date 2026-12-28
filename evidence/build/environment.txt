@@ -1,0 +1,13 @@
+rustc 1.101.0 (4fe83d837 2026-12-22)
+binary: rustc
+commit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25
+commit-date: 2026-12-22
+host: x86_64-pc-windows-msvc
+release: 1.101.0
+LLVM version: 23.1.8
+cargo 1.101.0 (6b5fa4792 2026-12-16)
+Python 3.11.11
+bsdtar 3.8.9 - libarchive 3.8.9 zlib/1.2.13.1-motley liblzma/5.8.3 bz2lib/1.0.8 libzstd/1.5.7 cng/2.0 libb2/bundled 
+PowerShell 7.6.9
+Microsoft Windows NT 10.0.26200.0
+Cargo.lock SHA256 3D1F92356045E3923F84DE64F4CB3A8212B3E79D483EAE8A352338DA6EF4D68E

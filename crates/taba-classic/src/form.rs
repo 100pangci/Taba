@@ -1,0 +1,485 @@
+use crate::*;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+#[derive(Default, Clone)]
+pub struct Editor {
+    pub text: Secret,
+    pub caret: usize,
+    pub anchor: usize,
+    pub secret: bool,
+}
+impl Editor {
+    pub fn new(value: impl Into<String>, secret: bool) -> Self {
+        let text = Secret::new(value.into());
+        Self {
+            caret: text.len(),
+            anchor: 0,
+            text,
+            secret,
+        }
+    }
+    pub fn set(&mut self, s: impl Into<String>) {
+        *self = Self::new(s, self.secret);
+    }
+    pub fn selection(&self) -> std::ops::Range<usize> {
+        self.caret.min(self.anchor)..self.caret.max(self.anchor)
+    }
+    pub fn select(&mut self) {
+        self.anchor = 0;
+        self.caret = self.text.len()
+    }
+    pub fn copy(&self) -> Option<String> {
+        (!self.secret && self.caret != self.anchor).then(|| self.text[self.selection()].to_owned())
+    }
+    pub fn insert(&mut self, value: &str) {
+        let cleaned = Secret::new(
+            value
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(32767)
+                .collect(),
+        );
+        let range = self.selection();
+        if self.text.len() - range.len() + cleaned.len() > 131072 {
+            return;
+        }
+        self.caret = range.start + cleaned.len();
+        self.anchor = self.caret;
+        self.text.replace_range(range, &cleaned);
+    }
+    pub fn move_to(&mut self, position: usize, shift: bool) {
+        self.caret = position;
+        if !shift {
+            self.anchor = position;
+        }
+    }
+    pub fn key(&mut self, key: &str) {
+        let shift = key.starts_with("shift-");
+        let left = self.text[..self.caret]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        let right = self.text[self.caret..]
+            .graphemes(true)
+            .next()
+            .map_or(self.text.len(), |g| self.caret + g.len());
+        match key.trim_start_matches("shift-") {
+            "left" => self.move_to(left, shift),
+            "right" => self.move_to(right, shift),
+            "home" => self.move_to(0, shift),
+            "end" => self.move_to(self.text.len(), shift),
+            "ctrl-a" => self.select(),
+            "backspace" | "delete" => {
+                if self.anchor == self.caret {
+                    self.anchor = if key == "delete" { right } else { left };
+                }
+                self.insert("");
+            }
+            _ => (),
+        }
+    }
+    pub fn byte_for_cell(&self, cell: usize, show: bool) -> usize {
+        let mut n = 0;
+        for (i, g) in self.text.grapheme_indices(true) {
+            let w = if self.secret && !show { 1 } else { g.width() };
+            if cell < n + w {
+                return if cell - n > w / 2 { i + g.len() } else { i };
+            }
+            n += w;
+        }
+        self.text.len()
+    }
+    pub fn first_cell(&self, width: usize, show: bool) -> usize {
+        let offset = (self.cell_at(self.caret, show) + 1).saturating_sub(width);
+        let mut first = 0;
+        for g in self.text.graphemes(true) {
+            if first >= offset {
+                break;
+            }
+            first += if self.secret && !show { 1 } else { g.width() };
+        }
+        first
+    }
+    pub fn display(&self, show: bool) -> String {
+        if self.secret && !show {
+            "•".repeat(self.text.graphemes(true).count())
+        } else {
+            self.text.to_string()
+        }
+    }
+    pub fn cell_at(&self, byte: usize, show: bool) -> usize {
+        if self.secret && !show {
+            self.text[..byte].graphemes(true).count()
+        } else {
+            self.text[..byte].width()
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Advanced,
+    Apply,
+    Ok,
+    Close,
+    Browse,
+    ChooseFile,
+    Up,
+    Roots,
+    New,
+    Go,
+    OpenFolder,
+    Skip,
+    Rename,
+    Overwrite,
+    Pause,
+    Resume,
+    Cancel,
+    Quit,
+    Hide,
+    Show,
+    Details,
+    Explain,
+    Expand,
+    Collapse,
+    Copy,
+    Confirm,
+    Clear,
+}
+impl Button {
+    pub(crate) fn enabled(self, phase: Option<Phase>) -> bool {
+        match self {
+            Self::Pause | Self::Resume => {
+                matches!(phase, Some(Phase::Running | Phase::Pausing | Phase::Paused))
+            }
+            Self::Cancel => phase
+                .is_some_and(|p| !p.terminal() && !matches!(p, Phase::Commit | Phase::Cancelling)),
+            _ => true,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Advanced => "字典、分卷与密码…",
+            Self::Apply => "应用",
+            Self::Ok => "确定",
+            Self::Close => "取消",
+            Self::Browse => "浏览…",
+            Self::ChooseFile => "选文件…",
+            Self::Up => "上一级",
+            Self::Roots => "盘符",
+            Self::New => "新建目录",
+            Self::Go => "转到",
+            Self::OpenFolder => "进入",
+            Self::Skip => "跳过",
+            Self::Rename => "自动改名",
+            Self::Overwrite => "覆盖",
+            Self::Pause => "暂停",
+            Self::Resume => "继续",
+            Self::Cancel => "取消任务",
+            Self::Quit => "取消并退出",
+            Self::Hide => "返回列表",
+            Self::Show => "显示密码",
+            Self::Details => "详情",
+            Self::Explain => "错误详情",
+            Self::Expand => "展开清单",
+            Self::Collapse => "收起清单",
+            Self::Copy => "复制",
+            Self::Confirm => "确认删除",
+            Self::Clear => "清空",
+        }
+    }
+}
+#[derive(Clone)]
+pub enum Value {
+    Edit(Editor),
+    Option(Vec<String>, usize),
+    Check(bool),
+    Link(Button),
+    Line(String),
+}
+#[derive(Clone)]
+pub struct Field {
+    pub id: &'static str,
+    pub label: String,
+    pub value: Value,
+    pub disabled: Option<&'static str>,
+}
+impl Field {
+    pub fn text(id: &'static str, label: &str, v: impl Into<String>) -> Self {
+        Self {
+            id,
+            disabled: None,
+            label: label.into(),
+            value: Value::Edit(Editor::new(v, false)),
+        }
+    }
+    pub fn password(id: &'static str, label: &str) -> Self {
+        Self {
+            id,
+            disabled: None,
+            label: label.into(),
+            value: Value::Edit(Editor::new("", true)),
+        }
+    }
+    pub fn choice(
+        id: &'static str,
+        label: &str,
+        choices: impl IntoIterator<Item = impl Into<String>>,
+        n: usize,
+    ) -> Self {
+        Self {
+            id,
+            disabled: None,
+            label: label.into(),
+            value: Value::Option(choices.into_iter().map(Into::into).collect(), n),
+        }
+    }
+    pub fn check(id: &'static str, label: &str, v: bool) -> Self {
+        Self {
+            id,
+            disabled: None,
+            label: label.into(),
+            value: Value::Check(v),
+        }
+    }
+    pub fn link(id: &'static str, b: Button) -> Self {
+        Self {
+            id,
+            disabled: None,
+            label: b.name().into(),
+            value: Value::Link(b),
+        }
+    }
+    pub fn line(id: &'static str, label: &str, value: impl Into<String>) -> Self {
+        Self {
+            id,
+            disabled: None,
+            label: label.into(),
+            value: Value::Line(value.into()),
+        }
+    }
+    pub fn editor(&mut self) -> Option<&mut Editor> {
+        if self.disabled.is_some() {
+            return None;
+        }
+        if let Value::Edit(v) = &mut self.value {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn index(&self) -> usize {
+        match self.value {
+            Value::Option(_, v) => v,
+            Value::Check(v) => usize::from(v),
+            _ => 0,
+        }
+    }
+    pub fn render(&self, show: bool) -> String {
+        match &self.value {
+            Value::Edit(v) => v.display(show),
+            Value::Option(opts, n) => format!("‹ {} ›", opts[*n]),
+            Value::Check(v) => format!("[{}] {}", if *v { "x" } else { " " }, self.label),
+            Value::Link(b) => b.name().into(),
+            Value::Line(text) => text.clone(),
+        }
+    }
+}
+pub enum Sheet {
+    Message,
+    Help,
+    Open,
+    Directory {
+        dir: PathBuf,
+        paths: Vec<PathBuf>,
+    },
+    NewDir,
+    Find,
+    Extract {
+        arc: Arc<Archive>,
+        scopes: Vec<ExtractionScope>,
+    },
+    Progress,
+    Reading(u64),
+    Details,
+    Conflict,
+    ConfirmOverwrite,
+    Password {
+        job: bool,
+    },
+    Exit,
+    ReviewExit,
+    Preview,
+    Tasks,
+    History,
+    Settings,
+    Layout,
+    Add {
+        sources: Vec<PathBuf>,
+    },
+    Advanced,
+    Delete {
+        arc: Arc<Archive>,
+        req: DeleteRequest,
+        summary: usize,
+        hidden: Vec<String>,
+    },
+    Confirm,
+}
+pub struct Dialog {
+    /// Captured when the form opens. A background navigation cannot change
+    /// how relative destination names are resolved at submission.
+    pub directory: PathBuf,
+    pub token: u64,
+    pub title: String,
+    pub sheet: Sheet,
+    pub lines: Vec<String>,
+    pub fields: Vec<Field>,
+    pub buttons: Vec<Button>,
+    pub focus: usize,
+    pub top: usize,
+    pub show: bool,
+    pub error: String,
+    pub chosen: usize,
+    pub browse_key: &'static str,
+    pub continuation: Option<(Control, Option<Secret>)>,
+    pub(crate) previewed: Option<usize>,
+    pub(crate) mapping_read: Option<crate::range::MappingRead>,
+    pub options: Option<usize>,
+    pub option_cursor: usize,
+    pub copy_text: Option<String>,
+    pub advanced: Vec<Field>,
+    pub reveal_until: Option<Instant>,
+}
+impl Dialog {
+    pub(crate) fn selectable_records(&self) -> bool {
+        matches!(self.sheet, Sheet::History)
+            || (matches!(self.sheet, Sheet::Tasks) && self.buttons.contains(&Button::Details))
+    }
+    pub(crate) fn wrap_lines(&mut self, terminal: bool) {
+        let width = if terminal { 66 } else { 75 };
+        if !self.lines.iter().any(|line| line.width() > width) {
+            return;
+        }
+        self.lines = std::mem::take(&mut self.lines)
+            .into_iter()
+            .flat_map(|line| {
+                if line.width() > width {
+                    crate::actions::wrap(&line, width)
+                } else {
+                    vec![line]
+                }
+            })
+            .collect();
+    }
+    pub fn new(sheet: Sheet, title: impl Into<String>, buttons: &[Button]) -> Self {
+        Self {
+            directory: PathBuf::new(),
+            token: 0,
+            title: title.into(),
+            sheet,
+            lines: Vec::new(),
+            fields: Vec::new(),
+            buttons: buttons.to_vec(),
+            focus: 0,
+            top: 0,
+            show: false,
+            error: String::new(),
+            chosen: 0,
+            browse_key: "path",
+            continuation: None,
+            previewed: None,
+            mapping_read: None,
+            options: None,
+            option_cursor: 0,
+            copy_text: None,
+            advanced: vec![],
+            reveal_until: None,
+        }
+    }
+    pub fn index(&self, id: &str) -> usize {
+        self.fields
+            .iter()
+            .find(|v| v.id == id)
+            .map_or(0, |v| v.index())
+    }
+    pub fn get(&self, id: &str) -> &str {
+        self.fields
+            .iter()
+            .find_map(|f| {
+                if f.id == id
+                    && let Value::Edit(v) = &f.value
+                {
+                    Some(v.text.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("")
+    }
+    pub fn set(&mut self, id: &str, s: impl Into<String>) {
+        if let Some(f) = self
+            .fields
+            .iter_mut()
+            .find(|v| v.id == id)
+            .and_then(Field::editor)
+        {
+            f.set(s)
+        }
+    }
+    // The last tab stop is drawn next to a long inline diagnostic. Keep the
+    // existing command row fixed, even on the six-button directory sheet.
+    pub fn has_details(&self) -> bool {
+        self.error.width() > 56
+    }
+    pub fn n(&self) -> usize {
+        self.fields.len() + self.buttons.len() + usize::from(self.has_details())
+    }
+    pub fn focus_button(&mut self, b: Button) {
+        if let Some(i) = self.buttons.iter().position(|v| *v == b) {
+            self.focus = self.fields.len() + i;
+        }
+    }
+    pub fn button(&self) -> Option<Button> {
+        if self.focus == self.fields.len() + self.buttons.len() && self.has_details() {
+            return Some(Button::Explain);
+        }
+        self.focus
+            .checked_sub(self.fields.len())
+            .and_then(|i| self.buttons.get(i).copied())
+    }
+    pub fn tab(&mut self, delta: isize) {
+        for _ in 0..self.n() {
+            self.focus = (self.focus as isize + delta).rem_euclid(self.n() as isize) as usize;
+            if self
+                .fields
+                .get(self.focus)
+                .is_none_or(|f| f.disabled.is_none() && !matches!(f.value, Value::Line(_)))
+            {
+                break;
+            }
+        }
+    }
+    pub fn step(&mut self, delta: isize) -> bool {
+        if self
+            .fields
+            .get(self.focus)
+            .is_some_and(|v| v.disabled.is_some())
+        {
+            return false;
+        }
+        match self.fields.get_mut(self.focus).map(|f| &mut f.value) {
+            Some(Value::Option(items, i)) => {
+                *i = (*i as isize + delta).rem_euclid(items.len() as isize) as usize;
+                true
+            }
+            Some(Value::Check(v)) => {
+                *v = !*v;
+                true
+            }
+            _ => false,
+        }
+    }
+    pub fn edit(&mut self) -> Option<&mut Editor> {
+        self.fields.get_mut(self.focus)?.editor()
+    }
+}

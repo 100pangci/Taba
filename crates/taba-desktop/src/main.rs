@@ -1,0 +1,354 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod dialog;
+mod icons;
+mod paint;
+#[cfg(test)]
+mod tests;
+use gpui::{prelude::*, *};
+use gpui_component::input::{InputEvent, InputState};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, Ui};
+
+struct Desktop {
+    ui: Ui,
+    scene: Scene,
+    scale: f32,
+    focus: FocusHandle,
+    icons: Vec<Arc<RenderImage>>,
+    edit: Option<(u64, usize, Entity<InputState>)>,
+    title: String,
+    startup: Option<std::time::Instant>,
+    change: Option<Subscription>,
+}
+impl Desktop {
+    fn new(ui: Ui, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        gpui_component::set_locale("zh-CN");
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut ui = ui;
+        let scene = Scene::build(&mut ui, 1000, 660);
+        let mut view = Self {
+            ui,
+            scene,
+            scale: window.scale_factor(),
+            focus,
+            icons: icons::icons(cx),
+            edit: None,
+            title: String::new(),
+            startup: None,
+            change: None,
+        };
+        view.ui.poll();
+        let keys = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if k.key == "tab"
+                || k.key == "escape"
+                || k.modifiers.control && matches!(k.key.as_str(), "x" | "c" | "insert")
+                || k.modifiers.shift && k.key == "delete"
+            {
+                let _ = keys.update(cx, |view, cx| {
+                    if k.modifiers.control && matches!(k.key.as_str(), "x" | "c" | "insert")
+                        || k.modifiers.shift && k.key == "delete"
+                    {
+                        if view.ui.editor().is_some_and(|v| v.secret) {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    if view
+                        .edit
+                        .as_ref()
+                        .is_some_and(|(_, _, e)| e.read(cx).is_composing())
+                    {
+                        return;
+                    }
+                    view.pull(cx);
+                    view.ui.key(
+                        if k.key == "escape" {
+                            "escape"
+                        } else if k.modifiers.shift {
+                            "shift-tab"
+                        } else {
+                            "tab"
+                        },
+                        false,
+                    );
+                    view.sync(window, cx);
+                    cx.stop_propagation();
+                });
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                if this
+                    .edit
+                    .as_ref()
+                    .is_none_or(|(_, _, e)| !e.read(cx).is_composing())
+                {
+                    this.pull(cx);
+                }
+                this.ui.focus_lost();
+            }
+        })
+        .detach();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| {
+                this.ui.request_exit();
+                cx.notify();
+                this.ui.exit
+            })
+            .unwrap_or(true)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let mut delay = 8;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        delay = if this.ui.busy() {
+                            50
+                        } else if this.ui.is_loading() || this.ui.mapping_pending() {
+                            12
+                        } else {
+                            85
+                        };
+                        if this.ui.poll() {
+                            this.sync(window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        view
+    }
+    fn pull(&mut self, cx: &App) {
+        if let Some((serial, i, state)) = &self.edit
+            && *serial == self.ui.serial
+            && self.ui.dialogs.last().map_or(0, |d| d.focus) == *i
+            && let Some(ed) = self.ui.editor()
+        {
+            let text = state.read(cx).value();
+            if text.as_ref() != ed.text.as_str() {
+                ed.set(text.chars().filter(|c| !c.is_control()).collect::<String>());
+                self.ui.changed();
+            }
+        }
+    }
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ui.exit {
+            window.remove_window();
+            return;
+        }
+        if let Some(text) = self.ui.clipboard.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        // Headless GPUI tests supply the result at the OS picker boundary.
+        if !cfg!(test)
+            && let Some(kind) = self.ui.native.take()
+        {
+            let file = kind == PlatformRequest::File;
+            let Some(form) = self.ui.dialogs.last() else {
+                return;
+            };
+            let start = form.directory.join(form.get(form.browse_key));
+            let token = form.token;
+            let owner = dialog::parent(window);
+            let receiver = cx
+                .background_executor()
+                .spawn(async move { dialog::choose(file, start, owner) });
+            cx.spawn_in(window, async move |this, cx| {
+                let response = receiver.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.ui.dialogs.last().is_none_or(|d| d.token != token) {
+                        return;
+                    }
+                    match response {
+                        Ok(path) => this.ui.finish_native(path),
+                        _ => this.ui.fail(taba_core::Error::invalid(
+                            "系统选择器打开失败，可直接填写路径",
+                        )),
+                    }
+                    this.sync(window, cx);
+                });
+            })
+            .detach();
+        }
+        let serial = self.ui.serial;
+        let index = self.ui.dialogs.last().map_or(0, |d| d.focus);
+        let show = self.ui.dialogs.last().is_some_and(|d| d.show);
+        if let Some(ed) = self.ui.editor() {
+            if self
+                .edit
+                .as_ref()
+                .is_none_or(|(s, i, _)| *s != serial || *i != index)
+            {
+                let state = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(ed.secret && !show)
+                        .context_menu(!ed.secret || !show)
+                });
+                state.update(cx, |input, cx| {
+                    input.set_value(ed.text.to_string(), window, cx);
+                    input.focus(window, cx);
+                    input.select_all(window, cx)
+                });
+                self.change = Some(cx.subscribe_in(
+                    &state,
+                    window,
+                    |this, field, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Change)
+                            && !field.read(cx).is_composing()
+                            && this.edit.as_ref().is_some_and(|(_, _, s)| s == field)
+                        {
+                            this.pull(cx);
+                            cx.notify();
+                        }
+                    },
+                ));
+                self.edit = Some((serial, index, state));
+            } else if let Some((_, _, state)) = &self.edit
+                && !state.read(cx).focus_handle(cx).is_focused(window)
+                && !state.read(cx).is_composing()
+            {
+                // A click on the current field's label can blur GPUI's child
+                // input without changing the controller's logical field.
+                // Restore the existing editor and its selection, not its value.
+                state.update(cx, |input, cx| input.focus(window, cx));
+            }
+        } else {
+            self.edit = None;
+            self.change = None;
+            if !self.focus.is_focused(window) {
+                self.focus.focus(window, cx)
+            }
+        }
+        cx.notify();
+    }
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        let code = key.key.to_ascii_lowercase();
+        // GPUI still dispatches the captured KeyDown after an interceptor
+        // stops the key binding phase. Tab and Escape were handled above.
+        if matches!(code.as_str(), "tab" | "escape") {
+            return;
+        }
+        let m = key.modifiers;
+        let prefix = if m.control {
+            "ctrl-"
+        } else if m.alt {
+            "alt-"
+        } else if m.shift {
+            "shift-"
+        } else {
+            ""
+        };
+        let k = format!("{prefix}{code}");
+        if let Some((_, _, input)) = &self.edit {
+            if input.read(cx).is_composing() {
+                return;
+            }
+            if matches!(k.as_str(), "ctrl-c" | "ctrl-x")
+                && self.ui.editor().is_some_and(|e| e.secret)
+            {
+                cx.stop_propagation();
+                return;
+            }
+            let history = self.ui.dialogs.is_empty()
+                && self.ui.focus == taba_classic::Focus::Address
+                && matches!(k.as_str(), "down" | "alt-down");
+            if !history && !matches!(k.as_str(), "enter" | "escape" | "tab" | "shift-tab" | "f1") {
+                return;
+            }
+        }
+        self.pull(cx);
+        self.ui.key(&k, e.is_held);
+        self.sync(window, cx);
+        cx.stop_propagation();
+    }
+    fn pointer(
+        &mut self,
+        position: Point<Pixels>,
+        m: Modifiers,
+        e: Pointer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e != Pointer::Move {
+            self.pull(cx);
+        }
+        self.ui.pointer(
+            &self.scene,
+            f32::from(position.x) as i32,
+            f32::from(position.y) as i32,
+            e,
+            Mods {
+                ctrl: m.control,
+                shift: m.shift,
+            },
+        );
+        if self.ui.dirty {
+            self.sync(window, cx)
+        }
+    }
+}
+fn main() {
+    // Opt-in timing for the product binary. It emits no filename or contents.
+    let start = std::time::Instant::now();
+    let measure = std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1")
+        && std::env::args_os().nth(1).is_some();
+    let prefs = Preferences::load();
+    let path = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .or_else(|| prefs.last.clone().filter(|d| d.is_dir()))
+        .or_else(std::env::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    // Begin the read-only initial listing while GPUI brings up the device.
+    // The reader never touches GPUI and delivers its result through Ui::poll.
+    let ui = Ui::new(&path, false, prefs);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    focus: !measure,
+                    window_bounds: Some(WindowBounds::Windowed(rect)),
+                    window_min_size: Some(size(px(780.), px(500.))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    window.set_window_title("Taba");
+                    cx.new(|cx| {
+                        let mut view = Desktop::new(ui, window, cx);
+                        view.startup = measure.then_some(start);
+                        view
+                    })
+                },
+            )
+            .detach_and_log_err(cx);
+            if !measure {
+                cx.activate(true);
+            }
+        })
+}
+
+#[cfg(all(test, windows))]
+mod frames;

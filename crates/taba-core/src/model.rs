@@ -1,0 +1,525 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
+use zeroize::Zeroizing;
+
+pub type Result<T> = std::result::Result<T, Error>;
+pub type Secret = Zeroizing<String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    Usage,
+    MissingEngine,
+    NotFound,
+    Unsupported,
+    InvalidOption,
+    PasswordRequired,
+    WrongPassword,
+    MissingVolume,
+    Corrupt,
+    Permission,
+    Io,
+    Space,
+    Cancelled,
+    Conflict,
+    Changed,
+    UnsafePath,
+    Ambiguous,
+    MissingEntry,
+    Limit,
+    ReadOnly,
+    Internal,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Error {
+    pub code: Code,
+    pub message: String,
+    pub path: Option<String>,
+    #[serde(skip)]
+    pub partial: Option<Box<Report>>,
+}
+impl Error {
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: None,
+            partial: None,
+        }
+    }
+    pub fn at(mut self, p: impl AsRef<Path>) -> Self {
+        self.path = Some(p.as_ref().display().to_string());
+        self
+    }
+    // Same-volume staging directories have normally disappeared by the time
+    // a caller sees the error. Name the actual requested output on that volume.
+    pub(crate) fn space_at(self, target: &Path) -> Self {
+        if self.code == Code::Space {
+            self.at(target)
+        } else {
+            self
+        }
+    }
+    pub fn io(e: io::Error, p: impl AsRef<Path>) -> Self {
+        Self::from(e).at(p)
+    }
+    pub fn cancelled() -> Self {
+        Self::new(Code::Cancelled, "已取消任务")
+    }
+    pub fn conflict(p: impl AsRef<Path>) -> Self {
+        Self::new(
+            Code::Conflict,
+            "目标已存在或已变化，请换名、选择其他目录或取消",
+        )
+        .at(p)
+    }
+    pub fn invalid(m: impl Into<String>) -> Self {
+        Self::new(Code::InvalidOption, m)
+    }
+    pub fn exit_code(&self) -> i32 {
+        if self.code == Code::Cancelled {
+            return 130;
+        }
+        if self
+            .partial
+            .as_ref()
+            .is_some_and(|p| p.has_output() || !p.skipped.is_empty())
+        {
+            return 4;
+        }
+        match self.code {
+            Code::Usage | Code::InvalidOption => 2,
+            Code::Conflict | Code::Changed => 3,
+            _ => 1,
+        }
+    }
+}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        use io::ErrorKind::*;
+        let code = match e.kind() {
+            NotFound => Code::NotFound,
+            PermissionDenied => Code::Permission,
+            AlreadyExists => Code::Conflict,
+            StorageFull => Code::Space,
+            _ => Code::Io,
+        };
+        Self::new(code, e.to_string())
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)?;
+        if let Some(path) = &self.path {
+            write!(f, " · {path}")?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for Error {}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Report {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub warnings: u64,
+    pub completed: Vec<String>,
+    /// New implicit ancestors only. Explicit directory entries stay in completed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub created_parents: Vec<String>,
+    pub skipped: Vec<String>,
+    pub renamed: Vec<(String, String)>,
+    pub failed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<Compression>,
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+impl Report {
+    pub fn has_output(&self) -> bool {
+        !self.completed.is_empty() || !self.created_parents.is_empty()
+    }
+    pub fn is_partial(&self) -> bool {
+        self.warnings != 0 || !self.skipped.is_empty() || !self.failed.is_empty()
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Compression {
+    pub methods: Vec<String>,
+    pub dictionary_limit: Option<u64>,
+    pub encrypted: bool,
+    pub header_encrypted: bool,
+    pub volume_count: usize,
+}
+impl Compression {
+    pub fn describe(&self) -> String {
+        let names = if self.methods.is_empty() {
+            "无非空数据".into()
+        } else {
+            self.methods.join(" / ")
+        };
+        if let Some(v) = self.dictionary_limit {
+            format!("实际方法 {names}，字典上限 {}，小文件可能缩小字典", size(v))
+        } else {
+            format!("实际方法 {names}")
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Format {
+    #[default]
+    #[serde(rename = "zip")]
+    Zip,
+    #[serde(rename = "7z")]
+    Seven,
+    #[serde(rename = "rar")]
+    Rar,
+    #[serde(rename = "rar5")]
+    Rar5,
+}
+/// Declared engine capabilities. All formats here are readable and testable.
+/// Modification still requires the per-archive checks in delete_reason().
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub create: bool,
+    pub delete: bool,
+    pub dictionary: bool,
+    pub volumes: bool,
+    pub header_encryption: bool,
+}
+impl Format {
+    pub fn capabilities(self, level: Level) -> Capabilities {
+        let write = matches!(self, Self::Zip | Self::Seven);
+        let seven = self == Self::Seven;
+        Capabilities {
+            create: write,
+            delete: write,
+            dictionary: seven && level != Level::Store,
+            volumes: seven,
+            header_encryption: seven,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Zip => "ZIP",
+            Self::Seven => "7z",
+            Self::Rar => "RAR",
+            Self::Rar5 => "RAR5",
+        }
+    }
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::Seven => "7z",
+            _ => "rar",
+        }
+    }
+    pub fn writable(self) -> bool {
+        self.capabilities(Level::Normal).create
+    }
+    pub fn for_path(p: &Path) -> Option<Self> {
+        match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "zip" => Some(Self::Zip),
+            "rar" => Some(Self::Rar),
+            "7z" => Some(Self::Seven),
+            ext if ext.len() >= 3
+                && ext.bytes().all(|b| b.is_ascii_digit())
+                && p.file_stem()?
+                    .to_str()?
+                    .to_ascii_lowercase()
+                    .ends_with(".7z") =>
+            {
+                Some(Self::Seven)
+            }
+            _ => None,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Store,
+    Fast,
+    #[default]
+    Normal,
+    Max,
+}
+impl Level {
+    pub fn number(self) -> u32 {
+        match self {
+            Self::Store => 0,
+            Self::Fast => 1,
+            Self::Normal => 5,
+            Self::Max => 9,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Store => "存储",
+            Self::Fast => "快速",
+            Self::Normal => "标准",
+            Self::Max => "最大",
+        }
+    }
+    pub fn method(self, f: Format) -> &'static str {
+        if self == Self::Store {
+            "Copy"
+        } else if f == Format::Seven {
+            "LZMA2"
+        } else {
+            "Deflate"
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Conflict {
+    Ask,
+    #[default]
+    Fail,
+    Skip,
+    Rename,
+    Overwrite,
+}
+impl Conflict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "逐项询问",
+            Self::Fail => "冲突中止",
+            Self::Skip => "跳过",
+            Self::Rename => "自动改名",
+            Self::Overwrite => "覆盖",
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Entry {
+    pub index: u32,
+    pub path: String,
+    pub raw_path: String,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub size: Option<u64>,
+    pub packed_size: Option<u64>,
+    pub modified: Option<u64>,
+    #[serde(skip)]
+    pub created: Option<u64>,
+    #[serde(skip)]
+    pub accessed: Option<u64>,
+    pub crc: Option<String>,
+    pub method: String,
+    pub encrypted: bool,
+    pub link: bool,
+    pub attributes: u32,
+}
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    File,
+    Directory,
+}
+impl Entry {
+    pub fn dir(&self) -> bool {
+        self.kind == Kind::Directory
+    }
+}
+/// Count both explicit members and implied directories before allocating
+/// auxiliary maps. Very deep paths can expand into many long prefix strings.
+#[derive(Default)]
+pub(crate) struct IndexBudget {
+    names: usize,
+    bytes: usize,
+}
+impl IndexBudget {
+    pub(crate) fn path_depth(path: &str) -> Result<()> {
+        if path.split('/').nth(512).is_some() {
+            return Err(Error::new(
+                Code::Limit,
+                "条目路径层级超过 512，请缩短目录层级",
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn charge(&mut self, len: usize) -> Result<()> {
+        self.names = self.names.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(len);
+        if self.names > 2_000_000 || self.bytes > 256 * 1024 * 1024 {
+            return Err(Error::new(
+                Code::Limit,
+                "索引超过 200 万行或名称总长超过 256 MiB，请缩小压缩包规模",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Archive {
+    pub path: PathBuf,
+    pub format: Format,
+    pub parts: Vec<PathBuf>,
+    pub entries: Vec<Entry>,
+    pub header_encrypted: bool,
+    pub warnings: u64,
+    #[serde(skip)]
+    pub metadata_lock: bool,
+    #[serde(skip)]
+    pub stamps: Vec<crate::Stamp>,
+}
+impl Archive {
+    pub fn encrypted(&self) -> bool {
+        self.header_encrypted || self.entries.iter().any(|v| v.encrypted)
+    }
+    pub fn check_source(&self) -> Result<()> {
+        for (path, before) in self.parts.iter().zip(&self.stamps) {
+            if &crate::stamp(path)? != before {
+                return Err(Error::new(Code::Changed, "压缩包已被修改，请刷新后重试").at(path));
+            }
+        }
+        Ok(())
+    }
+    pub fn delete_reason(&self) -> Option<&'static str> {
+        if !self.format.capabilities(Level::Normal).delete {
+            Some("RAR / RAR5 只读")
+        } else if self.encrypted() {
+            Some("加密压缩包禁止删除条目")
+        } else if self.parts.len() != 1 || crate::is_volume(&self.path) {
+            Some("分卷包禁止删除条目")
+        } else if self.warnings != 0 {
+            Some("压缩包有警告，无法保证保留内容")
+        } else if self.metadata_lock {
+            Some("压缩包包含注释或附加数据，无法保证完整保留")
+        } else if self.entries.iter().any(|e| e.link) {
+            Some("包内存在链接，禁止修改")
+        } else if self.stamps.iter().any(|s| s.readonly) {
+            Some("压缩包为只读")
+        } else {
+            None
+        }
+    }
+}
+#[derive(Clone, Default)]
+pub struct CreateOptions {
+    pub format: Format,
+    pub level: Level,
+    pub dictionary: Option<u64>,
+    pub volume: Option<u64>,
+    pub password: Option<Secret>,
+    pub encrypt_names: bool,
+}
+impl CreateOptions {
+    pub fn validate(&self, path: &Path) -> Result<()> {
+        let available = self.format.capabilities(self.level);
+        if !available.create {
+            return Err(Error::new(Code::Unsupported, "仅支持创建 ZIP 或 7z"));
+        }
+        if path.extension().is_some() && Format::for_path(path) != Some(self.format)
+            || crate::is_volume(path)
+        {
+            return Err(Error::invalid(format!(
+                "扩展名应为 .{}，请修改文件名",
+                self.format.extension()
+            ))
+            .at(path));
+        }
+        if let Some(d) = self.dictionary {
+            if !available.dictionary {
+                return Err(Error::invalid("自选字典仅适用于 7z 的 LZMA2 方法"));
+            }
+            if !(4096..=134217728).contains(&d) || !d.is_power_of_two() {
+                return Err(Error::invalid("字典应为 4 KiB 至 128 MiB 的 2 次幂"));
+            }
+        }
+        if let Some(v) = self.volume
+            && (!available.volumes || !(1024..=1 << 40).contains(&v))
+        {
+            return Err(Error::invalid("分卷仅适用于 7z，单卷范围 1 KiB 至 1 TiB"));
+        }
+        if self.encrypt_names && (self.password.is_none() || !available.header_encryption) {
+            return Err(Error::invalid("文件名加密需要 7z 格式并设置密码"));
+        }
+        if let Some(p) = &self.password {
+            validate_password(p)?;
+            if self.format == Format::Zip
+                && (p.len() > 99 || !p.bytes().all(|b| (32..127).contains(&b)))
+            {
+                return Err(Error::invalid(
+                    "ZIP AES 密码限 1–99 个可打印 ASCII 字符，中文密码请使用 7z",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+pub fn validate_password(p: &str) -> Result<()> {
+    if p.is_empty() || p.contains(['\0', '\r', '\n']) || p.encode_utf16().count() > 1024 {
+        return Err(Error::invalid(
+            "密码限 1–1024 个 UTF-16 单元，不能含空字符或换行",
+        ));
+    }
+    Ok(())
+}
+pub fn parse_size(v: &str) -> Result<u64> {
+    let s = v.trim();
+    let n = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (digits, unit) = s.split_at(n);
+    let mul = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kib" => 1024,
+        "m" | "mib" => 1 << 20,
+        "g" | "gib" => 1 << 30,
+        _ => return Err(Error::invalid("容量单位应为 B、KiB、MiB 或 GiB")),
+    };
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(mul))
+        .filter(|v| *v > 0)
+        .ok_or_else(|| Error::invalid("容量须为正整数且不能溢出"))
+}
+pub fn size(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut i = 0;
+    let mut v = n as f64;
+    while v >= 1024. && i + 1 < UNITS.len() {
+        v /= 1024.;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+pub fn safe_text(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+                '�'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+pub fn timestamp(v: u64) -> String {
+    let secs = (v / 10_000_000) as i64 - 11_644_473_600;
+    let Ok(date) = time::OffsetDateTime::from_unix_timestamp(secs) else {
+        return "–".into();
+    };
+    static OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+    let t =
+        date.to_offset(*OFFSET.get_or_init(|| {
+            time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+        }));
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute()
+    )
+}

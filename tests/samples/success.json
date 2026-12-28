@@ -1,0 +1,15 @@
+{
+  "command": "extract",
+  "data": {
+    "completed": [
+      "打印机.cat",
+      "打印机.inf"
+    ],
+    "failed": [],
+    "renamed": [],
+    "skipped": []
+  },
+  "error": null,
+  "schema_version": 1,
+  "status": "ok"
+}

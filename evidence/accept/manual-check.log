@@ -1,0 +1,4 @@
+Taba | python scripts/test_manual.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe
+文件核对器自测通过。正确产物四组，拒绝缺件、ARM64 误选、多余目录、遗漏空目录、错内容、删除不符及缺卷。
+隔离 CLI 样本，仅验证核对器。未操纵窗口，未计作实机输入。
+exit=0 elapsed_ms=3836

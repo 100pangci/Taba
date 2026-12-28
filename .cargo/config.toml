@@ -1,0 +1,10 @@
+[build]
+jobs = 5
+
+[net]
+retry = 4
+
+# Ship both MSVC programs without a separate Visual C++ runtime installation.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+

@@ -1,0 +1,116 @@
+# Taba 构建与复验手册
+
+普通使用只需解开完整便携 ZIP，参见[上手说明](../README.md)。本手册的命令需从源码根目录运行。全部写入测试都使用本项目的 `qa`，不要拿真实下载或现有压缩包试验。合成的 INF 与 CAT 均为无害文字，禁止运行或安装。
+
+## 一键构建与自动化
+
+准备 Windows 11 x64、Visual Studio 2022 的 MSVC C++ x64 和 Windows SDK、Rustup、PowerShell 7.3+、Python 3.11+、系统 tar.exe 和可用的 D3D11。测试依赖仅安装到项目。首次完整构建会下载 Rust 依赖并占用较多磁盘，请预留数十 GB。
+
+```powershell
+python -m pip install --target .work/py -r scripts/requirements.txt
+pwsh -NoProfile -File scripts/build.ps1
+pwsh -NoProfile -File scripts/package.ps1
+pwsh -NoProfile -File scripts/accept.ps1
+python scripts/evidence.py verify
+```
+
+每一行都应返回 0。若引擎文件缺失，先运行 `pwsh -NoProfile -File scripts/backend.ps1` 获取并校验官方版本。构建脚本固定 Rust 1.101.0，有项目内工具链时优先使用。手动执行 Cargo 可先在当前 PowerShell 进程设置 `$env:RUSTUP_HOME = (Resolve-Path .work/rustup).Path`。无需修改全局 PATH。无图形设备时可选 `build.ps1 -SkipRender` 和 `accept.ps1 -SkipDesktopProbe`，在报告中注明跳过项。
+
+构建阶段依次执行以下九项检查，日志及依赖树在 `evidence/build`。测试程序有两个环境相关用例，D3D11 离屏绘制由构建脚本另跑，终端异常恢复由验收脚本在 ConPTY 另跑。
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked
+cargo build --release --workspace --locked
+cargo build --release --locked -p taba-console --target-dir target/terminal
+cargo build --release --locked -p taba-console --no-default-features --target-dir target/cli-only
+cargo test --locked -p taba-console --no-default-features
+cargo tree --locked -p taba-console -e normal,build
+cargo tree --locked -p taba-console --no-default-features -e normal,build
+```
+
+打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/Taba-Phase1-windows-x64.zip` 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，另建没有桌面程序和资源的独立终端与精简 CLI 目录。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
+
+- `scripts/evidence.py verify` 重新核对源码与锁文件摘要、成功日志、实际 ZIP 和展开的文件、程序与录屏版本、无输入的录屏事件、跨入口结果和 JSON 契约。构建和验收分别生成 `evidence/build/manifest.json` 与 `evidence/verified.json`。记录用于发现混用或过期的证据，不具备数字签名效力。
+- `scripts/verify.ps1 -Exe <路径>` 单独重放 CLI，精简版另加 `-CliOnly`。只有有意迁移输出契约时才用 `-Samples` 重建三份样例。
+- `scripts/interactive.py <新名称> --exe <路径>` 直接启动 Taba 子进程并发送 Windows ConPTY 输入。记录只含输出，遇到口令回显立即失败。`scripts/terminal_edges.py` 覆盖改变尺寸、粘贴、拖动、混合选择和模式恢复。`scripts/console_probes.py` 在子进程发生真实读写后请求 Ctrl+C 取消。`scripts/task_routes.py` 验证解压及完整性测试暂停前后 Windows 进程读入计数。
+- `scripts/check_crypto.py` 在内存中生成一次性口令，检查错误口令、字典、卷尺寸、缺失中间卷、文件名加密及错误参数。`scripts/check_files.py` 覆盖真实 RAR、RAR5、独立 ZIP 读取、冲突竞争、危险名称、空目录、长路径及 SHA-256。
+- `scripts/disconnect.py` 专门启动独立的 ConPTY 测试宿主和样本进程。模拟 TUI 暂停、CLI 建包和 CLI 解压期间宿主退出，核对无半成品。另强制结束一次本脚本创建的 CLI 测试子进程，检查下次打开时的提示、说明文件预览和直接、递归误打包防护。不会操作其他进程。
+- `scripts/replay.py` 根据已核对的输出事件生成 `evidence/terminal-replay.html`。验收脚本会再次用 `--check` 核对离线页面。可选 `node scripts/test-replay.cjs` 验证章节及逐帧操作。
+- `scripts/range_bench.py <便携版 taba.exe>` 以 `scripts/gpui_data.py` 生成的十万条样本测量三种解压范围的显示时间，检查快速切换至仅当前项及关闭表单后的磁盘状态。
+- `scripts/desktop_bench.py` 用程序内部的 GPUI 首帧回调测新进程，测试窗口不抢焦点且自行关闭。`scripts/bench.py` 从 ConPTY 首次含目标行的输出测时间。两者均不清系统缓存，首次样本与后续中位数分开记录。需要冷启动值时，重启测试机，首次启动同版未预热的 EXE 单测一次并单列结果。
+- `scripts/check_partial.py <便携版 taba.exe>` 在独立 ConPTY 中中断 2400 个短文件的提取，对比两条输入路线的退出核对清单、CLI 退出码 130 及实际内容。`scripts/extra_routes.py <便携版 taba.exe>` 另测日期字段异常、清单展开、同名建包重试及 F8 回看。
+- `scripts/measurements.py` 可按最近一次成功验收更新本地报告量化部分，`--check` 只核对数值。非量化部分记录了这次测试机和物理输入条件，复测其他环境时需另行记录。`scripts/parity.py --check` 核对[命令矩阵](parity.md)。`scripts/notices.py` 从锁文件和依赖树生成第三方说明。
+
+## 为四条实机路线准备独立副本
+
+```powershell
+$root = & .\scripts\manual.ps1 -Prepare
+$run = Split-Path -Leaf $root
+$bin = Join-Path $root '中文 便携'
+& "$bin\taba-desktop.exe" "$root\gui-mouse"
+& "$bin\taba-desktop.exe" "$root\gui-keys"
+& "$bin\taba.exe" tui "$root\tui-mouse"
+& "$bin\taba.exe" tui "$root\tui-keys"
+```
+
+后四行分别启动，完成一路后再启动下一路。Windows Terminal 先设置标签页大小到 80 × 24，另用宽屏重试，不改全局配置。启动后鼠标路线只可敲自由文本，键盘路线只用键盘。一次需要快捷键或鼠标补救就将该路线记为未通过，记录版本、宿主、DPI、实际收到的输入、选区、目录与证据。录屏和截图避开口令、隐私路径及其他窗口。
+
+### 1　只取驱动文件
+
+| 路线 | 完整操作 |
+| --- | --- |
+| GUI 鼠标 | 双击打印机驱动.zip、Drivers、x64，点标记列勾 CAT 与 INF，右击已勾行 → 解压到 → 浏览，在系统选择器点“输出”后确认，核对范围后点确定。关闭摘要，点三次上一级。 |
+| GUI 全键盘 | Ctrl+O 输入打印机驱动.zip，Enter。用方向键、Enter 进入 Drivers 和 x64。Space 勾 CAT，下移，Space 勾 INF，Alt+E，Tab 到浏览并 Enter。系统选择器用方向键和 Tab 到“输出”，确认后 Enter。关闭摘要，Backspace 三次。 |
+| TUI 鼠标 | 双击同一条路径，滚轮滚动，勾相同两行。点右键菜单或工具栏解压到，点浏览、输出、确定，复核再点确定。关闭摘要并逐级返回。 |
+| TUI 全键盘 | 用方向键、Enter、Space 导航和勾选，F6，Tab、Enter 打开浏览。选择输出后 Space、Enter，关闭摘要并返回。再用 m → 选项关闭捕获，限 m、方向键、Tab、Space、Enter 和 Esc，重做并选“第二次”。通过 m → 文件 → 上一级逐层返回。 |
+
+从地址栏点“历史”或按 Alt+↓，选刚访问过的包内 x64 路径。确认只填入地址，点击转到或按 Enter 才切换。用 Ctrl+L 或点地址栏输一段草稿，点历史或按 ↓，取消后核对草稿，再取消编辑。返回时原包应仍获定位，再次进入应恢复仍有效的标记和滚动位置。分别核查四个“输出”仅有 CAT、INF，大小和 SHA-256 匹配 `expected.json`。不可出现子目录或 ARM64 的内容。
+
+### 2　给同事打包
+
+在每路根目录清空标记，勾“素材”目录和旁边“说明.txt”。用添加按钮或 Alt+A 检查建议名为当前文件夹名，第一次创建 ZIP，第二次选择 7z，观察扩展名。确认后核对自动定位，依次测试、查看信息、打开，再返回。键盘用 F7、Alt+Enter 和 Enter。分别完整解出到新目录，与原始“素材”、说明文件按相对路径、文件内容和空目录比较。重用包名应被拒绝，允许改名或返回。
+
+### 3　递归查找与定位
+
+打开大型.zip，用表头或 Tab 到表头再按 Enter 排序，滚轮或 PgDn、End 滚动。查找“目标说明”，确认结果是 `资料/日本語/目标说明.txt`。预览、翻页、复制，关闭后选择命令 → 定位所在目录。仅勾该文件，浏览中新建“定位提取”，输出根部只有目标文件。重开大包，在索引和查找期间分别切到另一目录，等待完成后确认迟到消息没有改变位置。用工具菜单过滤、全选、反选、范围起止，检查筛选不可见项没有写入。
+
+### 4　取消、修改、密码和冲突
+
+1. 记下删除副本.zip 的 SHA-256。进入 x64，勾 INF。请求删除，第二次确认用默认取消返回，取消第一层后核对原件哈希。重新申请，两次主动选删除。验证只有 x64 INF 消失，ARM64 同名文件与其他条目不变。不要对原始驱动包操作。
+2. 选随机数据.bin，添加为 7z，进入“字典、分卷与密码”。选 1 MiB 字典、自定义 8 MiB 分卷，输入两次临时口令并加密文件名。暂停后等“已暂停”，记录读写量，等待 1 秒核对不再增加，继续到完成。应有至少三卷，非末卷各 8 MiB。
+3. 打开首卷，试一次错密再重试正确密码。整包测试。解到已有随机数据.bin 的路线根目录，选择自动改名并核对两个文件哈希。另试跳过、冲突取消和应用到后续。为缺卷分支事先复制一组卷到新的测试子目录，只省略第二卷，打开首卷检查明确提示。补齐后重试。自动化使用进程内临时密码，退出后不保存，手工分支请使用本次新建的卷。
+4. 再添加为中断试验.zip，暂停后取消，核查无成功产物，原件哈希未变。测试活动任务退出时的返回和取消并等待。鼠标用任务入口和按钮，键盘用 F8、Tab、方向键、Enter、Esc。中途关闭下拉或目录选择器必须保留父表单。
+
+### 5　脚本与交叉打开
+
+```powershell
+pwsh -NoProfile -File scripts/verify.ps1 -Exe "$bin\taba.exe" -Run "$run-cli"
+$pair = Get-Content -LiteralPath "$root\expected.json" -Raw | ConvertFrom-Json -AsHashtable
+foreach ($way in 'gui-mouse','gui-keys','tui-mouse','tui-keys') {
+    $out = "$root\$way\输出"
+    if (@(Get-ChildItem -LiteralPath $out -Force).Count -ne 2) { throw "额外条目 $way" }
+    foreach ($n in $pair.Keys) {
+        if ((Get-FileHash -LiteralPath "$out\$n").Hash -ne $pair[$n]) { throw "内容不一致 $way $n" }
+    }
+}
+```
+
+**按场景核对产物。** 在测试结束后用下面的命令核对。只完成部分场景时指定路线和场景号。脚本只检查磁盘结果，不能证明使用了哪种输入方式。若要换版本，请准备新目录。
+
+```powershell
+.\scripts\manual.ps1 -Check -Run $run -Route gui-mouse -Scenario 1
+.\scripts\manual.ps1 -Check -Run $run
+```
+
+核对器使用本次便携包的 CLI，按约定路径查验两件驱动、基础键重跑、两种格式的建议包名、空目录和全部文件哈希、定位后的单件、删除副本、连续卷及冲突改名内容。请保留默认名称 `随机数据.7z.001` 与 `随机数据 (1).bin`。加密卷只检查卷号、长度与无密码列举时的错误。字典、错密重试、暂停是否停止、取消前后的状态与输入证据仍须单独记录。核对结果在本次样本目录的 `文件核对-*.json`，不保存密码。
+
+在两个界面打开 `qa/<运行名>-cli/cli/交付.zip` 与 `交付.7z`、测试并解压。用 CLI 列举、测试、解出四条路线创建的包。空目录要单独核对，压缩包自身的二进制不要求一致。
+
+## 输入与显示追加清单
+
+- 两端各用鼠标与键盘完成右键或操作菜单、全选、反选、范围、单列显隐、调整列宽、重置、地址输入与错误恢复、历史、设置、帮助、子弹窗取消和退出。GUI 测 1000 × 660、800 × 520、最大化与中文输入法组合确认，记录实际 DPI。系统文件夹选择器取消后重新打开。
+- 终端测试按键重复、拖出按钮后释放、菜单覆盖、最后一行、缩放至小于 80 × 24 再恢复、`é-😀.txt` 与日文行。从帮助菜单或 F1 查看窗口尺寸和本次会话的按下/松开计数。记录右击一行前后右键的两个数字。只有两个数字都增长才是一次完整事件。用“操作”打开菜单不应增加右键计数。右键由宿主截获时记为该分支未收到事件，另点“操作”。混合路线先用键盘标一行，鼠标勾另一行，F6 后鼠标确认，只能写出两项。
+- 在可复制字段中测试 Ctrl+A、Ctrl+C 和粘贴。口令框不得复制。空闲用 q、F10、Ctrl+C 分别退出，检查主屏、光标、回显、滚动和宿主鼠标选择。在任务运行、暂停、等待冲突和密码时分别取消。打开 10 万条目 ZIP 时点任务或按 F8，取消读取后核对上一个视图，再看任务历史。试选覆盖，先用默认动作返回，验证原文件未改，主动确认后比对哈希。从 F8 的历史列表里单击上一条记录或按 ↓ 和 Enter，查看并复制详情，关闭后核对选中行。另用普通 7z 副本重复包内删除流程，目录后代超过 5 项时核对展开和收起，用 ZIP 的设置密码、确认不一致、修正、错密重试、预览和选取解压检查 AES 往返。不要通过系统任务管理器强制终止来替代正常退出测试。
+

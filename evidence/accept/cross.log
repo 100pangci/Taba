@@ -1,0 +1,13 @@
+Taba | python -u scripts/cross.py cross-ef2f24e1 --exe qa/便携 验收 ef2f24e1/完整 Taba/taba.exe --record
+x64 选取集合和 SHA-256 一致 ['cli', 'gpui-mouse', 'gpui-keys', 'tui-mouse', 'tui-keys', 'tui-basic']
+cli.zip → gpui-keys, gpui-mouse, tui, cli 4 条路径一致
+cli.7z → gpui-keys, gpui-mouse, tui, cli 4 条路径一致
+tui-mouse.zip → gpui-keys, gpui-mouse, cli 12 条路径一致
+tui-mouse.7z → gpui-keys, gpui-mouse, cli 12 条路径一致
+tui-keys.zip → gpui-keys, gpui-mouse, cli 12 条路径一致
+tui-keys.7z → gpui-keys, gpui-mouse, cli 12 条路径一致
+gpui-mouse.zip → tui, cli 12 条路径一致
+gpui-mouse.7z → tui, cli 12 条路径一致
+gpui-keys.zip → tui, cli 12 条路径一致
+gpui-keys.7z → tui, cli 12 条路径一致
+exit=0 elapsed_ms=6716

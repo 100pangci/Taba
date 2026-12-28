@@ -1,0 +1,35 @@
+[package]
+name = "taba-console"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "taba"
+path = "src/main.rs"
+
+[features]
+default = ["tui"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:taba-classic", "dep:unicode-segmentation", "dep:unicode-width"]
+
+[dependencies]
+taba-core.workspace = true
+taba-classic = { workspace = true, optional = true }
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+ctrlc = "3"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"], optional = true }
+crossterm = { version = "0.29", optional = true }
+unicode-segmentation = { workspace = true, optional = true }
+unicode-width = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0.12"

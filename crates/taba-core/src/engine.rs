@@ -1,0 +1,475 @@
+//! 7-Zip never chooses a destination. It receives numbered staging files and exact indices.
+use crate::*;
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+pub fn backend_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("engine/7z.dll")))
+        .unwrap_or_default()
+}
+#[derive(Default)]
+pub(crate) struct FileItem {
+    pub disk: PathBuf,
+    pub path: String,
+    pub size: u64,
+    pub mtime: u64,
+    pub source_id: u128,
+    pub source_change: Option<i64>,
+    pub index: u32,
+    pub dir: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Mode {
+    List,
+    Extract,
+    Test,
+    Create,
+    Retain,
+}
+pub(crate) struct Run<'a> {
+    pub mode: Mode,
+    pub format: Format,
+    pub parts: &'a [PathBuf],
+    pub stamps: &'a [Stamp],
+    pub test_entries: &'a [Entry],
+    pub items: &'a [FileItem],
+    pub password: Option<&'a str>,
+    pub output: Option<&'a Path>,
+    pub stage: Option<&'a Stage>,
+    pub settings: Option<&'a CreateOptions>,
+}
+#[derive(Default)]
+pub(crate) struct Index {
+    budget: IndexBudget,
+    entries: Vec<Entry>,
+    headers: bool,
+    warnings: u64,
+    metadata_lock: bool,
+}
+impl Run<'_> {
+    pub fn execute(&self, c: &Control) -> Result<Index> {
+        c.check()?;
+        if let Some(p) = self.password {
+            validate_password(p)?;
+        }
+        #[cfg(windows)]
+        {
+            win::execute(self, c)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(Error::new(
+                Code::Unsupported,
+                "本版仅提供 Windows x64 的 7-Zip 接口",
+            ))
+        }
+    }
+}
+pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive> {
+    let path = normal(path)?;
+    if existing(&path)?.is_none() {
+        return Err(Error::new(Code::NotFound, "找不到压缩包").at(path));
+    }
+    c.stage("检查来源和分卷", None)?;
+    let parts = volumes(&path, c)?;
+    let path = parts[0].clone();
+    let stamps = parts
+        .iter()
+        .map(|p| {
+            c.check()?;
+            stamp(p)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    c.stage("读取索引", None)?;
+    let mut signature = [0u8; 8];
+    let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
+    let _ = source.read(&mut signature)?;
+    let format = if signature.starts_with(b"Rar!\x1a\x07\x01") {
+        Format::Rar5
+    } else if signature.starts_with(b"Rar!\x1a\x07\x00") {
+        Format::Rar
+    } else if signature.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        Format::Seven
+    } else if signature.starts_with(b"PK") {
+        Format::Zip
+    } else if Format::for_path(&path).is_some() {
+        return Err(Error::new(Code::Corrupt, "无效的压缩包头，文件可能损坏或格式不符").at(&path));
+    } else {
+        return Err(Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path));
+    };
+    let index = Run {
+        mode: Mode::List,
+        format,
+        parts: &parts,
+        stamps: &stamps,
+        test_entries: &[],
+        items: &[],
+        password,
+        output: None,
+        stage: None,
+        settings: None,
+    }
+    .execute(c)?;
+    let arc = Archive {
+        path,
+        format,
+        parts,
+        stamps,
+        entries: index.entries,
+        header_encrypted: index.headers,
+        warnings: index.warnings,
+        metadata_lock: index.metadata_lock,
+    };
+    arc.check_source()?;
+    Ok(arc)
+}
+pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()> {
+    archive.check_source()?;
+    c.stage("测试压缩包", None)?;
+    Run {
+        mode: Mode::Test,
+        format: archive.format,
+        parts: &archive.parts,
+        stamps: &archive.stamps,
+        test_entries: &archive.entries,
+        items: &[],
+        password,
+        output: None,
+        stage: None,
+        settings: None,
+    }
+    .execute(c)?;
+    archive.check_source()
+}
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::{
+        ffi::c_void,
+        panic::{AssertUnwindSafe, catch_unwind},
+        ptr,
+        sync::Mutex,
+    };
+    use zeroize::Zeroizing;
+    type W = *const u16;
+    #[repr(C)]
+    struct Row {
+        path: W,
+        method: W,
+        size: u64,
+        packed: u64,
+        mtime: u64,
+        ctime: u64,
+        atime: u64,
+        index: u32,
+        crc: u32,
+        attributes: u32,
+        flags: u32,
+        path_len: u32,
+    }
+    #[repr(C)]
+    struct FileSpec {
+        disk: W,
+        size: u64,
+        mtime: u64,
+        file_index: u64,
+        volume: u32,
+    }
+    impl FileSpec {
+        fn new(disk: W, size: u64, mtime: u64, id: u128) -> Self {
+            Self {
+                disk,
+                size,
+                mtime,
+                file_index: id as u64,
+                volume: (id >> 64) as u32,
+            }
+        }
+    }
+    #[repr(C)]
+    struct Item {
+        file: FileSpec,
+        path: W,
+        index: u32,
+        dir: u32,
+    }
+    #[repr(C)]
+    struct Request {
+        dll: W,
+        password: W,
+        target: W,
+        parts: *const FileSpec,
+        items: *const Item,
+        user: *mut c_void,
+        notify: extern "C" fn(*mut c_void, u32, u32, u64) -> i32,
+        row: extern "C" fn(*mut c_void, *const Row) -> i32,
+        created: extern "C" fn(*mut c_void, u32, u32, u64) -> i32,
+        mode: u32,
+        format: u32,
+        part_count: u32,
+        count: u32,
+        level: u32,
+        dict: u32,
+        headers: u32,
+    }
+    unsafe extern "C" {
+        fn taba_seven(req: *const Request, index: *mut u32) -> i32;
+    }
+    struct Context<'a> {
+        c: &'a Control,
+        data: Mutex<Index>,
+        items: &'a [FileItem],
+        test_entries: &'a [Entry],
+        stage: Option<&'a Stage>,
+        output: Option<&'a Path>,
+        mode: Mode,
+    }
+    // The adapter records identity while its CREATE_NEW handle is still
+    // exclusive. The SDK never supplies a path for this callback.
+    extern "C" fn created(user: *mut c_void, slot: u32, volume: u32, index: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let ctx = unsafe { &*user.cast::<Context<'_>>() };
+            let path = if slot == u32::MAX {
+                ctx.output
+            } else {
+                ctx.items.get(slot as usize).map(|item| item.disk.as_path())
+            };
+            let (Some(stage), Some(path)) = (ctx.stage, path) else {
+                return 1;
+            };
+            i32::from(
+                stage
+                    .record(path, ((volume as u128) << 64) | u128::from(index))
+                    .is_err(),
+            )
+        }))
+        .unwrap_or(1)
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+    fn disk(p: &Path) -> Vec<u16> {
+        win_path(p)
+    }
+    // SDK calls are synchronous. Its callbacks may be on worker threads, so the returned
+    // index and the progress state are independently locked. No exception crosses the ABI.
+    extern "C" fn notify(user: *mut c_void, k: u32, i: u32, n: u64) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let ctx = unsafe { &*user.cast::<Context<'_>>() };
+            if matches!(k, 8..=10) {
+                let mut v = ctx.data.lock().unwrap();
+                if k == 8 {
+                    v.headers = true;
+                } else if k == 9 {
+                    v.warnings = n;
+                } else {
+                    v.metadata_lock = true
+                }
+            }
+            ctx.c
+                .update(|p| match k {
+                    1 => p.total = (n > 0 && n != u64::MAX).then_some(n),
+                    2 => p.done = n,
+                    3 => {
+                        let item = match ctx.mode {
+                            Mode::Create => ctx.items.get(i as usize),
+                            _ => ctx
+                                .items
+                                .binary_search_by_key(&i, |v| v.index)
+                                .ok()
+                                .map(|j| &ctx.items[j]),
+                        };
+                        p.item = item
+                            .map(|it| it.path.clone())
+                            .or_else(|| ctx.test_entries.get(i as usize).map(|e| e.path.clone()))
+                            .unwrap_or_else(|| format!("#{}", i + 1));
+                    }
+                    4..=6 => p.bytes = p.bytes.saturating_add(n),
+                    7 => p.items += 1,
+                    _ => (),
+                })
+                .is_err() as i32
+        }))
+        .unwrap_or(1)
+    }
+    extern "C" fn row(user: *mut c_void, raw: *const Row) -> i32 {
+        catch_unwind(AssertUnwindSafe(|| {
+            let ctx = unsafe { &*user.cast::<Context<'_>>() };
+            let r = unsafe { &*raw };
+            if r.path_len == 0 || r.path_len > 32767 {
+                return 1;
+            }
+            let Ok(name) = String::from_utf16(unsafe {
+                std::slice::from_raw_parts(r.path, r.path_len as usize)
+            }) else {
+                return 1;
+            };
+            if name.contains('\0') {
+                return 1;
+            }
+            let kind = if r.flags & 1 != 0 {
+                Kind::Directory
+            } else {
+                Kind::File
+            };
+            // The SDK already strips the directory terminator. A second
+            // trailing slash would conceal an empty component.
+            let path = name.replace('\\', "/");
+            let method = if r.method.is_null() {
+                String::new()
+            } else {
+                let mut len = 0;
+                while len < 4096 && unsafe { *r.method.add(len) } != 0 {
+                    len += 1
+                }
+                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(r.method, len) })
+            };
+            let mut index = ctx.data.lock().unwrap();
+            if index
+                .budget
+                .charge(name.len() + path.len() + method.len())
+                .is_err()
+            {
+                return 8;
+            }
+            index.entries.push(Entry {
+                index: r.index,
+                raw_path: name,
+                path,
+                kind,
+                size: (r.size != u64::MAX).then_some(r.size),
+                packed_size: (r.packed != u64::MAX).then_some(r.packed),
+                modified: (r.mtime != 0).then_some(r.mtime),
+                created: (r.ctime != 0).then_some(r.ctime),
+                accessed: (r.atime != 0).then_some(r.atime),
+                crc: (r.flags & 4 != 0).then(|| format!("{:08X}", r.crc)),
+                method,
+                encrypted: r.flags & 2 != 0,
+                link: r.flags & 8 != 0,
+                attributes: r.attributes,
+            });
+            0
+        }))
+        .unwrap_or(1)
+    }
+    pub(super) fn execute(job: &Run<'_>, c: &Control) -> Result<Index> {
+        let path = backend_path();
+        let missing = || {
+            Error::new(
+                Code::MissingEngine,
+                "未找到可用的 7-Zip x64 引擎，请恢复便携包内的 engine\\7z.dll",
+            )
+            .at(&path)
+        };
+        if !path.is_absolute() || !path.is_file() {
+            return Err(missing());
+        }
+        let dll = disk(&path);
+        let password = job.password.map(|s| Zeroizing::new(wide(s)));
+        let target = job.output.map(disk);
+        let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
+        if parts.len() != job.stamps.len() {
+            return Err(Error::new(
+                Code::Changed,
+                "分卷清单已变化，请重新打开压缩包",
+            ));
+        }
+        let sources = parts
+            .iter()
+            .zip(job.stamps)
+            .map(|(p, s)| FileSpec::new(p.as_ptr(), s.size, s.modified.unwrap_or(0), s.id))
+            .collect::<Vec<_>>();
+        let names = job
+            .items
+            .iter()
+            .map(|i| (disk(&i.disk), wide(&i.path)))
+            .collect::<Vec<_>>();
+        let items = job
+            .items
+            .iter()
+            .zip(&names)
+            .map(|(i, (d, p))| Item {
+                file: FileSpec::new(d.as_ptr(), i.size, i.mtime, i.source_id),
+                path: p.as_ptr(),
+                index: i.index,
+                dir: i.dir as u32,
+            })
+            .collect::<Vec<_>>();
+        let ctx = Context {
+            c,
+            data: Mutex::default(),
+            items: job.items,
+            test_entries: job.test_entries,
+            stage: job.stage,
+            output: job.output,
+            mode: job.mode,
+        };
+        let r = Request {
+            dll: dll.as_ptr(),
+            password: password.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+            target: target.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+            parts: sources.as_ptr(),
+            items: items.as_ptr(),
+            user: ptr::from_ref(&ctx).cast_mut().cast(),
+            notify,
+            row,
+            created,
+            mode: job.mode as u32,
+            format: match job.format {
+                Format::Zip => 1,
+                Format::Seven => 7,
+                Format::Rar => 3,
+                Format::Rar5 => 0xcc,
+            },
+            part_count: sources.len() as u32,
+            count: items.len() as u32,
+            level: job.settings.map_or(5, |o| o.level.number()),
+            // The 7-Zip 0d property expects log2(bytes) in VT_UI4.
+            dict: job
+                .settings
+                .and_then(|s| s.dictionary)
+                .map_or(0, u64::ilog2),
+            headers: job.settings.is_some_and(|s| s.encrypt_names) as u32,
+        };
+        let mut index = u32::MAX;
+        // All buffers and the context outlive this blocking call. The DLL is unloaded after callbacks return.
+        let code = unsafe { taba_seven(&r, &mut index) };
+        c.check()?;
+        let (kind, text) = match code {
+            0 => return Ok(ctx.data.into_inner().unwrap()),
+            1 => return Err(Error::cancelled()),
+            2 => (Code::PasswordRequired, "需要密码，请输入后重试"),
+            3 => (Code::WrongPassword, "密码错误或加密数据损坏，请核对后重试"),
+            4 => (Code::Corrupt, "数据或校验码损坏，请检查源文件"),
+            5 => (Code::Unsupported, "引擎不支持此压缩方法"),
+            6 => return Err(missing()),
+            7 => (
+                Code::InvalidOption,
+                "7-Zip 拒绝了参数组合，请检查格式、字典及密码",
+            ),
+            8 => (Code::Limit, "超出内存、条目数量或输出大小限制"),
+            11 => (Code::UnsafePath, "文件名无法安全解析或含有重解析点"),
+            12 => (Code::Changed, "来源文件在操作期间发生变化"),
+            14 => (Code::Permission, "文件被占用或权限不足"),
+            15 => (Code::Space, "目标空间不足"),
+            _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
+        };
+        let msg = if index == u32::MAX {
+            text.to_string()
+        } else {
+            format!("{text} (条目 #{})", index + 1)
+        };
+        let object = if job.mode == Mode::Create {
+            job.items.get(index as usize).map(|v| v.disk.as_path())
+        } else {
+            job.parts.first().map(|p| p.as_path())
+        };
+        Err(Error::new(kind, msg).at(object.or(job.output).unwrap_or(&path)))
+    }
+}

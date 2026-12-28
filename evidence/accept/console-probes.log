@@ -1,0 +1,7 @@
+Taba | python scripts/console_probes.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe --test-bin target\debug\build\taba-console\7840a083165a6b95\out\taba-7840a083165a6b95.exe
+ConPTY error and panic: raw modes restored, alternate buffer, cursor and paste cleanup verified twice
+--password-stdin rejected an interactive handle without prompting, exit 2
+create: Ctrl+C after 1310720 input bytes, JSON cancelled, exit 130, source unchanged, no staging
+extract: Ctrl+C after 2097277 input bytes, JSON cancelled, exit 130, source unchanged, no staging
+test: Ctrl+C after 3145853 input bytes, JSON cancelled, exit 130, source unchanged, no staging
+exit=0 elapsed_ms=2699

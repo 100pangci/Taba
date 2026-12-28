@@ -1,0 +1,30 @@
+Taba | python -u scripts/extra_routes.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe --record
+extra-mouse F8 任务列表中选择前一个已完成的测试，查看详情、复制、关闭后保持所选记录
+extra-mouse 日期缺失的 ZIP 在信息、测试、提取中显示警告 0x2，禁用删除，正文读回一致
+extra-mouse ZIP64 单次展开上限，来源未变，无文件或暂存残留
+extra-mouse ZIP64 空间不足，来源未变，无文件或暂存残留
+extra-mouse rar_windows 浏览、信息、测试、只读删除保护、选择提取 testdir/test.txt SHA-256 2d45c5f87d1b6cef59a1d67a0ddeea9c75a7df81e5b64d30ecff39199b411bd9
+extra-mouse rar5_compressed 浏览、信息、测试、只读删除保护、选择提取 test.bin SHA-256 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+extra-mouse 删除最后一项后跨越多层隐式父目录，显式空目录仍可访问，后退跳过失效历史。
+extra-mouse 在第二次冲突时取消，清单保留先前跳过的 CAT，两个目标原样保留
+extra-mouse 冲突决策期间原地等长改写并恢复修改时间，拒绝覆盖新版本，INF 未触及
+extra-mouse 目录删除预检包含所有后代，展开及收起清单，取消后原包哈希不变
+extra-mouse 普通 7z 删除二次确认默认取消，提交删除 x64 INF，保留 ARM64 同名文件、全部其他内容与空目录
+extra-mouse 同名建包提示与改名重试，保留 AES 参数，既有同名文件未改写
+extra-mouse ZIP AES 双输不一致、修正、错密重试、测试、预览和相对路径提取，原件与读回 SHA-256 相同
+extra-mouse 退出码 0，关闭鼠标和括号粘贴，恢复主屏及光标。键盘命令 0，鼠标事件组 156
+extra-keys F8 任务列表中选择前一个已完成的测试，查看详情、复制、关闭后保持所选记录
+extra-keys 日期缺失的 ZIP 在信息、测试、提取中显示警告 0x2，禁用删除，正文读回一致
+extra-keys ZIP64 单次展开上限，来源未变，无文件或暂存残留
+extra-keys ZIP64 空间不足，来源未变，无文件或暂存残留
+extra-keys rar_windows 浏览、信息、测试、只读删除保护、选择提取 testdir/test.txt SHA-256 2d45c5f87d1b6cef59a1d67a0ddeea9c75a7df81e5b64d30ecff39199b411bd9
+extra-keys rar5_compressed 浏览、信息、测试、只读删除保护、选择提取 test.bin SHA-256 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+extra-keys 删除最后一项后跨越多层隐式父目录，显式空目录仍可访问，后退跳过失效历史。
+extra-keys 在第二次冲突时取消，清单保留先前跳过的 CAT，两个目标原样保留
+extra-keys 冲突决策期间原地等长改写并恢复修改时间，拒绝覆盖新版本，INF 未触及
+extra-keys 目录删除预检包含所有后代，展开及收起清单，取消后原包哈希不变
+extra-keys 普通 7z 删除二次确认默认取消，提交删除 x64 INF，保留 ARM64 同名文件、全部其他内容与空目录
+extra-keys 同名建包提示与改名重试，保留 AES 参数，既有同名文件未改写
+extra-keys ZIP AES 双输不一致、修正、错密重试、测试、预览和相对路径提取，原件与读回 SHA-256 相同
+extra-keys 退出码 0，关闭鼠标和括号粘贴，恢复主屏及光标。键盘命令 224，鼠标事件组 0
+exit=0 elapsed_ms=52825

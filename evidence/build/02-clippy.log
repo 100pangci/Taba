@@ -1,0 +1,3 @@
+Taba | cargo clippy --workspace --all-targets --locked
+    Finished `dev` profile [unoptimized] target(s) in 0.84s
+exit=0 elapsed_ms=1113

@@ -1,0 +1,4 @@
+# Only the ConPTY acceptance harness uses these packages.
+pyte==0.8.2
+pywinpty==3.1.2
+wcwidth==0.9.6

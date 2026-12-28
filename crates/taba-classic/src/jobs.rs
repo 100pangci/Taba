@@ -1,0 +1,822 @@
+use crate::*;
+pub(super) struct Navigation {
+    pub control: Control,
+    pub loc: Location,
+    travel: Travel,
+    locate: Option<String>,
+    rx: mpsc::Receiver<Result<View>>,
+    observed: bool,
+    last_draw: Instant,
+}
+impl Navigation {
+    fn label(&self) -> &'static str {
+        if self.loc.filter.is_some() {
+            "查找"
+        } else {
+            "打开"
+        }
+    }
+    fn object(&self) -> String {
+        let p = &self.loc.place;
+        let address = p.address(!p.base.is_empty());
+        self.loc
+            .filter
+            .as_ref()
+            .map(|f| format!("{} · 查找“{}”", address, f.query))
+            .unwrap_or(address)
+    }
+}
+pub(super) enum Operation {
+    Create(PathBuf, Vec<PathBuf>, CreateOptions),
+    InspectDeletion(Arc<Archive>, Selection),
+    Delete(Arc<Archive>, DeleteRequest),
+    PreviewDisk(PathBuf),
+    PreviewEntry(Arc<Archive>, String),
+    Read(PathBuf, Cmd),
+    Test(Arc<Archive>),
+    Extract(Arc<Archive>, ExtractRequest),
+}
+impl Operation {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Create(..) => "添加",
+            Self::InspectDeletion(..) | Self::Delete(..) => "删除",
+            Self::PreviewDisk(_) | Self::PreviewEntry(..) => "查看",
+            Self::Read(_, Cmd::Test) | Self::Test(_) => "测试",
+            Self::Read(_, Cmd::Extract) => "解压到",
+            Self::Read(_, _) => "读取压缩包",
+            Self::Extract(_, _) => "解压到",
+        }
+    }
+    pub fn object(&self) -> String {
+        match self {
+            Self::Create(p, s, _) => format!("{} 个来源 → {}", s.len(), p.display()),
+            Self::InspectDeletion(a, _) | Self::Delete(a, _) => a.path.display().to_string(),
+            Self::PreviewDisk(p) => p.display().to_string(),
+            Self::PreviewEntry(_, id) => id.clone(),
+            Self::Read(p, _) => p.display().to_string(),
+            Self::Test(a) => a.path.display().to_string(),
+            Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
+        }
+    }
+    fn details(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        match self {
+            Self::Create(_, sources, options) => {
+                lines.push(format!(
+                    "{} · {} · {}",
+                    options.format.name(),
+                    options.level.label(),
+                    crate::actions::options_text(options)
+                ));
+                lines.push(format!("来源共 {} 项", sources.len()));
+                lines.extend(sources.iter().take(64).map(|s| s.display().to_string()));
+                if sources.len() > 64 {
+                    lines.push("仅列出前 64 项".into());
+                }
+            }
+            Self::Extract(_, r) => {
+                lines.push(format!(
+                    "起点 /{}   ·   同名处理 {}",
+                    r.selection.base,
+                    r.conflict.label()
+                ));
+                if r.selection.entries.is_empty() {
+                    lines.push("提取起点内全部内容".into());
+                } else {
+                    lines.push(format!("选定 {} 项", r.selection.entries.len()));
+                    lines.extend(r.selection.entries.iter().take(64).cloned());
+                    if r.selection.entries.len() > 64 {
+                        lines.push("仅列出前 64 项".into());
+                    }
+                }
+            }
+            Self::InspectDeletion(a, s) => {
+                lines.push(a.path.display().to_string());
+                lines.push(format!("勾选 {} 项，正在核对目录后代", s.entries.len()));
+                lines.extend(s.entries.iter().take(64).cloned());
+            }
+            Self::Delete(a, r) => {
+                lines.push(format!("移除 {} 个条目", r.indices.len()));
+                lines.extend(
+                    r.indices
+                        .iter()
+                        .take(64)
+                        .filter_map(|&i| a.entries.get(i as usize).map(|e| e.path.clone())),
+                );
+                if r.indices.len() > 64 {
+                    lines.push("仅列出前 64 项".into());
+                }
+            }
+            Self::PreviewEntry(a, _) => lines.push(a.path.display().to_string()),
+            Self::Test(a) => lines.push(format!(
+                "{}  ·  {} 卷  ·  {} 个条目",
+                a.format.name(),
+                a.parts.len(),
+                a.entries.len()
+            )),
+            _ => (),
+        }
+        lines
+    }
+    fn run(&self, pass: Option<&str>, c: &Control, terminal: bool) -> Result<Outcome> {
+        match self {
+            Self::Create(p, sources, settings) => {
+                Ok(Outcome::Written(create(p, sources, settings, c)?))
+            }
+            Self::InspectDeletion(a, s) => {
+                let req = DeleteRequest::prepare_with_control(a, s.clone(), c)?;
+                Ok(Outcome::Plan(Box::new(crate::actions::delete_plan(
+                    a.clone(),
+                    req,
+                    terminal,
+                    c,
+                )?)))
+            }
+            Self::Delete(a, request) => Ok(Outcome::Written(delete(a, request, c)?)),
+            Self::PreviewDisk(p) => Ok(Outcome::Text(preview_disk(p, c)?)),
+            Self::PreviewEntry(a, path) => Ok(Outcome::Text(preview_entry(a, path, pass, c)?)),
+            Self::Read(p, cmd) => {
+                let archive = Arc::new(list(p, pass, c)?);
+                if *cmd == Cmd::Extract {
+                    validate_index_with_control(&archive, c)?
+                }
+                if *cmd == Cmd::Test {
+                    Self::Test(archive).run(pass, c, terminal)
+                } else {
+                    Ok(Outcome::Archive(
+                        archive,
+                        *cmd,
+                        pass.map(|s| Secret::new(s.to_owned())),
+                    ))
+                }
+            }
+            Self::Test(a) => {
+                test(a, pass, c)?;
+                Ok(Outcome::Summary(
+                    a.warnings,
+                    vec![
+                        if a.warnings != 0 {
+                            format!("完整性通过，包头警告 0x{:X}", a.warnings)
+                        } else {
+                            "完整性测试通过".into()
+                        },
+                        a.path.display().to_string(),
+                        format!("共 {} 个条目", a.entries.len()),
+                    ],
+                ))
+            }
+            Self::Extract(a, r) => Ok(Outcome::Written(extract(a, r, pass, c)?)),
+        }
+    }
+}
+enum Outcome {
+    Plan(Box<Dialog>),
+    Text(Preview),
+    Archive(Arc<Archive>, Cmd, Option<Secret>),
+    Summary(u64, Vec<String>),
+    Written(Report),
+}
+fn result_phase(res: &Result<Outcome>) -> Phase {
+    match res {
+        Ok(Outcome::Summary(warnings, _)) if *warnings != 0 => Phase::Partial,
+        Ok(Outcome::Written(r)) if r.is_partial() => Phase::Partial,
+        Ok(_) => Phase::Completed,
+        Err(e) if e.code == Code::Cancelled => Phase::Cancelled,
+        Err(e) if e.exit_code() == 4 => Phase::Partial,
+        Err(_) => Phase::Failed,
+    }
+}
+pub(super) struct Job {
+    pub control: Control,
+    pub(super) op: Arc<Operation>,
+    /// Held only until completion, for editable retry if no volume was delivered.
+    pub(super) retry_form: Option<Dialog>,
+    rx: mpsc::Receiver<Result<Outcome>>,
+    pub thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Job {
+    pub(super) fn shutdown(mut self) {
+        self.control.cancel();
+        let phase = if let Some(t) = self.thread.take() {
+            let _ = t.join();
+            match self.rx.try_recv() {
+                Ok(res) => result_phase(&self.final_result(res)),
+                Err(_) => Phase::Failed,
+            }
+        } else {
+            Phase::Cancelled
+        };
+        self.control.finish(phase);
+    }
+    fn final_result(&self, res: Result<Outcome>) -> Result<Outcome> {
+        let waiting = matches!(&res, Ok(Outcome::Plan(_) | Outcome::Archive(..)))
+            || matches!(&res,Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword));
+        if waiting && self.control.snapshot().phase == Phase::Cancelling {
+            Err(Error::cancelled())
+        } else {
+            res
+        }
+    }
+}
+fn report_lines(r: &Report) -> Vec<String> {
+    let mut lines = vec![format!(
+        "完成 {}   跳过 {}   改名 {}   失败 {}",
+        r.completed.len(),
+        r.skipped.len(),
+        r.renamed.len(),
+        r.failed.len()
+    )];
+    if r.warnings != 0 {
+        lines.push(format!("包头警告 0x{:X}，请核对提取结果。", r.warnings));
+    }
+    if let Some(comp) = &r.compression {
+        lines.push(comp.describe())
+    }
+    // Exceptions must be visible before a potentially very long success list.
+    lines.extend(r.failed.iter().map(|s| format!("失败  {s}")));
+    lines.extend(r.skipped.iter().map(|s| format!("跳过  {s}")));
+    lines.extend(r.renamed.iter().map(|(a, b)| format!("改名  {a} → {b}")));
+    lines.extend(r.created_parents.iter().map(|s| format!("新建父目录  {s}")));
+    lines.extend(r.completed.iter().map(|s| format!("✓  {s}")));
+    lines
+}
+impl Ui {
+    fn record(&mut self, control: &Control, title: &str, lines: &[String]) {
+        let p = control.snapshot();
+        let mut history = vec![format!(
+            "#{}  {title}    {:.1}s",
+            p.id,
+            p.elapsed.as_secs_f64()
+        )];
+        history.extend(lines.iter().cloned());
+        if self.history.len() >= 20 {
+            self.history.remove(0);
+        }
+        self.history.push(history);
+    }
+    pub(super) fn cancel_form(&mut self, control: &Control, path: &Path, label: &str) {
+        control.cancel();
+        control.finish(Phase::Cancelled);
+        self.record(
+            control,
+            &format!("{label} · 已取消"),
+            &[path.display().to_string()],
+        );
+    }
+    /// After a failed or cancelled first open, the containing folder is a
+    /// usable starting position. A later failed address edit must stay editable.
+    fn recover_startup(&mut self, loc: &Location) {
+        if !self.browser.place().source.as_os_str().is_empty() || !self.dialogs.is_empty() {
+            return;
+        }
+        let Ok(source) = std::path::absolute(&loc.place.source) else {
+            return;
+        };
+        let Some(parent) = source.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return;
+        };
+        let at = source.file_name().map(|s| s.to_string_lossy().into_owned());
+        self.load(Place::disk(parent).into(), Travel::Visit, at, None, true);
+    }
+    pub(super) fn show_reader(&mut self) {
+        if let Some(n) = self.nav.as_mut() {
+            n.observed = true;
+            let mut d = Dialog::new(
+                Sheet::Reading(n.control.snapshot().id),
+                "读取任务详情",
+                &[Button::Hide, Button::Cancel],
+            );
+            d.focus_button(Button::Hide);
+            self.push(d);
+        }
+    }
+    fn close_reader(&mut self, id: u64) -> bool {
+        let was = self.dialogs.len();
+        self.dialogs
+            .retain(|d| !matches!(d.sheet,Sheet::Reading(task) if task==id));
+        if self.dialogs.len() != was {
+            self.invalidate_input();
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn stop_navigation(&mut self, recover: bool) {
+        if let Some(n) = self.nav.take() {
+            let waiting = n.control.snapshot().phase == Phase::Password;
+            self.close_reader(n.control.snapshot().id);
+            n.control.cancel();
+            n.control.finish(Phase::Cancelled);
+            if waiting || n.loc.filter.is_some() || n.observed {
+                self.record(
+                    &n.control,
+                    &format!("{} · 已取消", n.label()),
+                    &[n.object()],
+                );
+            }
+            if recover {
+                self.recover_startup(&n.loc);
+            }
+        }
+    }
+    pub(super) fn cancel_job(&mut self) {
+        if self.job.as_ref().is_some_and(|j| j.thread.is_none()) {
+            // The previous worker has already joined when it asks for a
+            // password. There will be no further message on its receiver.
+            let j = self.job.take().unwrap();
+            j.control.cancel();
+            j.control.finish(Phase::Cancelled);
+            self.record(
+                &j.control,
+                &format!("{} · 已取消", j.op.label()),
+                &[j.op.object()],
+            );
+            self.dialogs
+                .retain(|d| !matches!(d.sheet, Sheet::Password { job: true }));
+            self.invalidate_input();
+            if self.pending_exit {
+                self.exit_after_work();
+            }
+        } else if let Some(j) = &self.job {
+            j.control.cancel()
+        }
+    }
+    pub fn navigate(&mut self, loc: Location, travel: Travel, locate: Option<String>) {
+        self.load(loc, travel, locate, None, false);
+    }
+    pub(super) fn load(
+        &mut self,
+        loc: Location,
+        travel: Travel,
+        locate: Option<String>,
+        secret: Option<Secret>,
+        fresh: bool,
+    ) {
+        let retry = secret.is_some();
+        let reuse = if retry {
+            self.nav.take().map(|n| n.control)
+        } else {
+            None
+        };
+        self.stop_navigation(false);
+        self.invalidate_input();
+        let (tx, rx) = mpsc::channel();
+        let control = reuse.unwrap_or_default();
+        if retry {
+            control.resume()
+        }
+        let cat = (!fresh && self.browser.place().source == loc.place.source)
+            .then(|| self.browser.view.catalog.clone());
+        let sort = self.prefs.sort;
+        self.message = "正在读取…".into();
+        self.nav = Some(Navigation {
+            control: control.clone(),
+            loc: loc.clone(),
+            travel,
+            locate,
+            rx,
+            observed: retry,
+            last_draw: Instant::now(),
+        });
+        self.readers.push(std::thread::spawn(move || {
+            let result = (|| {
+                let cat = match cat {
+                    Some(c) => c,
+                    None => Catalog::read(
+                        &loc.place.source,
+                        secret.as_ref().map(|p| p.as_str()),
+                        &control,
+                    )?,
+                };
+                let mut destination = loc;
+                if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
+                    cat.restore_location(&mut destination)
+                }
+                View::read(cat, destination, sort, &control)
+            })();
+            let _ = tx.send(result);
+        }));
+    }
+    pub(super) fn run(&mut self, op: Operation) {
+        self.start(op, Control::default(), None);
+    }
+    pub(super) fn start(
+        &mut self,
+        op: impl Into<Arc<Operation>>,
+        control: Control,
+        password: Option<Secret>,
+    ) {
+        // Share immutable requests with the worker and any password retry.
+        // A large explicit selection and its secret must not be duplicated here.
+        let op = op.into();
+        let (tx, rx) = mpsc::channel();
+        let work = op.clone();
+        let terminal = self.terminal;
+        let c = control.clone();
+        let thread = std::thread::spawn(move || {
+            let result = work.run(password.as_ref().map(|p| p.as_str()), &c, terminal);
+            let _ = tx.send(result);
+        });
+        self.job = Some(Job {
+            control,
+            op,
+            retry_form: None,
+            rx,
+            thread: Some(thread),
+        });
+        self.progress_dialog();
+    }
+    pub(super) fn progress_dialog(&mut self) {
+        let mut d = Dialog::new(
+            Sheet::Progress,
+            "任务进度",
+            &[Button::Pause, Button::Details, Button::Hide, Button::Cancel],
+        );
+        d.focus_button(Button::Hide);
+        self.push(d);
+    }
+    pub(super) fn password_dialog(&mut self, err: Error, job: bool) {
+        let mut d = Dialog::new(
+            Sheet::Password { job },
+            if err.code == Code::WrongPassword {
+                "请重试密码"
+            } else {
+                "请输入密码"
+            },
+            &[Button::Ok, Button::Close],
+        );
+        d.lines = vec![err.to_string()];
+        d.fields = vec![
+            Field::password("pass", "密码"),
+            Field::check("show", "临时显示密码", false),
+        ];
+        self.push(d)
+    }
+    pub(super) fn retry(&mut self, pass: Secret, job: bool) {
+        if job {
+            if let Some(j) = self.job.take() {
+                j.control.resume();
+                self.start(j.op, j.control, Some(pass));
+            }
+        } else if let Some(n) = self.nav.as_ref() {
+            self.load(n.loc.clone(), n.travel, n.locate.clone(), Some(pass), true);
+        }
+    }
+    fn finish_job(&mut self, res: Result<Outcome>) {
+        let mut j = self.job.take().unwrap();
+        if let Some(t) = j.thread.take() {
+            let _ = t.join();
+        }
+        self.dialogs.retain(|d| {
+            !matches!(
+                d.sheet,
+                Sheet::Progress | Sheet::Details | Sheet::Conflict | Sheet::Exit
+            )
+        });
+        self.invalidate_input();
+        // A cancelled preflight must never re-open a confirmation form, even
+        // when the worker had already sent its answer before we polled it.
+        let res = j.final_result(res);
+        let phase = result_phase(&res);
+        // Cancellation between two per-file commits can leave real output.
+        // Let the user see and copy the inventory before destroying the view.
+        let review = self.pending_exit
+            && match &res {
+                Err(e) => e.partial.as_deref().is_some_and(Report::has_output),
+                Ok(Outcome::Written(r)) => r.is_partial() && r.has_output(),
+                _ => false,
+            };
+        if self.pending_exit && !review {
+            j.control.finish(phase);
+            self.exit_after_work();
+            return;
+        }
+        if review {
+            self.end_waits();
+        }
+        let mut lines = vec![j.op.object()];
+        match res {
+            Ok(Outcome::Plan(mut d)) => {
+                j.control.waiting_form();
+                d.continuation = Some((j.control, None));
+                self.push(*d);
+                return;
+            }
+            Ok(Outcome::Text(v)) => {
+                j.control.finish(phase);
+                self.record(&j.control, "查看 · 完成", &lines);
+                self.display_preview(v);
+                return;
+            }
+            Ok(Outcome::Archive(a, cmd, pass)) => {
+                self.archive_action(a, cmd);
+                if cmd == Cmd::Extract
+                    && let Some(d) = self.dialogs.last_mut()
+                {
+                    j.control.waiting_form();
+                    d.continuation = Some((j.control, pass));
+                } else {
+                    j.control.finish(phase);
+                    self.record(&j.control, "信息 · 完成", &lines);
+                }
+                return;
+            }
+            Ok(Outcome::Summary(_, v)) => lines = v,
+            Ok(Outcome::Written(r)) => {
+                if matches!(j.op.as_ref(), Operation::Create(..))
+                    && let Some(path) = r.completed.first()
+                {
+                    let path = PathBuf::from(path);
+                    if let Some(dir) = path.parent() {
+                        self.browser.clear_marks();
+                        self.load(
+                            Place::disk(dir).into(),
+                            Travel::Visit,
+                            path.file_name().map(|s| s.to_string_lossy().into_owned()),
+                            None,
+                            true,
+                        );
+                    }
+                }
+                if let Operation::Delete(archive, _) = j.op.as_ref()
+                    && self.browser.place().source == archive.path
+                {
+                    self.browser.clear_marks();
+                    self.load(
+                        self.browser.view.location.clone(),
+                        Travel::Refresh,
+                        None,
+                        None,
+                        true,
+                    )
+                }
+                lines.extend(report_lines(&r));
+            }
+            Err(e)
+                if matches!(e.code, Code::WrongPassword | Code::PasswordRequired)
+                    && j.control.snapshot().phase != Phase::Cancelling =>
+            {
+                j.control.waiting_password();
+                self.job = Some(j);
+                self.password_dialog(e, true);
+                return;
+            }
+            Err(e) => {
+                if e.code == Code::Conflict
+                    && e.exit_code() == 3
+                    && let Some(mut d) = j.retry_form.take()
+                {
+                    j.control.finish(Phase::Failed);
+                    lines.push(e.to_string());
+                    self.record(&j.control, "添加 · 目标冲突", &lines);
+                    self.message = "添加 · 目标冲突".into();
+                    d.error = "目标包或分卷已存在。请修改文件名或取消。".into();
+                    d.focus = 0;
+                    if let Some(ed) = d.edit() {
+                        ed.select();
+                    }
+                    self.push(d);
+                    return;
+                }
+                if let Some(path) = &e.path {
+                    lines.insert(0, path.clone());
+                    if e.code == Code::MissingVolume
+                        && let Some(part) = Path::new(path).file_name()
+                    {
+                        lines.insert(0, format!("请补齐  {}", part.to_string_lossy()));
+                    }
+                }
+                lines.insert(0, e.message);
+                if let Some(r) = e.partial {
+                    lines.extend(report_lines(&r));
+                }
+            }
+        }
+        j.control.finish(phase);
+        let title = format!("{} · {}", j.op.label(), phase.label());
+        self.message = title.clone();
+        self.record(&j.control, &title, &lines);
+        if review {
+            let mut d = Dialog::new(
+                Sheet::ReviewExit,
+                format!("退出前核对 · {title}"),
+                &[Button::Close, Button::Copy, Button::Quit],
+            );
+            d.lines
+                .push("已有部分文件写入。请先核对清单，再决定是否退出。".into());
+            d.lines.extend(lines);
+            self.push(d);
+        } else {
+            self.tell(title, lines);
+        }
+    }
+    pub fn poll(&mut self) -> bool {
+        self.readers.retain(|h| !h.is_finished());
+        // Exit owns the top layer. In-flight callbacks wait until the user
+        // chooses to return or cancel instead of obscuring that decision.
+        if self
+            .dialogs
+            .last()
+            .is_some_and(|d| matches!(d.sheet, Sheet::Exit))
+        {
+            return std::mem::take(&mut self.dirty) || self.busy();
+        }
+        self.poll_picker();
+        self.poll_mapping();
+        let receive_error = || Error::new(Code::Internal, "工作线程意外退出，请刷新后重试");
+        if let Some(n) = &mut self.nav
+            && n.control.snapshot().phase != Phase::Password
+        {
+            if n.last_draw.elapsed() >= std::time::Duration::from_millis(90) {
+                self.dirty = true;
+                n.last_draw = Instant::now();
+            }
+            let result = match n.rx.try_recv() {
+                Ok(v) => Some(v),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some(Err(receive_error())),
+            };
+            if let Some(result) = result {
+                let n = self.nav.take().unwrap();
+                let details = self.close_reader(n.control.snapshot().id);
+                // A completed background refresh can replace list rows, but the
+                // topmost sheet owns an independent press/release and edit state.
+                if self.dialogs.is_empty() {
+                    self.invalidate_input()
+                }
+                match result {
+                    Ok(view) => {
+                        n.control.finish(Phase::Completed);
+                        let title = format!("{} · 完成", n.label());
+                        let summary = vec![
+                            n.object(),
+                            format!("{} 个文件夹    {} 个文件", view.dirs, view.files),
+                        ];
+                        if n.loc.filter.is_some() || n.observed {
+                            self.record(&n.control, &title, &summary);
+                        }
+                        let fallback = view.location.place.base != n.loc.place.base;
+                        self.browser.install(view, n.travel, n.locate);
+                        self.browser.ensure_visible(self.page);
+                        self.address.set(self.browser.address());
+                        self.focus = Focus::List;
+                        if n.travel != Travel::Refresh {
+                            self.horizontal = 0;
+                        }
+                        self.message = if fallback {
+                            "原目录已不存在，已返回最近的有效目录".into()
+                        } else {
+                            String::new()
+                        };
+                        if let Some(why) = self.browser.view.catalog.unsafe_reason.as_ref().or(self
+                            .browser
+                            .view
+                            .catalog
+                            .staging_notice
+                            .as_ref())
+                        {
+                            self.message = why.clone();
+                        } else if let Some(a) = self.browser.archive().filter(|a| a.warnings != 0) {
+                            self.message = format!(
+                                "包头警告 0x{:X}，请测试并核对内容。已禁用删除。",
+                                a.warnings
+                            );
+                        }
+                        if self.browser.archive().is_none() {
+                            self.last_open = Some(self.current_dir());
+                        }
+                        if self
+                            .dialogs
+                            .last()
+                            .is_some_and(|v| matches!(v.sheet, Sheet::Open))
+                        {
+                            self.pop();
+                        }
+                        if details {
+                            self.tell(title, summary);
+                        }
+                    }
+                    Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword) => {
+                        n.control.waiting_password();
+                        self.nav = Some(n);
+                        self.password_dialog(e, false)
+                    }
+                    Err(e) => {
+                        n.control.finish(Phase::Failed);
+                        if n.observed || n.loc.filter.is_some() {
+                            self.record(
+                                &n.control,
+                                &format!("{} · 失败", n.label()),
+                                &[n.object(), e.to_string()],
+                            );
+                        }
+                        self.recover_startup(&n.loc);
+                        self.fail(e)
+                    }
+                }
+            }
+        }
+        if let Some(j) = &self.job {
+            let p = j.control.snapshot();
+            if let Some(c) = &p.collision
+                && !self
+                    .dialogs
+                    .iter()
+                    .any(|d| matches!(d.sheet, Sheet::Conflict))
+            {
+                let buttons = if c.type_mismatch {
+                    vec![Button::Close, Button::Skip, Button::Rename]
+                } else {
+                    vec![
+                        Button::Close,
+                        Button::Skip,
+                        Button::Rename,
+                        Button::Overwrite,
+                    ]
+                };
+                let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &buttons);
+                d.lines = vec![
+                    format!("已有  {}", c.path),
+                    format!("      {}", c.existing),
+                    format!("待写  {}", c.source),
+                    format!("      {}", c.incoming),
+                    if c.type_mismatch {
+                        "文件和目录类型不同，不可覆盖".into()
+                    } else {
+                        "覆盖将替换原有内容".into()
+                    },
+                ];
+                d.fields
+                    .push(Field::check("all", "应用到后续同类冲突", false));
+                d.focus_button(Button::Close);
+                self.push(d);
+            } else if p.phase != Phase::Password {
+                match j.rx.try_recv() {
+                    Ok(v) => self.finish_job(v),
+                    Err(mpsc::TryRecvError::Disconnected) => self.finish_job(Err(receive_error())),
+                    _ => (),
+                }
+            }
+            self.dirty = true;
+        }
+        if let Some(d) = self.dialogs.last_mut()
+            && d.reveal_until.is_some_and(|t| Instant::now() >= t)
+        {
+            self.conceal();
+        }
+        self.poll_selection_stats();
+        std::mem::take(&mut self.dirty)
+    }
+    pub(super) fn progress_details(&self) -> Vec<String> {
+        let mut v = self.progress_lines();
+        if let Some(j) = &self.job {
+            v.extend(j.op.details());
+        }
+        v
+    }
+    pub fn progress_lines(&self) -> Vec<String> {
+        let (p, label, object) = if let Some(j) = &self.job {
+            (j.control.snapshot(), j.op.label(), j.op.object())
+        } else if let Some(n) = &self.nav {
+            (n.control.snapshot(), n.label(), n.object())
+        } else {
+            return vec![];
+        };
+        let time = p.elapsed.as_secs_f64();
+        let rate = p
+            .rate
+            .map(|r| format!("{}/s", size(r)))
+            .unwrap_or_else(|| "计算中".into());
+        let eta = p
+            .remaining
+            .map(|d| format!("约 {}s", d.as_secs().max(1)))
+            .unwrap_or_else(|| "–".into());
+        let bar = if let Some(n) = p.total.filter(|n| *n > 0 && p.done <= *n) {
+            let f = p.done as f64 / n as f64;
+            let fill = (f * 24.) as usize;
+            format!(
+                "[{}{}]  {:.1}%",
+                "█".repeat(fill),
+                "·".repeat(24 - fill),
+                f * 100.
+            )
+        } else {
+            format!("正在处理  {}", "·".repeat(1 + (time * 4.) as usize % 8))
+        };
+        vec![
+            format!("#{}  {} · {}  {}", p.id, label, p.stage, p.phase.label()),
+            object,
+            p.item,
+            bar,
+            format!(
+                "{} 项  读写 {}  {}  已用 {:.1}s  剩余 {}",
+                p.items,
+                size(p.bytes),
+                rate,
+                time,
+                eta
+            ),
+        ]
+    }
+}

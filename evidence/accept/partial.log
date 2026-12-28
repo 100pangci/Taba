@@ -1,0 +1,5 @@
+Taba | python -u scripts/check_partial.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe --record
+CLI cancelled with exit 130 after 5/2400 files. JSON matches every name and byte on disk.
+partial-mouse published 7/2400. Review list matches every name and byte. Terminated normally. Keys 0, mouse 15.
+partial-keys published 7/2400. Review list matches every name and byte. Terminated normally. Keys 14, mouse 0.
+exit=0 elapsed_ms=9110

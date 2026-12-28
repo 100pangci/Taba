@@ -1,0 +1,67 @@
+[
+  {
+    "name": "taba.exe",
+    "sha256": "506b787cd253f7314742dfe4a887270291f258bb518801978808e371e2d9a59b",
+    "bytes": 2712576,
+    "machine": "x86_64",
+    "subsystem": 3,
+    "imports": [
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "bcryptprimitives.dll",
+      "kernel32.dll",
+      "ntdll.dll",
+      "ole32.dll",
+      "oleaut32.dll",
+      "user32.dll"
+    ]
+  },
+  {
+    "name": "taba-desktop.exe",
+    "sha256": "08fa32f2b7894b8c9bfc9f0da517f77573bb658a9489e10ef7130ceb201aaf25",
+    "bytes": 25547776,
+    "machine": "x86_64",
+    "subsystem": 2,
+    "imports": [
+      "advapi32.dll",
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "api-ms-win-core-winrt-error-l1-1-0.dll",
+      "api-ms-win-core-winrt-l1-1-0.dll",
+      "api-ms-win-shcore-scaling-l1-1-1.dll",
+      "bcryptprimitives.dll",
+      "combase.dll",
+      "comctl32.dll",
+      "d3d11.dll",
+      "dcomp.dll",
+      "dwmapi.dll",
+      "dwrite.dll",
+      "dxgi.dll",
+      "gdi32.dll",
+      "gdiplus.dll",
+      "icuuc.dll",
+      "imm32.dll",
+      "kernel32.dll",
+      "ntdll.dll",
+      "ole32.dll",
+      "oleaut32.dll",
+      "shell32.dll",
+      "uiautomationcore.dll",
+      "user32.dll",
+      "userenv.dll",
+      "winmm.dll"
+    ]
+  },
+  {
+    "name": "7z.dll",
+    "sha256": "500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e",
+    "bytes": 1897984,
+    "machine": "x86_64",
+    "subsystem": 2,
+    "imports": [
+      "advapi32.dll",
+      "kernel32.dll",
+      "msvcrt.dll",
+      "oleaut32.dll",
+      "user32.dll"
+    ]
+  }
+]

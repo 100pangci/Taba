@@ -1,0 +1,24 @@
+//! File and archive services, independent of presentation and input devices.
+mod engine;
+mod model;
+mod paths;
+mod stage;
+mod task;
+pub use engine::{backend_path, list, test};
+pub use model::*;
+pub use paths::*;
+use stage::Stage;
+pub use task::*;
+pub const NAME: &str = "Taba";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+mod extract;
+pub use extract::*;
+mod nav;
+mod stats;
+pub use nav::*;
+mod create;
+pub use create::*;
+mod modify;
+pub use modify::*;
+mod preview;
+pub use preview::*;

@@ -1,0 +1,7 @@
+Taba | cargo build --release --workspace --locked
+   Compiling taba-core v0.1.0 (<workspace>\crates\taba-core)
+   Compiling taba-classic v0.1.0 (<workspace>\crates\taba-classic)
+   Compiling taba-console v0.1.0 (<workspace>\crates\taba-console)
+   Compiling taba-desktop v0.1.0 (<workspace>\crates\taba-desktop)
+    Finished `release` profile [optimized] target(s) in 12.28s
+exit=0 elapsed_ms=12429

@@ -1,0 +1,5 @@
+Taba | cargo build --release --locked -p taba-console --no-default-features --target-dir target/cli-only
+   Compiling taba-core v0.1.0 (<workspace>\crates\taba-core)
+   Compiling taba-console v0.1.0 (<workspace>\crates\taba-console)
+    Finished `release` profile [optimized] target(s) in 4.63s
+exit=0 elapsed_ms=4763

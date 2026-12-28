@@ -1,0 +1,1394 @@
+use crate::*;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+// A history row is one hit target. Preserve the tail of long paths for
+// disambiguation. Selection always reads the original, unabridged address.
+fn history_label(s: &str, max: usize) -> String {
+    if s.width() <= max {
+        return s.to_owned();
+    }
+    let mut budget = max.saturating_sub(1);
+    let mut offset = s.len();
+    for (i, g) in s.grapheme_indices(true).rev() {
+        let Some(left) = budget.checked_sub(g.width()) else {
+            break;
+        };
+        budget = left;
+        offset = i;
+    }
+    format!("…{}", &s[offset..])
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+impl Rect {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Base,
+    Bar,
+    Top,
+    Menu,
+    Tool(usize),
+    ToolOff(usize),
+    Button,
+    Primary,
+    Warn,
+    Off,
+    Input,
+    Editing,
+    Head,
+    Divider,
+    Row,
+    Selected,
+    Cursor,
+    Marked,
+    Folder,
+    Muted,
+    Status,
+    Hint,
+    Active,
+    Popup,
+    Shade,
+    Title,
+    Text,
+    Error,
+    Scroll,
+    Thumb,
+    Progress,
+}
+#[derive(Default, Clone, Copy, Debug)]
+pub enum Decoration {
+    #[default]
+    None,
+    Mark {
+        selected: bool,
+        partial: bool,
+        here: bool,
+        anchor: bool,
+    },
+    File(Glyph),
+    Choice,
+    Check(bool),
+    Tool(usize, bool),
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Glyph {
+    Up,
+    Folder,
+    File,
+    Archive,
+    Locked,
+}
+#[derive(Clone, Debug)]
+pub struct Tile {
+    pub decoration: Decoration,
+    pub area: Rect,
+    pub text: String,
+    pub role: Role,
+    pub target: Target,
+    pub center: bool,
+}
+pub struct Scene {
+    pub w: i32,
+    pub h: i32,
+    pub unit: i32,
+    pub row: i32,
+    pub list: Rect,
+    pub modal: Rect,
+    pub modal_content: Rect,
+    pub tiles: Vec<Tile>,
+    pub terminal: bool,
+    pub small: bool,
+}
+impl Scene {
+    pub fn hit(&self, x: i32, y: i32) -> Target {
+        self.tiles
+            .iter()
+            .rev()
+            .find(|v| v.area.contains(x, y) && v.target != Target::None)
+            .map(|v| v.target.clone())
+            .unwrap_or(Target::None)
+    }
+    /// Use wide intermediates. A maximized window times two million rows
+    /// may exceed i32 even though every resulting coordinate fits on screen.
+    pub(crate) fn scroll_bar(&self, count: usize, page: usize, top: usize) -> (i32, i32, i32) {
+        let track = (self.list.h - 2 * self.row).max(1);
+        let thumb = ((track as i64 * page.min(count) as i64 / count.max(1) as i64) as i32)
+            .clamp(self.row.min(track), track);
+        let last = count.saturating_sub(page);
+        let offset = (i64::from(track - thumb) * top.min(last) as i64 / last.max(1) as i64) as i32;
+        (track, thumb, offset)
+    }
+    pub fn scroll_to(&self, y: i32, count: usize, page: usize) -> usize {
+        let (track, thumb, _) = self.scroll_bar(count, page, 0);
+        let offset = (y - self.list.y - self.row - thumb / 2).clamp(0, track - thumb);
+        count.saturating_sub(page) * offset as usize / (track - thumb).max(1) as usize
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn put(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        role: Role,
+        text: impl Into<String>,
+        target: Target,
+        center: bool,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.tiles.push(Tile {
+            decoration: Decoration::None,
+            area: Rect { x, y, w, h },
+            role,
+            text: safe_text(&text.into()),
+            target,
+            center,
+        })
+    }
+    fn decorate(&mut self, d: Decoration) {
+        if !self.terminal
+            && let Some(last) = self.tiles.last_mut()
+        {
+            last.decoration = d
+        }
+    }
+    pub fn build(ui: &mut Ui, w: i32, h: i32) -> Self {
+        let t = ui.terminal;
+        if ui
+            .events
+            .surface
+            .replace((w, h))
+            .is_some_and(|size| size != (0, 0) && size != (w, h))
+        {
+            // Geometry changed, even if the next layout reuses the same row number.
+            ui.capture = None;
+            ui.last_click = None;
+            ui.events.resizes += 1;
+        }
+        let mut s = Self {
+            w,
+            h,
+            unit: if t { 1 } else { 8 },
+            row: if t { 1 } else { 24 },
+            list: Rect::default(),
+            modal: Rect::default(),
+            modal_content: Rect::default(),
+            tiles: Vec::new(),
+            terminal: t,
+            small: t && (w < 80 || h < 24),
+        };
+        if s.small {
+            s.put(
+                0,
+                0,
+                w,
+                h,
+                Role::Top,
+                "请调整终端至 80 × 24，操作状态已保留",
+                Target::None,
+                true,
+            );
+            return s;
+        }
+        s.main(ui);
+        if let Some(menu) = ui.menu {
+            s.menu(ui, menu)
+        }
+        if !ui.dialogs.is_empty() {
+            s.dialog(ui)
+        }
+        s
+    }
+    fn text_actions(&mut self, right: i32, y: i32, ed: &Editor, can_paste: bool) {
+        let mut x = right;
+        for (name, action, enabled) in [
+            ("粘贴", Target::EditPaste, can_paste),
+            (
+                "复制",
+                Target::EditCopy,
+                !ed.secret && ed.caret != ed.anchor,
+            ),
+            ("全选", Target::EditSelectAll, !ed.text.is_empty()),
+        ] {
+            if ed.secret && action == Target::EditCopy {
+                continue;
+            }
+            x -= 7;
+            let (label, role, hit) = if enabled {
+                (format!("[{name}]"), Role::Button, action)
+            } else {
+                (format!("·{name}·"), Role::Off, Target::Popup)
+            };
+            self.put(x, y, 7, 1, role, label, hit, true);
+        }
+    }
+    fn main(&mut self, ui: &mut Ui) {
+        use Role::*;
+        let (w, h, u, r, t) = (self.w, self.h, self.unit, self.row, self.terminal);
+        let b = &ui.browser;
+        let a = b.archive().is_some();
+        let mut y = 0;
+        let bar = if t { 1 } else { 28 };
+        let tool = if t { 1 } else { 70 };
+        let addr = if t { 1 } else { 34 };
+        self.put(0, 0, w, h, Base, "", Target::Background, false);
+        if t {
+            // The path is clipped from the left by the terminal. Keep the
+            // product, package and internal directory in separate cells so
+            // long names cannot push the title or the » boundary off-screen.
+            let title = " Taba  │  ";
+            let left = title.width() as i32;
+            self.put(0, y, left, r, Top, title, Target::None, false);
+            if a {
+                let place = b.place();
+                let name = place
+                    .source
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let width = (name.width() as i32).min((w - left) / 2).max(1);
+                self.put(left, y, width, r, Top, name.as_ref(), Target::None, false);
+                self.put(left + width, y, 3, r, Top, " » ", Target::None, false);
+                self.put(
+                    left + width + 3,
+                    y,
+                    w - left - width - 3,
+                    r,
+                    Top,
+                    format!("\\{}", place.base.replace('/', "\\")),
+                    Target::None,
+                    false,
+                );
+            } else {
+                self.put(left, y, w - left, r, Top, b.address(), Target::None, false);
+            }
+            y += r;
+        }
+        self.put(0, y, w, bar, Bar, "", Target::Background, false);
+        let mut x = if t { 0 } else { 4 };
+        for (i, label) in MENUS.iter().enumerate() {
+            let hot = ui.menu == Some(crate::Menu::Main(i))
+                || (ui.focus == Focus::Menu && ui.menu.is_none() && ui.active == i);
+            self.put(
+                x,
+                y,
+                7 * u,
+                bar,
+                if hot { Active } else { Menu },
+                *label,
+                Target::Menu(i),
+                true,
+            );
+            x += 7 * u;
+        }
+        self.put(
+            w - 20 * u,
+            y,
+            10 * u,
+            bar,
+            Menu,
+            if t { "操作 ▾" } else { "操作  ▾" },
+            Target::Command(Cmd::Actions),
+            true,
+        );
+        self.put(
+            w - 10 * u,
+            y,
+            10 * u,
+            bar,
+            if ui.busy() || ui.nav.is_some() || ui.focus == Focus::Status {
+                Active
+            } else {
+                Menu
+            },
+            if ui.busy() || ui.nav.is_some() {
+                "● 任务"
+            } else {
+                "任务 F8"
+            },
+            Target::Command(Cmd::Tasks),
+            true,
+        );
+        y += bar;
+        self.put(0, y, w, tool, Bar, "", Target::Background, false);
+        x = if t { 0 } else { 5 };
+        let toolw = if t { 10 } else { 76 };
+        for (i, &cmd) in TOOLBAR.iter().enumerate() {
+            if x + toolw + 8 * u > w {
+                break;
+            }
+            let disabled = ui.reason(cmd).is_some();
+            let hot = ui.focus == Focus::Tools && ui.active == i;
+            let text = if t && disabled {
+                format!("·{}·", cmd.label())
+            } else if t {
+                format!("[{}]", cmd.label())
+            } else {
+                cmd.label().into()
+            };
+            self.put(
+                x,
+                y,
+                toolw,
+                tool,
+                if hot {
+                    Active
+                } else if disabled {
+                    ToolOff(i)
+                } else {
+                    Tool(i)
+                },
+                text,
+                Target::Command(cmd),
+                true,
+            );
+            self.decorate(Decoration::Tool(i, disabled));
+            x += toolw;
+        }
+        if t || x < 7 * toolw {
+            self.put(
+                w - 9 * u,
+                y,
+                9 * u,
+                tool,
+                Button,
+                "更多 ▾",
+                Target::More,
+                true,
+            );
+        }
+        y += tool;
+        self.put(0, y, w, addr, Bar, "", Target::Background, false);
+        let seg = if t { 4 } else { 34 };
+        for (i, (label, cmd)) in [("←", Cmd::Back), ("→", Cmd::Next), ("↑", Cmd::Up)]
+            .into_iter()
+            .enumerate()
+        {
+            self.put(
+                i as i32 * seg,
+                y,
+                seg,
+                addr,
+                if ui.reason(cmd).is_some() {
+                    Off
+                } else {
+                    Button
+                },
+                label,
+                Target::Command(cmd),
+                true,
+            );
+        }
+        x = seg * 3;
+        let end = w - if t { 17 } else { 162 };
+        let edit_end = end - 5 * u;
+        self.put(
+            edit_end,
+            y,
+            5 * u,
+            addr,
+            if ui.reason(Cmd::History).is_some() {
+                Off
+            } else {
+                Button
+            },
+            "历史",
+            Target::Command(Cmd::History),
+            true,
+        );
+        let editing = ui.focus == Focus::Address && ui.menu.is_none() && ui.dialogs.is_empty();
+        self.put(
+            x,
+            y,
+            edit_end - x - i32::from(t) - if editing { 5 * u } else { 0 },
+            addr,
+            if editing { Editing } else { Input },
+            if editing {
+                ui.address.text.to_string()
+            } else {
+                b.address()
+            },
+            Target::Address,
+            false,
+        );
+        if editing {
+            self.put(
+                edit_end - 5 * u,
+                y,
+                5 * u,
+                addr,
+                Button,
+                "清空",
+                Target::ClearAddress,
+                true,
+            )
+        }
+        self.put(end, y, 6 * u, addr, Button, "转到", Target::Go, true);
+        self.put(
+            end + 6 * u,
+            y,
+            5 * u,
+            addr,
+            Button,
+            if editing { "取消" } else { "刷新" },
+            if editing {
+                Target::Restore
+            } else {
+                Target::Command(Cmd::Refresh)
+            },
+            true,
+        );
+        self.put(
+            w - 6 * u,
+            y,
+            3 * u,
+            addr,
+            Button,
+            "‹",
+            Target::Horizontal(-5),
+            true,
+        );
+        self.put(
+            w - 3 * u,
+            y,
+            3 * u,
+            addr,
+            Button,
+            "›",
+            Target::Horizontal(5),
+            true,
+        );
+        y += addr;
+        let mark = if t { 5 } else { 40 };
+        let sb = if t { 1 } else { 16 };
+        let header = if t { 1 } else { 26 };
+        let mut columns = vec![];
+        let limit = if a { 6 } else { 4 };
+        let mut hidden;
+        x = mark;
+        let mut widths = ui.prefs.widths.map(|s| s as i32 * u);
+        if !t {
+            if a && w < 918 {
+                for (i, n) in [(1, 13), (2, 13), (3, 19), (4, 12)] {
+                    if !ui.prefs.resized[i] {
+                        widths[i] = n * u;
+                    }
+                }
+            }
+            let flexible = w
+                - mark
+                - sb
+                - (1..limit)
+                    .filter(|&i| ui.prefs.visible[i])
+                    .map(|i| widths[i])
+                    .sum::<i32>();
+            if !ui.prefs.resized[0] && ui.prefs.widths[0] == Preferences::default().widths[0] {
+                widths[0] = flexible.max(22 * u);
+            }
+        }
+        if t && w < 96 {
+            let defaults = Preferences::default();
+            for (i, value) in [if a { 25 } else { 27 }, 12, 12].into_iter().enumerate() {
+                if !ui.prefs.resized[i] && ui.prefs.widths[i] == defaults.widths[i] {
+                    widths[i] = value;
+                }
+            }
+        }
+        // Keep the mark and name visible, while reserving room for at least
+        // one data column. A focused header is scrolled into view as a unit.
+        if (1..limit).any(|i| ui.prefs.visible[i]) {
+            widths[0] = widths[0].min((w - mark - sb - 15 * u).max(8 * u));
+        }
+        let width = widths[..limit]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| ui.prefs.visible[*i])
+            .map(|(_, v)| v)
+            .sum::<i32>();
+        let max_offset = (width + mark + sb - w).max(0);
+        if ui.focus == Focus::Header && ui.active < limit {
+            let space = (w - mark - sb - widths[0]).max(0);
+            let before = (1..ui.active)
+                .filter(|&i| ui.prefs.visible[i])
+                .map(|i| widths[i])
+                .sum::<i32>();
+            let end = before + widths[ui.active];
+            let offset = ui.horizontal as i32 * u;
+            if ui.active == 0 {
+                ui.horizontal = 0;
+            } else if offset > before || widths[ui.active] > space {
+                ui.horizontal = (before / u) as usize;
+            } else if end > offset + space {
+                ui.horizontal = ((end - space + u - 1) / u) as usize;
+            }
+        }
+        ui.horizontal = ui.horizontal.min(((max_offset + u - 1) / u) as usize);
+        hidden = ui.horizontal as i32 * u;
+        self.put(0, y, w, header, Head, "", Target::Background, false);
+        self.put(
+            0,
+            y,
+            mark,
+            header,
+            Head,
+            if b.count() > 0 && b.count() == b.pos.marked.len() {
+                "[x]"
+            } else {
+                "[ ]"
+            },
+            Target::All,
+            true,
+        );
+        self.decorate(Decoration::Mark {
+            selected: b.count() > 0 && b.count() == b.pos.marked.len(),
+            partial: !b.pos.marked.is_empty() && b.pos.marked.len() < b.count(),
+            here: false,
+            anchor: false,
+        });
+        for i in 0..limit {
+            if !ui.prefs.visible[i] {
+                continue;
+            }
+            let orig = widths[i];
+            let actual = if i == 0 {
+                orig
+            } else {
+                let n = orig.min(hidden);
+                hidden -= n;
+                orig - n
+            };
+            let cw = actual.min(w - x - sb);
+            if cw < 6 * u {
+                continue;
+            }
+            columns.push((i, x, cw));
+            let col = COLUMNS[i];
+            let arrow = if b.view.sort.column == col {
+                if b.view.sort.reverse { " ↓" } else { " ↑" }
+            } else {
+                ""
+            };
+            self.put(
+                x,
+                y,
+                cw,
+                header,
+                if ui.focus == Focus::Header && ui.active == i {
+                    Active
+                } else {
+                    Head
+                },
+                format!(" {}{arrow}", col.name()),
+                Target::Header(i),
+                false,
+            );
+            let border = if t { 1 } else { 5 };
+            self.put(
+                x + cw - border,
+                y,
+                border,
+                header,
+                Divider,
+                if t { "│" } else { "" },
+                Target::Divider(i),
+                true,
+            );
+            x += cw;
+        }
+        y += header;
+        let footer = if t { 3 } else { 54 };
+        let available = (h - y - footer).max(1);
+        ui.page = (available / r).max(1) as usize;
+        self.list = Rect {
+            x: 0,
+            y,
+            w,
+            h: available,
+        };
+        let top = b.pos.top.min((b.count() + 1).saturating_sub(ui.page));
+        for (n, pos) in (top..=b.count()).take(ui.page).enumerate() {
+            let row = b.view.at(pos);
+            let selected = row.is_some_and(|v| b.pos.marked.contains(&v.id));
+            let current = pos == b.pos.cursor;
+            let folder = row.is_none_or(|v| v.dir);
+            let is_anchor = row.is_some_and(|v| b.pos.anchor.as_ref() == Some(&v.id));
+            let bg = if selected && current {
+                Selected
+            } else if current {
+                Cursor
+            } else if selected {
+                Marked
+            } else {
+                Row
+            };
+            let py = y + n as i32 * r;
+            self.put(0, py, w - sb, r, bg, "", Target::Row(pos), false);
+            let prefix = if current {
+                ">"
+            } else if is_anchor {
+                "•"
+            } else {
+                " "
+            };
+            let check = if pos == 0 {
+                ""
+            } else if selected {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            self.put(
+                0,
+                py,
+                mark,
+                r,
+                bg,
+                format!("{prefix}{check}"),
+                if pos == 0 {
+                    Target::Row(pos)
+                } else {
+                    Target::Mark(pos)
+                },
+                true,
+            );
+            if pos > 0 {
+                self.decorate(Decoration::Mark {
+                    selected,
+                    partial: false,
+                    here: current,
+                    anchor: is_anchor,
+                });
+            }
+            for &(i, xx, cw) in &columns {
+                let text = if i == 0 {
+                    let name = match row {
+                        None => "..".into(),
+                        Some(v) if b.view.location.filter.is_some() => b.view.partial(&v.id),
+                        Some(v) => v.name().into(),
+                    };
+                    let symbol = if folder {
+                        if t { "+" } else { "▸" }
+                    } else if row.is_some_and(|v| v.encrypted) {
+                        "*"
+                    } else if !a && row.is_some_and(|v| v.archive.is_some()) {
+                        if t { "#" } else { "▣" }
+                    } else {
+                        " "
+                    };
+                    if t { format!("{symbol} {name}") } else { name }
+                } else {
+                    row.map(|v| format!(" {}", v.value(COLUMNS[i])))
+                        .unwrap_or_default()
+                };
+                self.put(
+                    xx,
+                    py,
+                    cw,
+                    r,
+                    if bg == Row && folder && i == 0 {
+                        Folder
+                    } else {
+                        bg
+                    },
+                    text,
+                    Target::Row(pos),
+                    false,
+                );
+                if !t && i == 0 {
+                    let glyph = match row {
+                        None => Glyph::Up,
+                        Some(v) if v.dir => Glyph::Folder,
+                        Some(v) if v.encrypted => Glyph::Locked,
+                        Some(v) if v.archive.is_some() => Glyph::Archive,
+                        _ => Glyph::File,
+                    };
+                    self.decorate(Decoration::File(glyph));
+                }
+            }
+        }
+        let (track, thumb, offset) = self.scroll_bar(b.count() + 1, ui.page, top);
+        self.put(w - sb, y, sb, r, Scroll, "▲", Target::ScrollBy(-1), true);
+        self.put(w - sb, y + r, sb, track, Scroll, "", Target::Scroll, true);
+        self.put(
+            w - sb,
+            y + r + offset,
+            sb,
+            thumb,
+            Thumb,
+            "",
+            Target::Scroll,
+            true,
+        );
+        self.put(
+            w - sb,
+            y + available - r,
+            sb,
+            r,
+            Scroll,
+            "▼",
+            Target::ScrollBy(1),
+            true,
+        );
+        y = h - footer;
+        let count = b.pos.marked.len();
+        let selected_bytes = ui.selected_size_label();
+        let status = format!(
+            " 已选 {count} 项  {selected_bytes}    │    {} 文件夹   {} 文件   {}     {}/{}",
+            b.view.dirs,
+            b.view.files,
+            if b.view.unknown_sizes {
+                "–".into()
+            } else {
+                size(b.view.bytes)
+            },
+            b.pos.cursor,
+            b.count()
+        );
+        let sh = if t { 1 } else { 27 };
+        self.put(0, y, w, sh, Status, status, Target::Background, false);
+        y += sh;
+        let address_edit =
+            t && ui.focus == Focus::Address && ui.dialogs.is_empty() && ui.menu.is_none();
+        let message = if address_edit {
+            "Enter 转到   Esc 还原   Ctrl+V 内部粘贴".into()
+        } else if ui.busy() {
+            "任务进行中，点击查看进度".into()
+        } else if let Some(n) = &ui.nav {
+            let p = n.control.snapshot();
+            format!("正在读取…   {}  ·  点击查看任务  F8", p.stage)
+        } else if !ui.message.is_empty() {
+            ui.message.clone()
+        } else if let Some(f) = &b.view.location.filter {
+            let current = b.row().map(|v| b.view.partial(&v.id)).unwrap_or_default();
+            format!(
+                "{} “{}” · 点击返回  │  {current}",
+                if f.recursive {
+                    "递归查找"
+                } else {
+                    "当前目录"
+                },
+                f.query
+            )
+        } else if t {
+            (if ui.mouse {
+                "m 菜单  Enter 打开  Space 标记  ↑↓ 移动  Ctrl+G 关闭鼠标"
+            } else {
+                "键盘模式 · m 菜单 · Ctrl+G 恢复鼠标"
+            })
+            .into()
+        } else {
+            let action = [Cmd::Extract, Cmd::Add, Cmd::Find]
+                .into_iter()
+                .find(|cmd| ui.reason(*cmd).is_none())
+                .unwrap_or(Cmd::Help);
+            format!(
+                "双击打开    Space 标记    右击操作    {} {}    {} 上一级",
+                action.hint().split(" / ").next().unwrap_or(""),
+                action.label(),
+                Cmd::Up.hint()
+            )
+        };
+        self.put(
+            0,
+            y,
+            w,
+            sh,
+            Hint,
+            format!(" {message}"),
+            if address_edit {
+                Target::Popup
+            } else if ui.busy() || ui.nav.is_some() {
+                Target::Command(Cmd::Tasks)
+            } else if b.view.location.filter.is_some() {
+                Target::Command(Cmd::Unfilter)
+            } else {
+                Target::Background
+            },
+            false,
+        );
+        if address_edit {
+            self.text_actions(w, y, &ui.address, ui.clipboard.is_some());
+        }
+        y += sh;
+        if t {
+            self.put(0, y, w, 1, Top, "", Target::Background, false);
+            let count = FOOTER.len() as i32;
+            for (i, cmd) in FOOTER.into_iter().enumerate() {
+                let disabled = ui.reason(cmd).is_some();
+                let label = cmd.footer();
+                let start = i as i32 * w / count;
+                self.put(
+                    start,
+                    y,
+                    (i as i32 + 1) * w / count - start,
+                    1,
+                    if disabled { Off } else { Top },
+                    if disabled {
+                        format!("·{label}")
+                    } else {
+                        label
+                    },
+                    Target::Command(cmd),
+                    true,
+                )
+            }
+        }
+    }
+}
+impl Scene {
+    fn menu(&mut self, ui: &Ui, menu: Menu) {
+        let commands = ui.commands(menu);
+        let u = self.unit;
+        let r = if self.terminal { 1 } else { 26 };
+        let w = (42 * u).min(self.w);
+        let h = (commands.len() as i32 + 1) * r;
+        let (x, y) = match menu {
+            Menu::Main(i) => (i as i32 * 7 * u, if self.terminal { 2 } else { 28 }),
+            Menu::More => (self.w - w, if self.terminal { 3 } else { 98 }),
+            _ if ui.menu_at == (0, 0) => (9 * u, self.list.y),
+            _ => ui.menu_at,
+        };
+        let x = x.clamp(0, (self.w - w).max(0));
+        let y = y.clamp(0, (self.h - h).max(0));
+        self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
+        for (i, cmd) in commands.iter().enumerate() {
+            let why = ui.reason(*cmd);
+            let hot = i == ui.menu_item;
+            let label = format!(
+                "{} {}  {}",
+                match (hot, *cmd == Cmd::Mouse && ui.mouse, why.is_some()) {
+                    (true, true, _) => "›✓",
+                    (true, _, true) => "›·",
+                    (true, _, _) => "›",
+                    (_, true, _) => "✓",
+                    (_, _, true) => "·",
+                    _ => " ",
+                },
+                cmd.label(),
+                why.as_deref().unwrap_or(cmd.displayed_keys(self.terminal))
+            );
+            self.put(
+                x,
+                y + i as i32 * r,
+                w,
+                r,
+                if hot {
+                    Role::Active
+                } else if why.is_some() {
+                    Role::Off
+                } else {
+                    Role::Menu
+                },
+                label,
+                Target::MenuItem(i),
+                false,
+            );
+        }
+        self.put(
+            x,
+            y + h - r,
+            w,
+            r,
+            Role::Status,
+            " 关闭菜单",
+            Target::Popup,
+            true,
+        );
+    }
+    fn dialog(&mut self, ui: &mut Ui) {
+        let progress = match ui.dialogs.last().map(|d| &d.sheet) {
+            Some(Sheet::Details | Sheet::Reading(_)) => Some(ui.progress_details()),
+            Some(Sheet::Progress) => Some(ui.progress_lines()),
+            _ => None,
+        };
+        let phase = ui.progress().map(|p| p.phase);
+        let d = ui.dialogs.last_mut().unwrap();
+        if matches!(d.sheet, Sheet::Help) {
+            for (line, text) in d
+                .lines
+                .iter_mut()
+                .zip(ui.events.header(ui.terminal, ui.mouse))
+            {
+                *line = text;
+            }
+        }
+        if let Some(progress) = progress {
+            d.lines = progress;
+            if matches!(d.sheet, Sheet::Details | Sheet::Reading(_)) {
+                d.wrap_lines(self.terminal);
+            }
+        }
+        if matches!(d.sheet, Sheet::Exit) && phase == Some(Phase::Commit) {
+            d.lines = vec!["正在提交，暂不可中断。可返回任务，或等待提交结束后退出。".into()];
+        }
+        let (t, u) = (self.terminal, self.unit);
+        let r = if t { 1 } else { 31 };
+        let line = if t { 1 } else { 23 };
+        let top = if t { 1 } else { 36 };
+        let inset = if t { 2 } else { 18 };
+        let gap = if t { 1 } else { 12 };
+        let w = (if t {
+            self.w.min(88) - 4
+        } else {
+            self.w.min(740) - 36
+        })
+        .max(30);
+        let x = (self.w - w) / 2;
+        let inner = w - inset * 2;
+        let directory = matches!(d.sheet, Sheet::Directory { .. });
+        let records = d.selectable_records();
+        let history = matches!(d.sheet, Sheet::History);
+        let lines = &d.lines;
+        let inline = if t {
+            0
+        } else {
+            d.fields
+                .iter()
+                .filter(|f| matches!(f.value, Value::Link(Button::Browse | Button::ChooseFile)))
+                .count() as i32
+        };
+        let nf = d.fields.len() as i32 - inline;
+        let button_rows = 1;
+        let fixed = top + gap * 2 + nf * r + line + r * button_rows + if t { 1 } else { 12 };
+        let max_lines = ((self.h - 2 * gap - fixed) / line).max(1) as usize;
+        ui.dialog_page = max_lines;
+        let count = if directory {
+            max_lines.min(13)
+        } else {
+            lines.len().min(max_lines)
+        };
+        let h = fixed + line * count as i32;
+        let y = (self.h - h).max(0) / 2;
+        let bottom = y + h;
+        self.modal = Rect { x, y, w, h };
+        if !t {
+            self.put(0, 0, self.w, self.h, Role::Shade, "", Target::Popup, false)
+        } else {
+            self.tiles.iter_mut().for_each(|t| t.target = Target::Popup);
+            self.put(0, y, self.w, h, Role::Base, "", Target::Popup, false);
+        }
+        self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
+        self.put(
+            x,
+            y,
+            w - 6 * u,
+            top,
+            Role::Title,
+            format!("  {}", d.title),
+            Target::Popup,
+            false,
+        );
+        if t {
+            for py in (y + 1)..bottom {
+                self.put(x, py, 1, 1, Role::Popup, "│", Target::Popup, false);
+                self.put(x + w - 1, py, 1, 1, Role::Popup, "│", Target::Popup, false);
+            }
+            self.put(
+                x,
+                bottom - 1,
+                w,
+                1,
+                Role::Popup,
+                format!("└{}┘", "─".repeat(w.saturating_sub(2) as usize)),
+                Target::Popup,
+                false,
+            );
+        }
+        self.put(
+            x + w - 6 * u,
+            y,
+            6 * u,
+            top,
+            Role::Title,
+            "×",
+            Target::Cancel,
+            true,
+        );
+        let left = x + inset;
+        let mut py = y + top + gap;
+        let mut field_y = py + if directory { 0 } else { count as i32 * line };
+        if directory || records {
+            py += nf * r;
+            if d.chosen < d.top {
+                d.top = d.chosen
+            }
+            if d.chosen >= d.top + count {
+                d.top = d.chosen + 1 - count
+            }
+        }
+        d.top = d.top.min(lines.len().saturating_sub(count));
+        self.modal_content = Rect {
+            x: left,
+            y: py,
+            w: inner,
+            h: line * count as i32,
+        };
+        let scroll = lines.len() > count;
+        for (i, s) in lines.iter().enumerate().skip(d.top).take(count) {
+            let selected = (directory || records) && d.chosen == i;
+            let role = if selected {
+                Role::Active
+            } else if matches!(d.sheet, Sheet::Progress) && i == 3 {
+                Role::Progress
+            } else {
+                Role::Text
+            };
+            let label = if history {
+                let units = (inner / u - if scroll { 3 } else { 0 } - 2).max(1) as usize;
+                format!(
+                    "{} {}",
+                    if selected { ">" } else { " " },
+                    history_label(s, units)
+                )
+            } else if directory || records {
+                format!("{} {s}", if selected { ">" } else { " " })
+            } else {
+                s.to_owned()
+            };
+            self.put(
+                left,
+                py,
+                inner - if scroll { 3 * u } else { 0 },
+                line,
+                role,
+                label,
+                if directory || records {
+                    Target::Item(i)
+                } else {
+                    Target::Popup
+                },
+                false,
+            );
+            py += line;
+        }
+        if scroll {
+            let sy = y + top + gap + if directory { nf * r } else { 0 };
+            self.put(
+                x + w - inset - 3 * u,
+                sy,
+                3 * u,
+                line,
+                Role::Button,
+                "↑",
+                Target::Page(-1),
+                true,
+            );
+            self.put(
+                x + w - inset - 3 * u,
+                sy + (count as i32 - 1) * line,
+                3 * u,
+                line,
+                Role::Button,
+                "↓",
+                Target::Page(1),
+                true,
+            );
+        }
+        let mut dropdown = None;
+        for (i, f) in d.fields.iter().enumerate() {
+            let mut value = f.render(d.show);
+            let hot = d.focus == i;
+            let target = Target::Field(i);
+            if !t && let Value::Link(btn @ (Button::Browse | Button::ChooseFile)) = f.value {
+                let tail = if btn == Button::ChooseFile { 1 } else { inline };
+                self.put(
+                    left + inner - tail * 88,
+                    field_y - r + 1,
+                    86,
+                    r - 2,
+                    if hot { Role::Active } else { Role::Button },
+                    value,
+                    target,
+                    true,
+                );
+                continue;
+            }
+            let right = if f.id == d.browse_key { inline * 88 } else { 0 };
+            let fh = if t { 1 } else { r - 2 };
+            let fy = if t { field_y } else { field_y + 1 };
+            if let Some(why) = f.disabled {
+                let label = match f.value {
+                    Value::Check(_) => format!("– {}  ·  {why}", f.label),
+                    Value::Option(_, _) => format!("– {}  {}  ·  {why}", f.label, value),
+                    _ => format!("– {}  ·  {why}", f.label),
+                };
+                self.put(left, fy, inner, fh, Role::Off, label, target, false);
+                field_y += r;
+                continue;
+            }
+            let (label_width, role) = match &f.value {
+                Value::Check(_) | Value::Link(_) => {
+                    (0, if hot { Role::Active } else { Role::Button })
+                }
+                Value::Line(_) => (14 * u, Role::Muted),
+                Value::Edit(_) => (14 * u, if hot { Role::Editing } else { Role::Input }),
+                Value::Option(opts, _) => {
+                    if d.options == Some(i) {
+                        dropdown = Some((field_y + r, opts, d.option_cursor))
+                    }
+                    (14 * u, if hot { Role::Active } else { Role::Button })
+                }
+            };
+            let decoration = if t {
+                Decoration::None
+            } else {
+                match &f.value {
+                    Value::Check(v) => {
+                        value = f.label.clone();
+                        Decoration::Check(*v)
+                    }
+                    Value::Option(items, n) => {
+                        value = items[*n].clone();
+                        Decoration::Choice
+                    }
+                    _ => Decoration::None,
+                }
+            };
+            if label_width > 0 {
+                self.put(
+                    left,
+                    field_y,
+                    label_width,
+                    r,
+                    Role::Text,
+                    format!("{}{}", if hot { "› " } else { "" }, f.label),
+                    target.clone(),
+                    false,
+                );
+            }
+            let action = if matches!(f.value, Value::Edit(_)) {
+                Some((if t { 6 } else { 7 } * u, Target::ClearField(i), "清空"))
+            } else if f.id == "scope"
+                && let Sheet::Extract { scopes, .. } = &d.sheet
+                && scopes.iter().any(|s| s.scope == Scope::Current)
+            {
+                Some((13 * u, Target::OnlyCurrent, "仅当前项"))
+            } else {
+                None
+            };
+            let aw = action.as_ref().map_or(0, |a| a.0);
+            let indent = if !t && matches!(f.value, Value::Link(Button::Advanced)) {
+                14 * u
+            } else {
+                label_width
+            };
+            let ctrl_gap = if !t && aw > 0 { 3 } else { 0 };
+            self.put(
+                left + indent,
+                fy,
+                inner - indent - aw - right - ctrl_gap,
+                fh,
+                role,
+                value,
+                target,
+                label_width == 0,
+            );
+            self.decorate(decoration);
+            if let Some((aw, target, label)) = action {
+                self.put(
+                    left + inner - aw - right,
+                    fy,
+                    aw - if t { 0 } else { 2 },
+                    fh,
+                    Role::Button,
+                    label,
+                    target,
+                    true,
+                );
+            }
+            field_y += r;
+        }
+        let btn_y = bottom - r - gap;
+        let status = if !d.error.is_empty() {
+            d.error.clone()
+        } else if history {
+            format!(
+                "{}/{}   单击或 ↑↓、Enter 填入地址，核对后转到",
+                d.chosen + 1,
+                lines.len()
+            )
+        } else if records {
+            format!(
+                "{}/{}    单击记录或 ↑↓ 选择、Enter 查看详情",
+                d.chosen + 1,
+                lines.len()
+            )
+        } else if directory && ui.picker_job.is_some() {
+            "正在读取目录，仍可返回…".into()
+        } else if directory {
+            "单击后确定或 Space 选用，双击或 Enter 进入".into()
+        } else if scroll {
+            format!(
+                "{}–{} / {}  ·  ↑↓ 滚动",
+                d.top + 1,
+                (d.top + count).min(lines.len()),
+                lines.len()
+            )
+        } else if t && !d.fields.is_empty() {
+            "Tab 切换   ← → 调整   Enter 确认   Esc 返回".into()
+        } else {
+            String::new()
+        };
+        let detail_w = if d.has_details() { 11 * u } else { 0 };
+        if detail_w != 0 {
+            let active = d.button() == Some(Button::Explain);
+            self.put(
+                left + inner - detail_w,
+                btn_y - line,
+                detail_w,
+                line,
+                if active { Role::Active } else { Role::Button },
+                match (t, active) {
+                    (true, true) => "<详情 F1>",
+                    (true, false) => "[详情 F1]",
+                    _ => "详情 F1",
+                },
+                Target::Button(Button::Explain),
+                true,
+            );
+        }
+        self.put(
+            left,
+            btn_y - line,
+            inner - detail_w,
+            line,
+            if d.error.is_empty() {
+                Role::Muted
+            } else {
+                Role::Error
+            },
+            status,
+            Target::Popup,
+            false,
+        );
+        if t && d.error.is_empty()
+            && !scroll
+            && !directory
+            && let Some(Field {
+                value: Value::Edit(ed),
+                disabled: None,
+                ..
+            }) = d.fields.get(d.focus)
+        {
+            self.text_actions(left + inner, btn_y - line, ed, ui.clipboard.is_some());
+        }
+        let mut bx = x + w - inset;
+        for (i, &b) in d.buttons.iter().enumerate().rev() {
+            let enabled = b.enabled(phase) && (b != Button::Ok || d.range_ready());
+            let is_focused = enabled && d.focus == d.fields.len() + i;
+            let mut label = b.name();
+            if b == Button::Quit && phase == Some(Phase::Commit) {
+                label = "完成后退出";
+            }
+            if !enabled && t {
+                label = if b == Button::Ok {
+                    "–确定"
+                } else if b == Button::Cancel {
+                    "–取消"
+                } else {
+                    "–暂停"
+                };
+            }
+            if b == Button::Pause && matches!(phase, Some(Phase::Paused | Phase::Pausing)) {
+                label = "继续"
+            }
+            if b == Button::Ok
+                && matches!(
+                    d.sheet,
+                    Sheet::Help | Sheet::Message | Sheet::Preview | Sheet::Details | Sheet::Tasks
+                )
+            {
+                label = "关闭"
+            }
+            if b == Button::Ok && history {
+                label = "填入地址";
+            }
+            if b == Button::Close && matches!(d.sheet, Sheet::Exit) {
+                label = "返回任务"
+            }
+            if matches!(d.sheet, Sheet::ReviewExit) {
+                label = match b {
+                    Button::Quit => "确认退出",
+                    Button::Close => "返回列表",
+                    _ => label,
+                };
+            }
+            if b == Button::Close && matches!(d.sheet, Sheet::ConfirmOverwrite) {
+                label = "返回修改"
+            }
+            let bw = ((label.width() as i32 + if t { 3 } else { 5 }) * u)
+                .max(if t { 8 } else { 82 })
+                .min(inner / d.buttons.len() as i32 - u);
+            let role = if !enabled {
+                Role::Off
+            } else if is_focused {
+                Role::Active
+            } else if matches!(b, Button::Overwrite | Button::Confirm | Button::Quit) {
+                Role::Warn
+            } else if b == Button::Ok && d.button().is_none() {
+                Role::Primary
+            } else {
+                Role::Button
+            };
+            bx -= bw;
+            self.put(
+                bx,
+                btn_y,
+                bw,
+                r,
+                role,
+                if t {
+                    format!(
+                        "{}{}{}",
+                        if is_focused { "<" } else { "[" },
+                        label,
+                        if is_focused { ">" } else { "]" }
+                    )
+                } else if is_focused {
+                    format!("› {label}")
+                } else {
+                    label.into()
+                },
+                if enabled {
+                    Target::Button(b)
+                } else {
+                    Target::Popup
+                },
+                true,
+            );
+            bx -= u;
+        }
+        if let Some((y, options, selected)) = dropdown {
+            self.tiles.iter_mut().for_each(|v| v.target = Target::Popup);
+            let y = y.min(self.h - options.len() as i32 * r);
+            for (i, label) in options.iter().enumerate() {
+                self.put(
+                    left + 14 * u,
+                    y + i as i32 * r,
+                    inner - 14 * u,
+                    r,
+                    if selected == i {
+                        Role::Active
+                    } else {
+                        Role::Menu
+                    },
+                    format!(" {}  {label}", if i == selected { "✓" } else { " " }),
+                    Target::Option(i),
+                    false,
+                );
+            }
+        }
+    }
+}

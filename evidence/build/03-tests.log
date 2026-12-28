@@ -1,0 +1,162 @@
+Taba | cargo test --workspace --locked
+   Compiling taba-core v0.1.0 (<workspace>\crates\taba-core)
+   Compiling taba-classic v0.1.0 (<workspace>\crates\taba-classic)
+   Compiling taba-console v0.1.0 (<workspace>\crates\taba-console)
+   Compiling taba-desktop v0.1.0 (<workspace>\crates\taba-desktop)
+    Finished `test` profile [unoptimized] target(s) in 6.77s
+     Running unittests src\lib.rs (target\debug\build\taba-classic/67a1cec3676e63f3\out\taba_classic-67a1cec3676e63f3.exe)
+
+running 36 tests
+test tests::command_ids_and_shortcuts_are_unique ... ok
+test tests::grapheme_edits_and_password_protection ... ok
+test tests::add_review_matches_extension_and_exact_custom_volume ... ok
+test tests::closing_picker_cancels_only_child_and_stale_results_are_ignored ... ok
+test tests::disk_commands_obey_marks_not_a_moved_cursor ... ok
+test tests::extraction_preview_matches_committed_mapping_and_keeps_exact_ids ... ok
+test tests::matrix_covers_every_command_once ... ok
+test tests::header_skips_hidden_columns_keeps_focus_and_name_visible ... ok
+test tests::basic_context_targets_a_single_item_but_toolbar_keeps_no_mark_default ... ok
+test tests::disk_extract_keeps_its_archive_root_after_browsing_elsewhere ... ok
+test tests::layout_change_cancels_old_capture_and_double_click_without_resetting_input ... ok
+test tests::long_error_details_return_to_the_correct_form_on_every_input_route ... ok
+test tests::history_keeps_full_paths_restores_marks_and_ignores_unsubmitted_text ... ok
+test tests::footer_keys_are_bound_clickable_and_explain_disabled_commands ... ok
+test tests::modal_refresh_does_not_lose_click_or_allow_click_through ... ok
+test tests::pointer_capture_and_revealed_password_do_not_survive_focus_loss ... ok
+test tests::pending_mapping_cannot_submit_or_survive_another_scope ... ok
+test tests::scrollbar_endpoints_agree_for_large_indexes_and_tall_windows ... ok
+test tests::pinned_range_sort_history_and_hidden_selection ... ok
+test tests::terminal_mouse_text_controls_keep_focus_and_never_copy_passwords ... ok
+test tests::submitted_paths_are_bound_to_the_open_form ... ok
+test tests::task_details_expose_complete_paths_while_commit_disables_unsafe_controls ... ok
+test tests::zip_advanced_disabled_fields_keep_separate_rows ... ok
+test tests::wheel_is_scoped_to_the_uppermost_content_or_dropdown ... ok
+test tests::modified_clicks_never_activate_a_row_or_reuse_a_stale_click ... ok
+test tests::cancelling_protected_open_recovers_parent_and_preserves_the_prior_view ... ok
+test tests::exiting_while_waiting_for_password_or_review_finishes_only_once ... ok
+test tests::search_task_is_inspectable_and_cancellation_discards_queued_results ... ok
+test tests::two_windows_merge_preferences_and_protect_existing_data ... ok
+test tests::task_history_scrolls_to_the_same_entry_and_retains_full_details ... ok
+test tests::default_overwrite_requires_a_deliberate_second_action_on_all_routes ... ok
+test tests::identical_requests_and_disk_output_in_all_layouts ... ok
+test tests::cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation ... ok
+test tests::every_command_activates_from_both_menus_and_both_input_routes ... ok
+test tests::exit_after_interrupted_delivery_lists_every_published_file ... ok
+test tests::selected_folder_size_is_deferred_and_versioned ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+     Running unittests src\main.rs (target\debug\build\taba-console/f69d1823b10a3b94\out\taba-f69d1823b10a3b94.exe)
+
+running 10 tests
+test tui::console_scope_restores_on_panic_and_error ... ignored, run via scripts/console_probes.py in an isolated Windows ConPTY
+test tui::vt::tests::boundaries ... ok
+test tui::vt::tests::sgr ... ok
+test tui::windows::console_record_down_drag_release_and_wheel ... ok
+test tui::view::truncate_on_clusters_in_both_directions ... ok
+test cli::tests::error_exit_contract_and_report ... ok
+test cli::tests::stdin_one_line_only_keeps_spaces_no_secret_in_diagnostics ... ok
+test tui::input::tests::release_and_repeated_actions_do_not_submit_or_duplicate ... ok
+test cli::tests::clap_defaults_literal_entries_and_noninteractive_contract ... ok
+test tui::vt::tests::paste_limit_does_not_split_an_escape ... ok
+
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (target\debug\build\taba-core/3a519edab0237398\out\taba_core-3a519edab0237398.exe)
+
+running 3 tests
+test stage::tests::foreign_backup_cannot_be_replaced_even_on_authorized_overwrite ... ok
+test stage::tests::replaced_numeric_output_is_never_published_or_removed ... ok
+test stage::tests::recovery_keeps_completed_inventory_and_unrelated_subtree ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\driver.rs (target\debug\build\taba-core/4347d302d6cbecee\out\driver-4347d302d6cbecee.exe)
+
+running 5 tests
+test reject_ambiguous_names ... ok
+test stale_archive_not_replaced ... ok
+test genuine_zip ... ok
+test rar_fixtures ... ok
+test delete_exact_file_keep_neighbours ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\transactions.rs (target\debug\build\taba-core/89e70702b6903f80\out\transactions-89e70702b6903f80.exe)
+
+running 15 tests
+test terminal_result_is_sticky_after_cancel_and_commit ... ok
+test skipped_before_a_later_cancel_is_visible_without_publishing_anything ... ok
+test changes_during_conflict_are_not_authorized ... ok
+test cannot_overwrite_the_open_archive ... ok
+test concurrent_arrival_is_reported_as_partial ... ok
+test changes_during_a_later_prompt_are_caught_before_the_first_publish ... ok
+test same_length_change_with_restored_last_write_time_invalidates_consent ... ok
+test cancelled_sdk_job_removes_only_its_own_files_and_reports_unknown_paths ... ok
+test mismatched_directory_has_separate_policy ... ok
+test occupied_target_never_erases_old_content_and_lists_prior_writes ... ok
+test replaced_source_with_same_length_and_timestamp_cannot_enter_new_archive ... ok
+test implicit_parent_inventory_excludes_existing_and_explicit_folders ... ok
+test cannot_replace_a_busy_archive ... ok
+test replacement_mid_delete_is_detected_and_preserved ... ok
+test real_backend_work_stops_and_resumes_or_cancels ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.17s
+
+     Running unittests src\main.rs (target\debug\build\taba-desktop/c166f36ad57a3fee\out\taba_desktop-c166f36ad57a3fee.exe)
+
+running 38 tests
+test frames::offscreen_windows_frames ... ignored, Requires Windows D3D11. Writes only Taba's own off-screen textures.
+test tests::help_reports_pointer_delivery_and_size ... ok
+test tests::keyboard_stage_recovery ... ok
+test tests::ime_composition_does_not_navigate_or_move_focus ... ok
+test tests::keyboard_overwrite_requires_consent ... ok
+test tests::desktop_keyboard_route ... ok
+test tests::desktop_pointer_route ... ok
+test tests::mixed_keyboard_marks_and_pointer_confirmation ... ok
+test tests::keyboard_changed_target_and_cancelled_conflict ... ok
+test tests::keyboard_zip_header_warning ... ok
+test tests::keyboard_zip64_limits ... ok
+test tests::keyboard_address_history ... ok
+test tests::keyboard_rar_and_rar5 ... ok
+test tests::pointer_drag_wheel_scale_and_release ... ok
+test tests::pointer_address_history ... ok
+test tests::pointer_changed_target_and_cancelled_conflict ... ok
+test tests::pointer_overwrite_requires_consent ... ok
+test tests::keyboard_implicit_parents ... ok
+test tests::native_close_callback_while_backend_paused ... ok
+test tests::keyboard_menus_and_recovery ... ok
+test tests::pointer_shift_click_from_cursor_and_fast_ctrl_toggle ... ok
+test tests::pointer_menus_and_recovery ... ok
+test tests::pointer_stage_recovery ... ok
+test tests::pointer_rar_and_rar5 ... ok
+test tests::pointer_zip64_limits ... ok
+test tests::pointer_implicit_parents ... ok
+test tests::pointer_zip_header_warning ... ok
+test tests::secret_reconceal_keeps_in_progress_value ... ok
+test tests::keyboard_seven_delete_and_zip_aes ... ok
+test tests::keyboard_large_scope ... ok
+test tests::pointer_seven_delete_and_zip_aes ... ok
+test tests::pointer_large_scope ... ok
+test tests::keyboard_pause_read_tasks ... ok
+test tests::keyboard_package_search_remove ... ok
+test tests::pointer_package_search_remove ... ok
+test tests::pointer_pause_read_tasks ... ok
+test tests::keyboard_encryption_conflict_cancel ... ok
+test tests::pointer_encryption_conflict_cancel ... ok
+
+test result: ok. 37 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 7.60s
+
+   Doc-tests taba_classic
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests taba_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0 elapsed_ms=17352

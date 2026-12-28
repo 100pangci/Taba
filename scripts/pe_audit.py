@@ -1,0 +1,86 @@
+"""Check the PE headers and imported library names of the three files being packaged."""
+
+import json
+import struct
+import sys
+from pathlib import Path
+
+from fixtures import digest
+
+
+def inspect(p):
+    data = p.read_bytes()
+
+    def get(fmt, offset):
+        return struct.unpack_from("<" + fmt, data, offset)
+
+    assert data[:2] == b"MZ"
+    (origin,) = get("I", 60)
+    assert data[origin : origin + 4] == b"PE\0\0"
+    machine, number, _, _, _, extent, _ = get("HHIIIHH", origin + 4)
+    opt = origin + 24
+    (magic,) = get("H", opt)
+    assert machine == 0x8664 and magic == 0x20B, "Windows x64 required"
+    (subsystem,) = get("H", opt + 68)
+    section = opt + extent
+    ranges = [get("IIII", section + i * 40 + 8) for i in range(number)]
+
+    def file_offset(rva):
+        for size, virtual, raw_size, raw in ranges:
+            if virtual <= rva < virtual + min(size, raw_size):
+                return raw + rva - virtual
+        raise ValueError("missing section")
+
+    libraries = []
+    for slot, desc_len, name_offset in [(1, 20, 12), (13, 32, 4)]:
+        # Normal imports and optional delay-load descriptors.
+        start, size = get("II", opt + 112 + slot * 8)
+        if start == 0:
+            continue
+        begin = file_offset(start)
+        for loc in range(begin, begin + size, desc_len):
+            (name_rva,) = get("I", loc + name_offset)
+            if not name_rva:
+                break
+            pos = file_offset(name_rva)
+            libraries.append(data[pos : data.index(0, pos)].decode("ascii").lower())
+    assert not any(
+        s.startswith(("msvcp1", "vcruntime", "concrt1")) for s in libraries
+    ), libraries
+    if p.name == "taba.exe":
+        assert subsystem == 3
+        assert not set(libraries).intersection(
+            {
+                "d3d11.dll",
+                "dxgi.dll",
+                "opengl32.dll",
+                "dwrite.dll",
+                "d2d1.dll",
+                "vulkan-1.dll",
+            }
+        )
+    if p.name == "taba-desktop.exe":
+        assert subsystem == 2
+    return dict(
+        name=p.name,
+        sha256=digest(p),
+        bytes=len(data),
+        machine="x86_64",
+        subsystem=subsystem,
+        imports=sorted(set(libraries)),
+    )
+
+
+def audit(root):
+    names = ["taba.exe", "taba-desktop.exe", "engine/7z.dll"]
+    results = [inspect(root / name) for name in names]
+    assert (
+        results[-1]["sha256"]
+        == "500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e"
+    )
+    return results
+
+
+if __name__ == "__main__":
+    result = audit(Path(sys.argv[1]))
+    print(json.dumps(result, indent=2))

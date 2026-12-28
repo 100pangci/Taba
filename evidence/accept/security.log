@@ -1,0 +1,19 @@
+Taba | python scripts/check_files.py qa/便携 验收 ef2f24e1/完整 Taba/taba.exe
+Unset DOS date, list/test/extract warning 0x2 and exit 4, verified payload
+ZIP64 declared 0 actual 1 byte: corrupt, no output
+ZIP64 declared 2 actual 1 byte: corrupt, no output
+ZIP64 declared 1099511627777 actual 1 byte: limit, no output
+ZIP64 declared 1099511627776 actual 1 byte: space, no output
+Blocked ambiguous and unsafe archives: 26 sentinel unchanged
+Refused 513 path components before creating the destination
+Confirmed implicit parent inventory, existing directories excluded, explicit empty folder retained
+zip round trip, empty dirs, UTF-8, long path, special names and overlapping selections: 24 entries OK
+7z round trip, empty dirs, UTF-8, long path, special names and overlapping selections: 24 entries OK
+rar_subblock test.txt SHA256 5a5f16e01faf8adf92eb4499a2d3e93010c4b41dbb7f698f4a8466d9f58e6dd2
+rar_windows testdir/test.txt SHA256 2d45c5f87d1b6cef59a1d67a0ddeea9c75a7df81e5b64d30ecff39199b411bd9
+rar5_stored helloworld.txt SHA256 fef9ad8cf601b43f76c6320075f62267c6e5c0a526d750a70b80c919a4a0aad8
+rar5_compressed test.bin SHA256 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+Concurrent create: single.7z one success and one conflict, 1 part(s) verified
+Concurrent create: set.7z one success and one conflict, 6 part(s) verified
+No staged files left
+exit=0 elapsed_ms=2779

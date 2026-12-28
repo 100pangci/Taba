@@ -1,0 +1,143 @@
+{
+  "program_sha256": "506b787cd253f7314742dfe4a887270291f258bb518801978808e371e2d9a59b",
+  "gui_host": "GPUI TestPlatform / native picker callback supplied",
+  "tui_host": "Windows ConPTY",
+  "driver_pairs": {
+    "cli": {
+      "打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9",
+      "打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0"
+    },
+    "gpui-mouse": {
+      "打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9",
+      "打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0"
+    },
+    "gpui-keys": {
+      "打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9",
+      "打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0"
+    },
+    "tui-mouse": {
+      "打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9",
+      "打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0"
+    },
+    "tui-keys": {
+      "打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9",
+      "打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0"
+    },
+    "tui-basic": {
+      "打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9",
+      "打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0"
+    }
+  },
+  "trees": {
+    "cli": {
+      "CLI 输出/": "directory",
+      "说明.txt": "a0e471b3ba3f1a99049e6024d64822c15a4786bfe3ca8e15f6b139068bfdf63f",
+      "CLI 输出/打印机.inf": "3f3f8764e650c300b736c259964d1d1a4936c6010bace1d935e6036648376ea0",
+      "CLI 输出/打印机.cat": "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9"
+    },
+    "interactive": {
+      "素材/": "directory",
+      "说明.txt": "a0e471b3ba3f1a99049e6024d64822c15a4786bfe3ca8e15f6b139068bfdf63f",
+      "素材/-中文.txt": "6dcc320057e12b3240d4a06f15f34cbaeb742a3c40fe9c3237f766b256d4fd6e",
+      "素材/@文書.txt": "72b826ffa515912faf063678427ae401429a314b262ffdff36d6480edf69475b",
+      "素材/é-😀.txt": "b012d422eb36e581648a88f50021bcf44d3157f60f06f7b5608db037232ce1ea",
+      "素材/日本語/": "directory",
+      "素材/更多/": "directory",
+      "素材/空 文件.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "素材/空目录/": "directory",
+      "素材/日本語/こんにちは.txt": "caa07e1747060792a3648d9b1bc34a397856437310a223b7d75c93740daadb3d",
+      "素材/更多/分支/": "directory",
+      "素材/更多/分支/1 & [2].txt": "2b9ded713bf4cc8b6afb9ba2feeda0f0e2d369b33032527a9c36842719a3d063"
+    }
+  },
+  "archives": {
+    "cli.zip": {
+      "sha256": "ae1b03a41317b01880602430260ff37d7c96448eb6943caa12bbf460e16a9a9e",
+      "tree": "cli",
+      "readers": [
+        "gpui-keys",
+        "gpui-mouse",
+        "tui",
+        "cli"
+      ]
+    },
+    "cli.7z": {
+      "sha256": "5c88051f38144bc474b3ed01ae1f37e4b8631eee464672322d2530820264c10e",
+      "tree": "cli",
+      "readers": [
+        "gpui-keys",
+        "gpui-mouse",
+        "tui",
+        "cli"
+      ]
+    },
+    "tui-mouse.zip": {
+      "sha256": "a7b3de0fea648ddead0ba3bcdd487e5d6d5653dcd30ab9bd2e3bce0b5d4f2a89",
+      "tree": "interactive",
+      "readers": [
+        "gpui-keys",
+        "gpui-mouse",
+        "cli"
+      ]
+    },
+    "tui-mouse.7z": {
+      "sha256": "5fd7f11b1dedc611382e3f2d046b621657c8a6e278e482abb6b852955aa46d01",
+      "tree": "interactive",
+      "readers": [
+        "gpui-keys",
+        "gpui-mouse",
+        "cli"
+      ]
+    },
+    "tui-keys.zip": {
+      "sha256": "00af12cc1c54bb76ce33f63c8406bff8d46e9e0e0e05db52e0cda9aa5eeee6a8",
+      "tree": "interactive",
+      "readers": [
+        "gpui-keys",
+        "gpui-mouse",
+        "cli"
+      ]
+    },
+    "tui-keys.7z": {
+      "sha256": "300216e4287e977e45ad3d49066cd89888e3a4d81a9bfce640540ff4e1811984",
+      "tree": "interactive",
+      "readers": [
+        "gpui-keys",
+        "gpui-mouse",
+        "cli"
+      ]
+    },
+    "gpui-mouse.zip": {
+      "sha256": "ec250f6ed651b21c5693211a8573fbb4ac13d08800fe006713668f8074fbde16",
+      "tree": "interactive",
+      "readers": [
+        "tui",
+        "cli"
+      ]
+    },
+    "gpui-mouse.7z": {
+      "sha256": "0f3852a49bdabd0363ab00dc1d18be53d9490106baeb92c39c6c0ea71a057c44",
+      "tree": "interactive",
+      "readers": [
+        "tui",
+        "cli"
+      ]
+    },
+    "gpui-keys.zip": {
+      "sha256": "95a380329e0c249acb17f786569d59d93891469b518b4f97d1a54a7e87f8b0f7",
+      "tree": "interactive",
+      "readers": [
+        "tui",
+        "cli"
+      ]
+    },
+    "gpui-keys.7z": {
+      "sha256": "0d157c83459981c31231c209446157179d42580d47e95b3c3e28f940355a7179",
+      "tree": "interactive",
+      "readers": [
+        "tui",
+        "cli"
+      ]
+    }
+  }
+}

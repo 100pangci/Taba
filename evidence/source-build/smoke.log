@@ -1,0 +1,4 @@
+Taba | pwsh -NoProfile -NonInteractive -File scripts/verify.ps1 -Exe target/release/taba.exe -Run clean-ps
+<workspace>\qa\源码 复验 ef2f24e1\qa\clean-ps
+Taba CLI 41 项通过，测试目录 <workspace>\qa\源码 复验 ef2f24e1\qa\clean-ps
+exit=0 elapsed_ms=3124

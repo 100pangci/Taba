@@ -1,0 +1,159 @@
+//! Terminal directory picker. A new request owns its receiver, so a late
+//! result cannot select an item in a later sheet (including after Escape).
+use crate::*;
+
+struct Listing {
+    labels: Vec<String>,
+    paths: Vec<PathBuf>,
+    dir: PathBuf,
+}
+pub(super) struct Picker {
+    pub(super) control: Control,
+    rx: mpsc::Receiver<Result<Listing>>,
+}
+fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Result<Listing> {
+    let mut paths = Vec::new();
+    let mut labels = Vec::new();
+    if dir.as_os_str().is_empty() {
+        paths = logical_roots();
+        labels = paths.iter().map(|p| p.display().to_string()).collect();
+    } else {
+        dir = normal(&dir)?;
+        if initial {
+            while !dir.is_dir() {
+                if !dir.pop() {
+                    break;
+                }
+                c.check()?;
+            }
+        }
+        let rows = std::fs::read_dir(&dir).map_err(|e| Error::io(e, &dir))?;
+        labels.push("..".into());
+        paths.push(dir.parent().map(Path::to_owned).unwrap_or_default());
+        let mut items = Vec::new();
+        for row in rows {
+            c.check()?;
+            let entry = row.map_err(|e| Error::io(e, &dir))?;
+            let Ok(meta) = entry.metadata() else { continue };
+            if reparse(&meta) {
+                continue;
+            }
+            let path = entry.path();
+            let format = Format::for_path(&path);
+            if !(meta.is_dir() || open && format.is_some()) {
+                continue;
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| Error::new(Code::UnsafePath, "名称无法无损显示").at(&path))?;
+            let kind = if meta.is_dir() {
+                "[+]"
+            } else {
+                format.unwrap().name()
+            };
+            items.push((
+                !meta.is_dir(),
+                name.to_lowercase(),
+                format!("{kind} {name}"),
+                path,
+            ));
+        }
+        items.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        for (_, _, name, path) in items {
+            labels.push(name);
+            paths.push(path)
+        }
+    }
+    Ok(Listing { labels, paths, dir })
+}
+impl Ui {
+    pub(super) fn picker(&mut self, path: PathBuf, replace: bool) {
+        self.stop_picker();
+        if replace {
+            self.pop();
+        }
+        let open = self.dialogs.iter().any(|d| matches!(d.sheet, Sheet::Open));
+        let mut d = Dialog::new(
+            Sheet::Directory {
+                dir: path.clone(),
+                paths: vec![],
+            },
+            if open {
+                "选择目录或压缩包"
+            } else {
+                "选择目的地"
+            },
+            &[
+                Button::Ok,
+                Button::Close,
+                Button::Up,
+                Button::Roots,
+                Button::New,
+                Button::Go,
+            ],
+        );
+        d.fields = vec![Field::text("path", "位置", path.display().to_string())];
+        d.focus = 1;
+        self.push(d);
+        let (tx, rx) = mpsc::channel();
+        let control = Control::default();
+        self.picker_job = Some(Picker {
+            control: control.clone(),
+            rx,
+        });
+        self.readers.push(std::thread::spawn(move || {
+            let result = list_choices(path, open, !replace, &control);
+            let _ = tx.send(result);
+        }));
+    }
+    pub(super) fn stop_picker(&mut self) {
+        if let Some(job) = self.picker_job.take() {
+            job.control.cancel();
+            job.control.finish(Phase::Cancelled);
+        }
+    }
+    pub(super) fn poll_picker(&mut self) {
+        let Some(job) = self.picker_job.as_ref() else {
+            return;
+        };
+        let result = match job.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err(Error::new(Code::Internal, "读取选择器目录失败，请重试")),
+        };
+        job.control.finish(if result.is_ok() {
+            Phase::Completed
+        } else {
+            Phase::Failed
+        });
+        self.picker_job = None;
+        if let Some(d) = self
+            .dialogs
+            .iter_mut()
+            .rev()
+            .find(|d| matches!(d.sheet, Sheet::Directory { .. }))
+        {
+            match result {
+                Ok(v) => {
+                    if d.focus != 0 {
+                        d.set("path", v.dir.display().to_string());
+                    }
+                    d.lines = v.labels;
+                    d.sheet = Sheet::Directory {
+                        dir: v.dir,
+                        paths: v.paths,
+                    };
+                    d.error.clear();
+                    d.top = 0;
+                    d.chosen = 0;
+                }
+                Err(e) => {
+                    d.focus = 0;
+                    d.error = e.to_string();
+                }
+            }
+            self.dirty = true;
+        }
+    }
+}

@@ -1,0 +1,12 @@
+/target/
+/dist/
+/.work/
+/qa/
+**/*.pdb
+*.user
+*.exe
+*.tmp
+**/taba.settings.json
+
+__pycache__/
+*.pyc

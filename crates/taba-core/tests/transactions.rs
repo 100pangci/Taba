@@ -1,0 +1,616 @@
+#![cfg(windows)]
+// Real 7-Zip callbacks and Windows file sharing. Every test has its own workspace.
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::Path,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+use taba_core::*;
+
+fn sandbox() -> tempfile::TempDir {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let dll = backend_path();
+        fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        if !dll.is_file() {
+            fs::copy("../../engine/7z.dll", dll).unwrap();
+        }
+        fs::create_dir_all("../../qa").unwrap();
+    });
+    tempfile::tempdir_in("../../qa").unwrap()
+}
+fn driver(c: &Control) -> Archive {
+    list(Path::new("tests/data/打印机驱动.zip"), None, c).unwrap()
+}
+fn request(dir: &Path) -> ExtractRequest {
+    ExtractRequest {
+        selection: Selection {
+            base: "Drivers/x64".into(),
+            entries: vec!["打印机.cat".into(), "打印机.inf".into()],
+        },
+        dest: dir.into(),
+        conflict: Conflict::Ask,
+    }
+}
+fn wait(c: &Control, ready: impl Fn(&Progress) -> bool) -> Progress {
+    let started = Instant::now();
+    loop {
+        let p = c.snapshot();
+        if ready(&p) {
+            return p;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(12),
+            "timeout, last state {p:?}"
+        );
+        thread::yield_now();
+    }
+}
+#[test]
+fn changes_during_conflict_are_not_authorized() {
+    for action in [Some(Conflict::Overwrite), None] {
+        let dir = sandbox();
+        let dest = dir.path().join("打印机.cat");
+        fs::write(&dest, b"first version").unwrap();
+        let c = Control::default();
+        let a = driver(&c);
+        let req = request(dir.path());
+        let w = c.clone();
+        let job = thread::spawn(move || extract(&a, &req, None, &w));
+        let pending = wait(&c, |v| v.phase == Phase::Waiting);
+        let question = pending.collision.unwrap();
+        assert!(question.path.ends_with("打印机.cat"));
+        assert!(
+            question
+                .source
+                .ends_with("打印机驱动.zip » /Drivers/x64/打印机.cat")
+        );
+        fs::write(&dest, b"new content belongs to a different process").unwrap();
+        if let Some(action) = action {
+            c.answer(action, true)
+        } else {
+            c.cancel()
+        }
+        let err = job.join().unwrap().unwrap_err();
+        assert_eq!(
+            err.code,
+            if action.is_some() {
+                Code::Conflict
+            } else {
+                Code::Cancelled
+            }
+        );
+        assert_eq!(
+            fs::read(&dest).unwrap(),
+            b"new content belongs to a different process"
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+#[test]
+fn concurrent_arrival_is_reported_as_partial() {
+    let dir = sandbox();
+    let c = Control::default();
+    let a = driver(&c);
+    let req = request(dir.path());
+    let inf = dir.path().join("打印机.inf");
+    let cat = dir.path().join("打印机.cat");
+    fs::write(&inf, b"ask on last file").unwrap();
+    let w = c.clone();
+    let job = thread::spawn(move || extract(&a, &req, None, &w));
+    wait(&c, |v| v.phase == Phase::Waiting);
+    fs::write(&cat, b"concurrent").unwrap();
+    c.answer(Conflict::Skip, false);
+    let err = job.join().unwrap().unwrap_err();
+    assert_eq!(err.code, Code::Conflict);
+    assert_eq!(err.exit_code(), 4);
+    let partial = err.partial.unwrap();
+    assert!(partial.completed.is_empty());
+    assert_eq!(partial.failed, ["打印机.cat"]);
+    assert_eq!(partial.skipped, ["打印机.inf"]);
+    assert_eq!(fs::read(&cat).unwrap(), b"concurrent");
+    assert_eq!(fs::read(&inf).unwrap(), b"ask on last file");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+#[test]
+fn occupied_target_never_erases_old_content_and_lists_prior_writes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let dir = sandbox();
+    let inf = dir.path().join("打印机.inf");
+    fs::write(&inf, b"do not replace").unwrap();
+    let lock = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&inf)
+        .unwrap();
+    let mut req = request(dir.path());
+    req.conflict = Conflict::Overwrite;
+    let c = Control::default();
+    let a = driver(&c);
+    let err = extract(&a, &req, None, &c).unwrap_err();
+    assert_eq!(err.exit_code(), 4);
+    let partial = err.partial.unwrap();
+    assert_eq!(partial.completed, ["打印机.cat"]);
+    assert_eq!(partial.failed, ["打印机.inf"]);
+    assert_eq!(fs::read(&inf).unwrap(), b"do not replace");
+    drop(lock);
+    let c = Control::default();
+    let r = extract(&a, &req, None, &c).unwrap();
+    assert_eq!(r.completed.len(), 2);
+    assert_eq!(fs::read(&inf).unwrap(), b"Taba demo, inert x64 text\r\n");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+#[test]
+fn mismatched_directory_has_separate_policy() {
+    let dir = sandbox();
+    let c = Control::default();
+    let a = driver(&c);
+    let mut req = request(dir.path());
+    req.selection = Selection::all();
+    let file = dir.path().join("Drivers");
+    fs::write(&file, b"do not replace").unwrap();
+    req.conflict = Conflict::Overwrite;
+    assert_eq!(
+        extract(&a, &req, None, &c).unwrap_err().code,
+        Code::Conflict
+    );
+    req.conflict = Conflict::Rename;
+    let r = extract(&a, &req, None, &c).unwrap();
+    assert_eq!(r.renamed.len(), 5);
+    assert!(dir.path().join("Drivers (1)/空目录").is_dir());
+    assert_eq!(fs::read(file).unwrap(), b"do not replace");
+    assert!(r.completed.iter().all(|v| v.starts_with("Drivers (1)/")));
+}
+#[test]
+fn cannot_overwrite_the_open_archive() {
+    let dir = sandbox();
+    let c = Control::default();
+    let nested = dir.path().join("inner");
+    fs::create_dir(&nested).unwrap();
+    let source = nested.join("outer.zip");
+    fs::write(&source, b"same name").unwrap();
+    let path = dir.path().join("outer.zip");
+    create(&path, &[source], &CreateOptions::default(), &c).unwrap();
+    let before = fs::read(&path).unwrap();
+    let c = Control::default();
+    let a = list(&path, None, &c).unwrap();
+    let req = ExtractRequest {
+        selection: Selection::all(),
+        dest: dir.path().into(),
+        conflict: Conflict::Overwrite,
+    };
+    assert_eq!(
+        extract(&a, &req, None, &c).unwrap_err().code,
+        Code::UnsafePath
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+fn noise(path: &Path) {
+    let mut data = vec![0; 262144];
+    let mut val = 0x1366d93cu32;
+    for bytes in data.as_chunks_mut::<4>().0 {
+        val ^= val << 13;
+        val ^= val >> 17;
+        val ^= val << 5;
+        bytes.copy_from_slice(&val.to_le_bytes());
+    }
+    let mut f = File::create_new(path).unwrap();
+    for _ in 0..96 {
+        f.write_all(&data).unwrap()
+    }
+}
+fn pause_and_observe(control: &Control, stage: &str, resume: bool) {
+    wait(control, |p| p.stage == stage && p.bytes >= 131072);
+    control.pause();
+    let before = wait(control, |p| p.phase == Phase::Paused);
+    thread::sleep(Duration::from_millis(160));
+    let after = control.snapshot();
+    assert_eq!(
+        (before.bytes, before.done, before.items, before.elapsed),
+        (after.bytes, after.done, after.items, after.elapsed)
+    );
+    assert_eq!(after.phase, Phase::Paused);
+    eprintln!(
+        "{stage} / 160 ms: {} -> {} physical bytes, progress {} -> {}, resume={resume}",
+        before.bytes, after.bytes, before.done, after.done
+    );
+    if resume {
+        control.resume()
+    } else {
+        control.cancel()
+    }
+}
+#[test]
+fn real_backend_work_stops_and_resumes_or_cancels() {
+    let dir = sandbox();
+    let source = dir.path().join("随机 数据.bin");
+    let path = dir.path().join("延后创建/下一级/pause.zip");
+    noise(&source);
+    for resume in [false, true] {
+        let c = Control::default();
+        let w = c.clone();
+        let p = path.clone();
+        let src = source.clone();
+        let job = thread::spawn(move || {
+            create(
+                &p,
+                &[src],
+                &CreateOptions {
+                    level: Level::Store,
+                    ..Default::default()
+                },
+                &w,
+            )
+        });
+        pause_and_observe(&c, "压缩", resume);
+        let res = job.join().unwrap();
+        if resume {
+            res.unwrap();
+        } else {
+            assert_eq!(res.unwrap_err().code, Code::Cancelled);
+            assert!(!path.exists());
+            assert!(
+                !dir.path().join("延后创建").exists(),
+                "cancel created empty parents"
+            );
+            eprintln!("Cancelled before publish, no destination parents created");
+        }
+    }
+    let a = Arc::new(list(&path, None, &Control::default()).unwrap());
+    let dest = dir.path().join("out");
+    for resume in [false, true] {
+        let c = Control::default();
+        let w = c.clone();
+        let arc = a.clone();
+        let job = thread::spawn(move || test(&arc, None, &w));
+        pause_and_observe(&c, "测试压缩包", resume);
+        let res = job.join().unwrap();
+        if resume {
+            res.unwrap();
+        } else {
+            assert_eq!(res.unwrap_err().code, Code::Cancelled);
+        }
+        let c = Control::default();
+        let w = c.clone();
+        let arc = a.clone();
+        let req = ExtractRequest {
+            selection: Selection::all(),
+            dest: dest.clone(),
+            conflict: Conflict::Fail,
+        };
+        let job = thread::spawn(move || extract(&arc, &req, None, &w));
+        pause_and_observe(&c, "解压并校验", resume);
+        let res = job.join().unwrap();
+        if resume {
+            res.unwrap();
+        } else {
+            assert_eq!(res.unwrap_err().code, Code::Cancelled);
+            assert!(!dest.exists());
+        }
+    }
+    assert_eq!(
+        fs::read(source).unwrap(),
+        fs::read(dest.join("随机 数据.bin")).unwrap()
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+#[test]
+fn terminal_result_is_sticky_after_cancel_and_commit() {
+    let c = Control::default();
+    c.commit().unwrap();
+    c.cancel();
+    assert_eq!(c.snapshot().phase, Phase::Commit);
+    c.finish(Phase::Completed);
+    c.finish(Phase::Cancelled);
+    c.pause();
+    c.resume();
+    assert_eq!(c.snapshot().phase, Phase::Completed);
+    let c = Control::default();
+    c.waiting_password();
+    c.cancel();
+    assert_eq!(c.check().unwrap_err().code, Code::Cancelled);
+    c.finish(Phase::Cancelled);
+    c.finish(Phase::Failed);
+    assert_eq!(c.snapshot().phase, Phase::Cancelled);
+}
+
+fn remove_first(a: &Archive) -> DeleteRequest {
+    DeleteRequest::prepare(
+        a,
+        Selection {
+            base: String::new(),
+            entries: vec![a.entries[0].path.clone()],
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn cannot_replace_a_busy_archive() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let dir = sandbox();
+    let archive = dir.path().join("occupied.zip");
+    fs::copy("tests/data/打印机驱动.zip", &archive).unwrap();
+    let before = fs::read(&archive).unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    let guard = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&archive)
+        .unwrap();
+    let err = delete(&a, &remove_first(&a), &Control::default()).unwrap_err();
+    assert!(matches!(
+        err.code,
+        Code::Conflict | Code::Permission | Code::Io
+    ));
+    assert_eq!(fs::read(&archive).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(guard);
+    test(&a, None, &Control::default()).unwrap();
+}
+
+#[test]
+fn replacement_mid_delete_is_detected_and_preserved() {
+    let dir = sandbox();
+    let data = dir.path().join("retained.bin");
+    noise(&data);
+    let other = dir.path().join("remove.txt");
+    fs::write(&other, "only this one").unwrap();
+    let path = dir.path().join("two.zip");
+    create(
+        &path,
+        &[other, data],
+        &CreateOptions {
+            level: Level::Store,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    let req = remove_first(&a);
+    let c = Control::default();
+    let copy = c.clone();
+    let worker = thread::spawn(move || delete(&a, &req, &copy));
+    wait(&c, |p| p.stage == "制作同卷临时副本" && p.bytes >= 262144);
+    c.pause();
+    wait(&c, |p| p.phase == Phase::Paused);
+    let previous = path.with_extension("prior");
+    let moved = fs::rename(&path, &previous);
+    if let Err(e) = moved {
+        c.cancel();
+        let _ = worker.join();
+        panic!("could not simulate a competing rename: {e}");
+    }
+    fs::copy("tests/data/打印机驱动.zip", &path).unwrap();
+    let incoming = fs::read(&path).unwrap();
+    c.resume();
+    assert_eq!(worker.join().unwrap().unwrap_err().code, Code::Changed);
+    assert_eq!(fs::read(&path).unwrap(), incoming);
+    assert!(!fs::read_dir(dir.path()).unwrap().any(|f| {
+        f.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".taba-")
+    }));
+}
+
+#[test]
+fn replaced_source_with_same_length_and_timestamp_cannot_enter_new_archive() {
+    let dir = sandbox();
+    let first = dir.path().join("first.bin");
+    noise(&first);
+    let second = dir.path().join("second.txt");
+    fs::write(&second, b"previous").unwrap();
+    let incoming = dir.path().join("incoming.txt");
+    fs::write(&incoming, b"switched").unwrap();
+    let old = stamp(&second).unwrap();
+    let time = fs::metadata(&second).unwrap().modified().unwrap();
+    File::options()
+        .write(true)
+        .open(&incoming)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let new = stamp(&incoming).unwrap();
+    assert_eq!((old.modified, old.size), (new.modified, new.size));
+    assert_ne!(old.id, new.id);
+    let zip = dir.path().join("group.zip");
+    let c = Control::default();
+    let w = c.clone();
+    let out = zip.clone();
+    let src = second.clone();
+    let job = thread::spawn(move || {
+        create(
+            &out,
+            &[first, src],
+            &CreateOptions {
+                level: Level::Store,
+                ..Default::default()
+            },
+            &w,
+        )
+    });
+    wait(&c, |p| p.stage == "压缩" && p.bytes >= 262144);
+    c.pause();
+    wait(&c, |p| p.phase == Phase::Paused);
+    let swap = fs::rename(&second, second.with_extension("prior"))
+        .and_then(|_| fs::rename(&incoming, &second));
+    c.resume();
+    let result = job.join().unwrap();
+    swap.unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.code, Code::Changed, "{error}");
+    assert!(error.path.unwrap().ends_with("second.txt"));
+    assert_eq!(fs::read(second).unwrap(), b"switched");
+    assert!(!zip.exists());
+}
+
+#[test]
+fn cancelled_sdk_job_removes_only_its_own_files_and_reports_unknown_paths() {
+    let dir = sandbox();
+    let source = dir.path().join("isolated.bin");
+    let output = dir.path().join("cancelled.zip");
+    noise(&source);
+    let c = Control::default();
+    let w = c.clone();
+    let p = output.clone();
+    let job = thread::spawn(move || {
+        create(
+            &p,
+            &[source],
+            &CreateOptions {
+                level: Level::Store,
+                ..Default::default()
+            },
+            &w,
+        )
+    });
+    wait(&c, |p| p.stage == "压缩" && p.bytes >= 131072);
+    c.pause();
+    wait(&c, |p| p.phase == Phase::Paused);
+    let stage = normal(dir.path())
+        .unwrap()
+        .read_dir()
+        .unwrap()
+        .map(|x| x.unwrap().path())
+        .find(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".taba-")
+        })
+        .unwrap();
+    assert!(stage.join("taba.zip").is_file());
+    let sentinel = stage.join("unrelated.txt");
+    fs::write(&sentinel, b"unrelated").unwrap();
+    c.cancel();
+    let e = job.join().unwrap().unwrap_err();
+    assert_eq!(e.exit_code(), 130);
+    assert!(e.message.contains(&stage.display().to_string()));
+    assert!(!output.exists());
+    assert_eq!(stage.read_dir().unwrap().count(), 2);
+    assert!(stage.join("Taba 暂存说明.txt").is_file());
+    assert_eq!(fs::read(&sentinel).unwrap(), b"unrelated");
+    eprintln!(
+        "Cancelled a paused SDK writer. Its file was removed. A foreign sentinel was preserved and its directory was reported."
+    );
+}
+
+#[test]
+fn skipped_before_a_later_cancel_is_visible_without_publishing_anything() {
+    let dir = sandbox();
+    let c = Control::default();
+    let a = driver(&c);
+    let req = request(dir.path());
+    let cat = dir.path().join("打印机.cat");
+    let inf = dir.path().join("打印机.inf");
+    fs::write(&cat, b"CAT").unwrap();
+    fs::write(&inf, b"INF").unwrap();
+    let w = c.clone();
+    let job = thread::spawn(move || extract(&a, &req, None, &w));
+    let first = wait(&c, |p| p.phase == Phase::Waiting);
+    assert!(first.collision.unwrap().path.ends_with(".cat"));
+    c.answer(Conflict::Skip, false);
+    let second = wait(&c, |p| p.phase == Phase::Waiting);
+    assert!(second.collision.unwrap().path.ends_with(".inf"));
+    c.cancel();
+    let error = job.join().unwrap().unwrap_err();
+    assert_eq!(error.exit_code(), 130);
+    let report = error.partial.expect("The first file was already skipped");
+    assert_eq!(report.skipped, ["打印机.cat"]);
+    assert!(report.failed.is_empty() && report.completed.is_empty());
+    assert_eq!(fs::read(cat).unwrap(), b"CAT");
+    assert_eq!(fs::read(inf).unwrap(), b"INF");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn same_length_change_with_restored_last_write_time_invalidates_consent() {
+    let dir = sandbox();
+    let c = Control::default();
+    let a = driver(&c);
+    let req = request(dir.path());
+    let dest = dir.path().join("打印机.cat");
+    fs::write(&dest, b"version A").unwrap();
+    let original_time = dest.metadata().unwrap().modified().unwrap();
+    let w = c.clone();
+    let job = thread::spawn(move || extract(&a, &req, None, &w));
+    wait(&c, |p| p.phase == Phase::Waiting);
+    // Some editors restore the timestamp when saving over an existing file.
+    // A preflight decision must not approve the unseen version.
+    thread::sleep(Duration::from_millis(30));
+    let mut f = File::options().write(true).open(&dest).unwrap();
+    f.write_all(b"version B").unwrap();
+    f.set_modified(original_time).unwrap();
+    drop(f);
+    assert_eq!(dest.metadata().unwrap().modified().unwrap(), original_time);
+    c.answer(Conflict::Overwrite, false);
+    let result = job.join().unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"version B");
+    assert_eq!(result.unwrap_err().exit_code(), 3);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn changes_during_a_later_prompt_are_caught_before_the_first_publish() {
+    let dir = sandbox();
+    let c = Control::default();
+    let a = driver(&c);
+    let mut req = request(dir.path());
+    req.selection.entries.push("说明.txt".into());
+    let cat = dir.path().join("打印机.cat");
+    let inf = dir.path().join("打印机.inf");
+    let readme = dir.path().join("说明.txt");
+    fs::write(&readme, b"already exists").unwrap();
+    let w = c.clone();
+    let job = thread::spawn(move || extract(&a, &req, None, &w));
+    let last = wait(&c, |p| p.phase == Phase::Waiting);
+    assert!(last.collision.unwrap().path.ends_with("说明.txt"));
+    fs::write(&inf, b"concurrent arrival").unwrap();
+    c.answer(Conflict::Skip, false);
+    let err = job.join().unwrap().unwrap_err();
+    assert_eq!(err.code, Code::Conflict);
+    assert!(
+        !cat.exists(),
+        "a detectable conflict should stop every new write"
+    );
+    let report = err.partial.unwrap();
+    assert!(report.completed.is_empty());
+    assert_eq!(report.skipped, ["说明.txt"]);
+    assert_eq!(report.failed, ["打印机.inf"]);
+    assert_eq!(fs::read(inf).unwrap(), b"concurrent arrival");
+    assert_eq!(fs::read(readme).unwrap(), b"already exists");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn implicit_parent_inventory_excludes_existing_and_explicit_folders() {
+    let dir = sandbox();
+    let c = Control::default();
+    let a = driver(&c);
+    let mut req = request(dir.path());
+    req.selection = Selection {
+        base: String::new(),
+        entries: vec!["Drivers/x64/打印机.cat".into()],
+    };
+    req.conflict = Conflict::Fail;
+    let r = extract(&a, &req, None, &c).unwrap();
+    assert_eq!(r.created_parents, ["Drivers", "Drivers/x64"]);
+    assert_eq!(r.completed, ["Drivers/x64/打印机.cat"]);
+    req.selection = Selection::all();
+    req.conflict = Conflict::Skip;
+    let r = extract(&a, &req, None, &c).unwrap();
+    assert_eq!(r.created_parents, ["Drivers/arm64"]);
+    let empty = a.entries.iter().find(|e| e.dir()).unwrap();
+    assert!(r.completed.contains(&empty.path));
+    assert!(dir.path().join(&empty.path).is_dir());
+    assert_eq!(r.skipped, ["Drivers/x64/打印机.cat"]);
+    assert!(!r.created_parents.contains(&empty.path));
+}

@@ -1,0 +1,124 @@
+"""Render the Chinese audit table in registration order. No binary is inspected here."""
+
+import argparse
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+dest = ROOT / "docs/parity.md"
+# Menu, labels, shortcut strings and order are sourced from Rust. Extra descriptions
+# describe evidence boundaries, not dispatch. Keep this list aligned with manual.md.
+notes = {
+    "Open": ("文件菜单", "输入路径或浏览，成功后换目录", "D1 / T边"),
+    "Enter": ("双击名称", "目录或压缩包进入，普通文件受限预览，.. 上一级", "D1 / T1"),
+    "Up": ("地址栏上一级", "存在父级或筛选，逐层返回并定位", "D1 / T1"),
+    "Back": ("地址栏后退", "有后退历史，恢复上个位置", "D扩 / T扩"),
+    "Next": ("地址栏前进", "有前进历史，恢复下一位置", "D扩 / T扩"),
+    "Address": ("点地址文本", "可粘贴，转到或取消，失败保留文本", "D扩 / T边"),
+    "History": (
+        "地址栏历史",
+        "有其他访问记录时，选择后填入地址，转到或取消，仅限本次会话",
+        "D扩 / T扩",
+    ),
+    "Refresh": ("地址栏刷新", "重建当前目录或包内索引，按 ID 恢复", "D扩 / T扩"),
+    "Exit": ("文件菜单", "空闲退出，活动任务先询问", "T扩 / T边"),
+    "Add": ("工具栏", "磁盘勾选优先，否则当前项，创建新 ZIP 或 7z", "R / D2 / T2"),
+    "Extract": (
+        "工具栏或右键",
+        "单个磁盘包或已打开的安全包，核对范围和映射后解压",
+        "R / D1 / T1",
+    ),
+    "Test": ("工具栏", "单个压缩包或包内，完整性检查", "D2 / T2"),
+    "Preview": ("工具栏或双击", "当前普通文本，限量显示和复制", "D3 / T3"),
+    "Delete": (
+        "工具栏",
+        "可修改单卷且有标记，两次确认后移除，不能清空包",
+        "R / D4 / T4",
+    ),
+    "Find": ("工具栏", "按名称查找，在包内默认递归", "D3 / T3"),
+    "Info": ("工具栏", "单个压缩包或包内，读索引和方法信息", "D2 / T2"),
+    "Locate": ("命令菜单", "在过滤或搜索结果中，打开并定位父目录", "D3 / T3"),
+    "Actions": ("右键或操作", "行菜单保留已有选区，空白给出目录动作", "D1 / T1 / T边"),
+    "Tasks": (
+        "底部任务或工具菜单",
+        "查看文件任务或后台读取，可取消，空闲时查最近记录",
+        "D4 / T4 / T边",
+    ),
+    "Select": ("标记列", "有效条目独立切换，不标记父级", "D1 / T1"),
+    "All": ("标记列表头", "当前视图全选，头部再次点击清空", "D扩 / T扩"),
+    "Clear": ("工具菜单", "清空显式标记", "D扩 / T扩"),
+    "Invert": ("工具菜单", "反转当前可见条目", "D扩 / T扩"),
+    "Anchor": ("工具菜单或右键", "有效行设为范围起点", "D扩 / T扩"),
+    "Range": ("工具菜单或右键", "有起点和有效终点，包含两端", "D扩 / T扩"),
+    "Filter": ("工具菜单", "名称筛选，默认仅当前目录", "D扩 / T扩"),
+    "Unfilter": ("工具菜单或上一级", "在筛选或搜索结果中，恢复原位置", "D扩 / T扩"),
+    "Settings": ("选项菜单", "保存格式、等级和冲突策略", "D扩 / T扩"),
+    "Layout": ("选项菜单或表头", "排序、列宽、列显隐与水平偏移", "D扩 / T扩"),
+    "Reset": ("选项菜单", "恢复显示与排序默认值", "D扩 / T扩"),
+    "Mouse": ("选项菜单", "终端切换捕获，关闭后用键盘恢复", "T1 / T边"),
+    "Help": ("帮助菜单", "显示操作、版本、鼠标计数和后端状态", "D扩 / T扩"),
+    "About": ("帮助菜单", "显示 Taba 信息和引擎路径", "D扩 / T扩"),
+}
+
+
+def render():
+    src = (ROOT / "crates/taba-classic/src/command.rs").read_text(encoding="utf8")
+    registered = re.findall(r'^\s*(\w+),"([^"]+)",(\d),"([^"]*)",\[', src, re.M)
+    menus = re.findall(
+        '"([^"]+)"',
+        next(line for line in src.splitlines() if line.startswith("pub const MENUS")),
+    )
+    assert {r[0] for r in registered} == set(notes) and len(registered) == len(notes)
+    lines = [
+        """# Taba 命令与输入对照
+
+使用 `scripts/parity.py` 从 `taba-classic/src/command.rs` 生成本表。每一行都可以从括号里的主菜单进入。表中的“菜单”键盘路线是先按 F9，左右换组，上下选择后 Enter。终端列表也可按普通键 m。字段用 Tab 或 Shift+Tab 循环，左右箭头更改选项，Space 勾选或展开，Esc 逐层取消。
+
+**验证边界**　C 表示共享控制器用两种布局分别走命中和按键测试。D 表示 GPUI TestPlatform 的组件事件，目录选择器在回调边界提供测试结果。T 表示真正的控制台程序收到 Windows ConPTY 事件。编号对应复现场景，扩表示附加操作，边表示终端边界测试，R 表示核对请求与落盘。每行的实机状态针对最终发布文件在 Windows 桌面和 Windows Terminal 上的实体输入。ConPTY 与组件事件的结果另列在验收报告中。早期实际窗口的鼠标提取不能证明最后版本全部通过。
+
+| ID | 名称（组） | GUI 鼠标 | GUI 键盘 | TUI 鼠标 | TUI 键盘 | 触发条件与结果 | 自动化用例 | 桌面 / Windows Terminal 实机 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |"""
+    ]
+    for key, label, group, hint in registered:
+        click, desc, checks = notes[key]
+        hot = hint or "菜单"
+        gui = {"Exit": "Alt+F4 或菜单"}.get(key, hot)
+        tui = {"Exit": "F10 / q 或菜单", "Mouse": "Ctrl+G 或 m"}.get(key, hot)
+        gm = click
+        status = "未测试 / 未测试"
+        if key == "Mouse":
+            gm = gui = "不适用"
+            status = "不适用 / 未测试"
+        lines.append(
+            f"| `{key}` | {label}（{menus[int(group)]}） | {gm} | {gui} | {click} | {tui} | {desc} | C / {checks} | {status} |"
+        )
+    lines.append("""
+## 如何核对
+
+- C 在 `every_command_activates_from_both_menus_and_both_input_routes` 真正激活并检查结果。`command_ids_and_shortcuts_are_unique` 验证 ID、快捷键及工具栏顺序。`matrix_covers_every_command_once` 验证每一行、入口及测试索引。
+- R 在 `identical_requests_and_disk_output_in_all_layouts` 比对解压、添加和删除的请求，检查实际文件。输入焦点、过期加载、双击捕获、表头与选区另有单测。
+- D1 对应 `desktop_pointer_route` 和 `desktop_keyboard_route`。D2、D3 和 D4 的删除分支对应 `*_package_search_remove`。D4 的加密、暂停、取消与冲突对应 `*_encryption_conflict_cancel`。D扩对应 `*_menus_and_recovery`、`*_address_history`、`*_large_scope`、`*_implicit_parents` 和 `help_reports_pointer_delivery_and_size`。T1–T4 对应 `scripts/interactive.py`，T边对应 `scripts/terminal_edges.py`。D4 另有 `*_seven_delete_and_zip_aes` 与 `*_overwrite_requires_consent`、`*_changed_target_and_cancelled_conflict`，T4 另有 `scripts/extra_routes.py`。T扩由 `scripts/extra_routes.py`、`scripts/range_bench.py` 和 `scripts/terminal_edges.py` 核对。T 边界还覆盖 `bench.py` 中 10 万条目读取时查看任务、取消和切换目录。扩展测试按场景覆盖操作，每个入口的实体输入仍需单独核验。
+- 对比脚本 `scripts/cross.py` 另查文件集合、空目录和内容哈希。`scripts/accept.ps1` 从新解开的便携目录执行。更多步骤见[复验手册](manual.md)。
+
+## 载体差异
+
+| 行为 | 桌面 | 终端 |
+| --- | --- | --- |
+| 打开与浏览 | 原生文件、文件夹选择器，系统窗口键盘操作 | 本机目录列表，打开时也列出可读包，盘符、上级、新建、位置与确认均在终端内 |
+| 复制与粘贴 | 组件及系统剪贴板，密码禁复制 | Taba 会话内复制缓冲区，Ctrl+V 使用内部内容，宿主粘贴支持括号粘贴 |
+| 捕获与标题栏 | 系统原生窗口控制 | Ctrl+G 控制鼠标捕获，宿主拦截右键时点“操作” |
+| 退出 | 文件菜单或系统关闭 | 文件菜单、F10 或列表下 q |
+
+业务命令共用同一份实现。载体特有的目录选择器、输入法、终端转发与剪贴板仍需各自核验，表格只说明入口与已编写的测试。""")
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    if ap.parse_args().check:
+        if dest.read_text(encoding="utf8") != render():
+            raise SystemExit("请重新生成 docs/parity.md")
+    else:
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_text(render(), encoding="utf8")
