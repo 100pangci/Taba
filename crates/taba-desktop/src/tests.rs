@@ -7,6 +7,7 @@ use gpui::{
     point, px, size,
 };
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::time::Duration;
 use std::{fs, time::Instant};
 use taba_classic::{Button, Cmd, Menu, Target};
@@ -249,7 +250,7 @@ impl Harness<'_> {
             ),
         ] {
             assert_eq!(
-                format!("{:x}", Sha256::digest(fs::read(out.join(file)).unwrap())),
+                taba_core::sha256_hex(&fs::read(out.join(file)).unwrap()),
                 hash
             )
         }
@@ -1097,7 +1098,7 @@ fn overwrite_dialog(cx: &mut TestAppContext, mouse: bool) {
     h.title("解压到 · 完成");
     h.accept(mouse);
     assert_eq!(
-        format!("{:x}", Sha256::digest(fs::read(target).unwrap())),
+        taba_core::sha256_hex(&fs::read(target).unwrap()),
         "40c100c684bebe4f796012239d8e4ee8217b5273a7805e0c461eab8912e866b9"
     );
 }
@@ -1440,7 +1441,7 @@ fn rar_read_only(cx: &mut TestAppContext, mouse: bool) {
         let output = h.temp.path().join(tag);
         assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
         let bytes = fs::read(output.join(entry.rsplit('/').next().unwrap())).unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(bytes)), sha);
+        assert_eq!(taba_core::sha256_hex(&bytes), sha);
         assert_eq!(before, fs::read(&source).unwrap());
         for _ in entry.split('/') {
             h.up(mouse)
@@ -1495,8 +1496,15 @@ fn pause_read_tasks(cx: &mut TestAppContext, mouse: bool) {
     let sha = |path: &std::path::Path| {
         let mut input = fs::File::open(path).unwrap();
         let mut hasher = Sha256::new();
-        std::io::copy(&mut input, &mut hasher).unwrap();
-        hasher.finalize()
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = input.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        taba_core::hex_lower(&hasher.finalize())
     };
     let initial = sha(&archive);
     let expected = sha(&source);
@@ -2051,7 +2059,7 @@ fn mixed_keyboard_marks_and_pointer_confirmation(cx: &mut TestAppContext) {
         ),
     ] {
         assert_eq!(
-            format!("{:x}", Sha256::digest(fs::read(dir.join(name)).unwrap())),
+            taba_core::sha256_hex(&fs::read(dir.join(name)).unwrap()),
             expected
         );
     }
@@ -2164,8 +2172,15 @@ fn native_close_callback_while_backend_paused(cx: &mut TestAppContext) {
     let sha = || {
         let mut file = fs::File::open(&src).unwrap();
         let mut hasher = Sha256::new();
-        std::io::copy(&mut file, &mut hasher).unwrap();
-        hasher.finalize()
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = file.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        taba_core::hex_lower(&hasher.finalize())
     };
     let prior = sha();
     let handle = h.view.clone();
