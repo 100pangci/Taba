@@ -1,7 +1,6 @@
 //! 前台批次和后台执行共用的、无口令的操作计划。
 use crate::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
@@ -19,7 +18,7 @@ struct SelectionIds {
     entries: Vec<String>,
 }
 fn name_id(name: &str) -> String {
-    format!("{:x}", Sha256::digest(name.as_bytes()))
+    sha256_hex(name.as_bytes())
 }
 impl SelectionIds {
     fn new(s: &Selection) -> Self {
