@@ -1165,6 +1165,7 @@ impl Ui {
         }
     }
 }
+#[cfg(target_os = "linux")]
 pub(crate) fn engine_probe_text(value: &serde_json::Value) -> String {
     if let Some(s) = value.as_str() {
         return format!("RAR 引擎：{s}");

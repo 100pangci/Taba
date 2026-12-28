@@ -46,17 +46,21 @@ pub(crate) struct QueueRow {
     pub dest: Option<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
 fn path_value(v: Option<&Json>) -> Option<PathBuf> {
     v.and_then(Json::as_str)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
 }
+#[cfg(target_os = "linux")]
 fn str_value(v: Option<&Json>) -> Option<String> {
     v.and_then(Json::as_str).map(str::to_owned)
 }
+#[cfg(target_os = "linux")]
 fn u64_value(v: Option<&Json>) -> Option<u64> {
     v.and_then(Json::as_u64)
 }
+#[cfg(target_os = "linux")]
 fn id_string(v: Option<&Json>) -> Option<String> {
     let v = v?;
     if let Some(s) = v.as_str() {
@@ -66,6 +70,7 @@ fn id_string(v: Option<&Json>) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl QueueChild {
     fn from_json(v: &Json) -> Option<Self> {
         let id = id_string(v.get("id"))?;
@@ -92,6 +97,7 @@ impl QueueChild {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl QueueJob {
     fn from_json(v: &Json) -> Option<Self> {
         let job_id = str_value(v.get("job_id"))?;

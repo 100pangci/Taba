@@ -1,8 +1,10 @@
 # 持续集成
 
-[CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。公开仓库按事件 SHA 匿名拉取，核对源码包与 DLL 摘要，不保存凭据。仓库转为私有时需要调整拉取方式。
+[CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。使用固定提交的 checkout 核对源码包与 DLL 摘要，不保存凭据。actionlint 在运行前核验 SHA-256。Rust 依赖缓存仅在推送时写入。
 
-Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过打包。可在分支规则中选择“必需检查”作为汇总状态。CI 不发布 Release，不上传压缩包，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 依赖，不自动合并。
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过打包。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Linux 完整包、终端包、精简 CLI 及 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
+
+[安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
 # Linux 构建与复验
 

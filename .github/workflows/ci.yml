@@ -29,17 +29,19 @@ jobs:
     timeout-minutes: 15
     steps:
       - &source
-        name: 获取并核对本次事件的精确提交
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - &integrity
+        name: 校验原生引擎
         shell: bash
+        run: sha256sum -c .github/engine.sha256
+      - name: 校验工作流语法、表达式和 Shell 脚本
         run: |
-          set -euo pipefail
-          git init -q
-          git config core.autocrlf false
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          sha256sum -c .github/engine.sha256
+          curl --retry 3 -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/lint.tar.gz"
+          printf '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  %s/lint.tar.gz\n' "$RUNNER_TEMP" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/lint.tar.gz" actionlint
+          "$RUNNER_TEMP/actionlint" -color
       - name: 校验脚本和文档
         run: |
           python3 -I scripts/parity.py --check
@@ -58,6 +60,7 @@ jobs:
     timeout-minutes: 75
     steps:
       - *source
+      - *integrity
       - &linux
         name: 准备 Linux GPUI 构建依赖
         if: runner.os == 'Linux'
@@ -65,6 +68,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev
+      - &cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+          cache-on-failure: false
       - name: 记录工具链与生成十万条目样本
         shell: bash
         run: |
@@ -92,7 +100,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - *source
+      - *integrity
       - *linux
+      - *cache
       - name: 构建完整包、终端包和精简 CLI
         run: scripts/build-linux.sh
       - name: 校验归档、依赖和 CLI 行为
@@ -104,6 +114,26 @@ jobs:
             sha256sum dist/*.tar.gz target/phase2-cli/release/taba
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: 封装精简 CLI 并保留可执行权限
+        run: |
+          mkdir -p "$RUNNER_TEMP/Taba-cli/engine"
+          cp target/phase2-cli/release/taba "$RUNNER_TEMP/Taba-cli/"
+          cp target/phase2-cli/release/engine/7z.so engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$RUNNER_TEMP/Taba-cli/engine/"
+          cp docs/linux.md "$RUNNER_TEMP/Taba-cli/README.md"
+          cp -r target/p2/build.*/notices "$RUNNER_TEMP/Taba-cli/third-party"
+          tar -C "$RUNNER_TEMP" -czf dist/Taba-cli-linux-x86_64.tar.gz Taba-cli
+          (cd dist && sha256sum Taba-cli-linux-x86_64.tar.gz > Taba-cli-linux-x86_64.tar.gz.sha256)
+          scripts/verify-linux.sh "$RUNNER_TEMP/Taba-cli/taba"
+      - name: 保存三个 Linux 构建与 SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Taba-linux-x86_64-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: 失败时输出构建日志末尾
         if: failure()
         run: find target/p2 -name '*.log' -type f -exec tail -n 25 {} +
