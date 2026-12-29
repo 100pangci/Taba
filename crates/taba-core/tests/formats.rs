@@ -68,6 +68,23 @@ fn tar_and_single_stream_samples_are_recognized_and_readable() {
             "single stream needs a safe name: {name}"
         );
         assert_eq!(relative(&file.path).unwrap(), file.path, "{name}");
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("输出");
+        extract(
+            &archive,
+            &ExtractRequest {
+                selection: Selection::all(),
+                dest: dest.clone(),
+                conflict: Conflict::Fail,
+            },
+            None,
+            &control(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(dest.join(&file.path)).unwrap(),
+            b"Taba single-stream sample\n"
+        );
     }
 }
 

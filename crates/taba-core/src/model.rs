@@ -171,19 +171,55 @@ impl Compression {
 /// The containers the engine can open. The written name is part of the
 /// settings file format and must not change; older spellings stay readable.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Format {
     #[default]
-    Zip,
-    Seven,
-    Rar,
-    Rar5,
-    Tar,
-    Gzip,
-    Bzip2,
-    Xz,
-    Zstd,
+    Zip = 0x1,
+    Seven = 0x7,
+    Rar = 0x3,
+    Rar5 = 0xcc,
+    Tar = 0xee,
+    Gzip = 0xef,
+    Bzip2 = 0x2,
+    Xz = 0xc,
+    Zstd = 0xe,
+    Cab = 0x8,
+    Compound = 0xe5,
+    Iso = 0xe7,
+    Udf = 0xe0,
+    Wim = 0xe6,
+    Nsis = 0x9,
+    Ar = 0xec,
+    Rpm = 0xeb,
+    Arj = 0x4,
+    Lzh = 0x6,
+    Cpio = 0xed,
+    Chm = 0xe9,
 }
 impl Format {
+    pub(crate) const ALL: [Self; 21] = [
+        Self::Zip,
+        Self::Seven,
+        Self::Rar,
+        Self::Rar5,
+        Self::Tar,
+        Self::Gzip,
+        Self::Bzip2,
+        Self::Xz,
+        Self::Zstd,
+        Self::Cab,
+        Self::Compound,
+        Self::Iso,
+        Self::Udf,
+        Self::Wim,
+        Self::Nsis,
+        Self::Ar,
+        Self::Rpm,
+        Self::Arj,
+        Self::Lzh,
+        Self::Cpio,
+        Self::Chm,
+    ];
     /// The name written to settings files and reports.
     pub fn tag(self) -> &'static str {
         match self {
@@ -196,13 +232,25 @@ impl Format {
             Self::Bzip2 => "bzip2",
             Self::Xz => "xz",
             Self::Zstd => "zstd",
+            Self::Cab => "cab",
+            Self::Compound => "compound",
+            Self::Iso => "iso",
+            Self::Udf => "udf",
+            Self::Wim => "wim",
+            Self::Nsis => "nsis",
+            Self::Ar => "ar",
+            Self::Rpm => "rpm",
+            Self::Arj => "arj",
+            Self::Lzh => "lzh",
+            Self::Cpio => "cpio",
+            Self::Chm => "chm",
         }
     }
     /// Read a format name. Older releases and hand-written command lines use
     /// a few more spellings; unknown names are refused instead of guessed.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "zip" => Some(Self::Zip),
+            "zip" | "apk" | "jar" => Some(Self::Zip),
             "7z" | "7zip" | "seven" => Some(Self::Seven),
             "rar" | "rar4" => Some(Self::Rar),
             "rar5" | "r5" => Some(Self::Rar5),
@@ -211,7 +259,11 @@ impl Format {
             "bz2" | "bzip2" => Some(Self::Bzip2),
             "xz" => Some(Self::Xz),
             "zst" | "zstd" => Some(Self::Zstd),
-            _ => None,
+            "msi" | "msp" | "msm" => Some(Self::Compound),
+            "esd" => Some(Self::Wim),
+            "deb" | "udeb" => Some(Self::Ar),
+            "lha" => Some(Self::Lzh),
+            name => Self::ALL.into_iter().find(|f| f.tag() == name),
         }
     }
     /// Identify the container from its header. A file name is only a hint, so
@@ -246,6 +298,27 @@ impl Format {
             Some(Self::Xz)
         } else if head.starts_with(ZSTD) {
             Some(Self::Zstd)
+        } else if head.starts_with(b"MSCF\0\0\0\0") {
+            Some(Self::Cab)
+        } else if head.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+            Some(Self::Compound)
+        } else if head.starts_with(b"MSWIM\0\0\0") {
+            Some(Self::Wim)
+        } else if head.starts_with(b"!<arch>\n") {
+            Some(Self::Ar)
+        } else if head.starts_with(b"\xed\xab\xee\xdb") {
+            Some(Self::Rpm)
+        } else if head.starts_with(b"\x60\xea") {
+            Some(Self::Arj)
+        } else if head.get(2..5) == Some(b"-lh") {
+            Some(Self::Lzh)
+        } else if head.starts_with(b"07070")
+            || head.starts_with(b"\xc7q")
+            || head.starts_with(b"q\xc7")
+        {
+            Some(Self::Cpio)
+        } else if head.starts_with(b"ITSF\x03\0\0\0") {
+            Some(Self::Chm)
         } else if head.len() >= 262 && &head[257..262] == b"ustar" {
             Some(Self::Tar)
         } else {
@@ -301,6 +374,18 @@ impl Format {
             Self::Bzip2 => "BZip2",
             Self::Xz => "XZ",
             Self::Zstd => "Zstandard",
+            Self::Cab => "CAB",
+            Self::Compound => "COMPOUND",
+            Self::Iso => "ISO",
+            Self::Udf => "UDF",
+            Self::Wim => "WIM",
+            Self::Nsis => "NSIS",
+            Self::Ar => "AR",
+            Self::Rpm => "RPM",
+            Self::Arj => "ARJ",
+            Self::Lzh => "LZH",
+            Self::Cpio => "CPIO",
+            Self::Chm => "CHM",
         }
     }
     pub fn extension(self) -> &'static str {
@@ -313,6 +398,9 @@ impl Format {
             Self::Bzip2 => "bz2",
             Self::Xz => "xz",
             Self::Zstd => "zst",
+            Self::Compound => "msi",
+            Self::Ar => "deb",
+            _ => self.tag(),
         }
     }
     pub fn writable(self) -> bool {
@@ -320,7 +408,7 @@ impl Format {
     }
     pub fn for_path(p: &Path) -> Option<Self> {
         match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "zip" => Some(Self::Zip),
+            "zip" | "apk" | "jar" => Some(Self::Zip),
             "rar" => Some(Self::Rar),
             "7z" => Some(Self::Seven),
             "tar" => Some(Self::Tar),
@@ -337,7 +425,7 @@ impl Format {
             {
                 Some(Self::Seven)
             }
-            _ => None,
+            ext => Self::from_name(ext),
         }
     }
 }

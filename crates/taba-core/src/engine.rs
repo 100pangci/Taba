@@ -11,35 +11,39 @@ const BACKEND_FILE: &str = "engine/7z.dll";
 #[cfg(not(windows))]
 const BACKEND_FILE: &str = "engine/7z.so";
 
-/// Bits reported by the engine probe: read support for zip, 7z, rar and
-/// rar5, write support for zip and 7z, plus a flag telling that the probe
-/// itself could run.
 const PROBE_OK: u32 = 1 << 31;
-const PROBE_READ: [u32; 4] = [1, 2, 4, 8];
-const PROBE_CREATE: [u32; 2] = [16, 32];
-
+const HANDLERS: [u8; Format::ALL.len()] = {
+    let mut ids = [0; Format::ALL.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = Format::ALL[i] as u8;
+        i += 1;
+    }
+    ids
+};
 /// Ask the deployed engine for the handlers it really has. The probe uses the
 /// same factory as the reader and the writer, so its answer matches the
 /// files this build can open.
 mod probe {
+    use super::HANDLERS;
     use std::path::Path;
     #[cfg(target_os = "linux")]
     pub fn bits(path: &Path) -> u32 {
         unsafe extern "C" {
-            fn taba_probe(path: *const std::ffi::c_char) -> u32;
+            fn taba_probe(path: *const std::ffi::c_char, ids: *const u8, len: u32) -> u32;
         }
         let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
             return 0;
         };
-        unsafe { taba_probe(text.as_ptr()) }
+        unsafe { taba_probe(text.as_ptr(), HANDLERS.as_ptr(), HANDLERS.len() as u32) }
     }
     #[cfg(windows)]
     pub fn bits(path: &Path) -> u32 {
         unsafe extern "C" {
-            fn taba_probe(path: *const u16) -> u32;
+            fn taba_probe(path: *const u16, ids: *const u8, len: u32) -> u32;
         }
         let wide = crate::paths::win_path(path);
-        unsafe { taba_probe(wide.as_ptr()) }
+        unsafe { taba_probe(wide.as_ptr(), HANDLERS.as_ptr(), HANDLERS.len() as u32) }
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     pub fn bits(_path: &Path) -> u32 {
@@ -54,19 +58,17 @@ pub struct FormatSupport {
     pub seven: bool,
     pub rar: bool,
     pub rar5: bool,
+    mask: u32,
 }
 impl FormatSupport {
     pub fn of(&self, format: Format) -> bool {
-        match format {
-            Format::Zip => self.zip,
-            Format::Seven => self.seven,
-            Format::Rar => self.rar,
-            Format::Rar5 => self.rar5,
-            Format::Tar | Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd => false,
-        }
+        Format::ALL
+            .iter()
+            .position(|f| *f == format)
+            .is_some_and(|i| self.mask & (1 << i) != 0)
     }
     pub fn any(&self) -> bool {
-        self.zip || self.seven || self.rar || self.rar5
+        self.mask != 0
     }
 }
 
@@ -83,20 +85,11 @@ pub struct EngineSupport {
     pub create: FormatSupport,
 }
 impl EngineSupport {
-    /// Reading is possible unless the engine answered and named the format
-    /// as missing. An engine without any handler is treated as unknown.
     pub fn can_read(&self, format: Format) -> bool {
-        matches!(
-            format,
-            Format::Tar | Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
-        ) || !self.installed
-            || !self.read.any()
-            || self.read.of(format)
+        self.installed && self.read.of(format)
     }
-    /// Creating is possible unless the engine answered and named the format
-    /// as missing.
     pub fn can_create(&self, format: Format) -> bool {
-        !self.installed || !self.create.any() || self.create.of(format)
+        self.installed && self.create.of(format)
     }
 }
 static SUPPORT: std::sync::OnceLock<EngineSupport> = std::sync::OnceLock::new();
@@ -106,22 +99,18 @@ pub fn engine_support() -> &'static EngineSupport {
     SUPPORT.get_or_init(|| {
         let path = backend_path();
         let bits = probe::bits(&path);
-        let on = |bit: u32| bits & bit != 0;
+        let support = |mask: u32| FormatSupport {
+            zip: mask & 1 != 0,
+            seven: mask & 2 != 0,
+            rar: mask & 4 != 0,
+            rar5: mask & 8 != 0,
+            mask,
+        };
         EngineSupport {
             path,
             installed: bits & PROBE_OK != 0,
-            read: FormatSupport {
-                zip: on(PROBE_READ[0]),
-                seven: on(PROBE_READ[1]),
-                rar: on(PROBE_READ[2]),
-                rar5: on(PROBE_READ[3]),
-            },
-            create: FormatSupport {
-                zip: on(PROBE_CREATE[0]),
-                seven: on(PROBE_CREATE[1]),
-                rar: false,
-                rar5: false,
-            },
+            read: support(bits & ((1 << HANDLERS.len()) - 1)),
+            create: support((bits >> 28) & 3),
         }
     })
 }
@@ -129,10 +118,13 @@ pub fn engine_support() -> &'static EngineSupport {
 /// Report the deployed engine for the settings screen and the console.
 pub fn seven_probe() -> serde_json::Value {
     let support = engine_support();
-    serde_json::json!({"path":support.path,"installed":support.installed,
-        "read":{"zip":support.read.zip,"7z":support.read.seven,
-                "rar":support.read.rar,"rar5":support.read.rar5},
-        "create":{"zip":support.create.zip,"7z":support.create.seven,"rar":false}})
+    let mut read = serde_json::Map::new();
+    let mut create = serde_json::Map::new();
+    for f in Format::ALL {
+        read.insert(f.tag().into(), support.can_read(f).into());
+        create.insert(f.tag().into(), support.can_create(f).into());
+    }
+    serde_json::json!({"path":support.path,"installed":support.installed,"read":read,"create":create})
 }
 
 pub fn backend_path() -> PathBuf {
@@ -266,7 +258,41 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
     let mut signature = [0u8; 512];
     let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
     let read = source.read(&mut signature)?;
-    let format = match Format::detect(&signature[..read]) {
+    let mut candidate = Format::detect(&signature[..read]);
+    if candidate.is_none() && signature.starts_with(b"MZ") {
+        // 只读取有界前缀，绝不运行自解压文件。
+        let mut prefix = signature[..read].to_vec();
+        source.take(4 * 1024 * 1024).read_to_end(&mut prefix)?;
+        candidate = prefix.windows(16).find_map(|w| {
+            if w == b"\xef\xbe\xad\xdeNullsoftInst" {
+                Some(Format::Nsis)
+            } else if w.starts_with(b"7z\xbc\xaf\x27\x1c") {
+                Some(Format::Seven)
+            } else if w.starts_with(b"Rar!\x1a\x07") {
+                Format::detect(w)
+            } else if w.starts_with(b"PK\x03\x04") {
+                Some(Format::Zip)
+            } else {
+                None
+            }
+        });
+    } else if candidate.is_none() && stamps[0].size >= 32774 {
+        use std::io::{Seek, SeekFrom};
+        source.seek(SeekFrom::Start(32768))?;
+        let mut descriptors = Vec::new();
+        source.take(32 * 2048).read_to_end(&mut descriptors)?;
+        for sector in descriptors.chunks(2048) {
+            match sector.get(1..6) {
+                Some(b"NSR02" | b"NSR03") => {
+                    candidate = Some(Format::Udf);
+                    break;
+                }
+                Some(b"CD001") => candidate = Some(Format::Iso),
+                _ => (),
+            }
+        }
+    }
+    let format = match candidate {
         Some(f) => f,
         None if Format::for_path(&path).is_some() => {
             return Err(
@@ -274,11 +300,16 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
             );
         }
         None => {
-            return Err(Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path));
+            return Err(
+                Error::new(Code::Unsupported, "未识别归档签名或当前格式不受支持").at(&path),
+            );
         }
     };
     // The engine file can be replaced by the user. Ask it before the call so
     // a missing handler is named instead of a generic failure.
+    if !engine_support().installed {
+        return Err(Error::new(Code::MissingEngine, "未找到可用的 7-Zip 引擎").at(backend_path()));
+    }
     if !engine_support().can_read(format) {
         return Err(Error::new(
             Code::Unsupported,
@@ -651,17 +682,7 @@ mod win {
             row,
             created,
             mode: job.mode as u32,
-            format: match job.format {
-                Format::Zip => 1,
-                Format::Seven => 7,
-                Format::Rar => 3,
-                Format::Rar5 => 0xcc,
-                Format::Tar => 0xee,
-                Format::Gzip => 0xef,
-                Format::Bzip2 => 2,
-                Format::Xz => 0x0c,
-                Format::Zstd => 0x0e,
-            },
+            format: job.format as u32,
             part_count: if native { 1 } else { sources.len() as u32 },
             volume_count: if native { sources.len() as u32 } else { 0 },
             volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
@@ -1029,17 +1050,7 @@ mod unix {
             row,
             created,
             mode: job.mode as u32,
-            format: match job.format {
-                Format::Zip => 1,
-                Format::Seven => 7,
-                Format::Rar => 3,
-                Format::Rar5 => 0xcc,
-                Format::Tar => 0xee,
-                Format::Gzip => 0xef,
-                Format::Bzip2 => 2,
-                Format::Xz => 0x0c,
-                Format::Zstd => 0x0e,
-            },
+            format: job.format as u32,
             part_count: if native { 1 } else { sources.len() as u32 },
             volume_count: if native { sources.len() as u32 } else { 0 },
             volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),

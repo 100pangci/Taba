@@ -61,7 +61,8 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     let [entry] = outer.entries.as_slice() else {
         return Ok(outer);
     };
-    if !suffix && !entry.path.to_ascii_lowercase().ends_with(".tar") {
+    let try_tar = suffix || entry.path.to_ascii_lowercase().ends_with(".tar");
+    if !try_tar && entry.size.is_some() {
         return Ok(outer);
     }
     const LIMIT: u64 = 512 * 1024 * 1024;
@@ -71,7 +72,7 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     let stage = Stage::open(&std::env::temp_dir())?;
     let size = entry.size.unwrap_or(LIMIT);
     check_space(stage.path(), size)?;
-    c.stage("展开 TAR 中间层", Some(size))?;
+    c.stage("限量展开单流", entry.size)?;
     let part = stage.path().join("inner.tar");
     let item = FileItem {
         disk: part.clone(),
@@ -98,6 +99,11 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     let info = stamp(&part)?;
     if info.size > LIMIT || entry.size.is_some_and(|n| n != info.size) {
         return Err(Error::new(Code::Corrupt, "中间层大小与索引不符"));
+    }
+    // 只采用受写入上限约束的实际字节数，不用估计大小替代校验。
+    outer.entries[0].size = Some(info.size);
+    if !try_tar {
+        return Ok(outer);
     }
     c.stage("读取 TAR 目录", None)?;
     let inner = Run {
