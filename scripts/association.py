@@ -180,7 +180,7 @@ class Association:
     def _write_state(self, path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
+            json.dump(data, stream, ensure_ascii=True, indent=2)
 
     # ------------------------------------------------------------------ 登记
     def install(self):
@@ -239,7 +239,7 @@ class Association:
 
     # ------------------------------------------------------------------ 撤销
     def uninstall(self, state_path=None):
-        path = Path(state_path) if state_path else None
+        path = Path(state_path) if state_path else self.state_path
         if path is None and self.exe:
             path = self._state_file()
         if path is None:
@@ -289,7 +289,7 @@ class Association:
 
     # ------------------------------------------------------------------ 状态
     def status(self, state_path=None):
-        path = Path(state_path) if state_path else None
+        path = Path(state_path) if state_path else self.state_path
         if path is None and self.exe:
             path = self._state_file()
         record = self._read_state(path) if path and path.is_file() else None
@@ -340,18 +340,18 @@ def main(argv=None):
         print(
             json.dumps(
                 {"action": "install", "exe": record["exe"], "platform": platform},
-                ensure_ascii=False,
+                ensure_ascii=True,
             )
         )
     elif args.action == "uninstall":
         record = association.uninstall()
         print(
             json.dumps(
-                {"action": "uninstall", "restored": bool(record)}, ensure_ascii=False
+                {"action": "uninstall", "restored": bool(record)}, ensure_ascii=True
             )
         )
     else:
-        print(json.dumps(association.status(), ensure_ascii=False, indent=2))
+        print(json.dumps(association.status(), ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":

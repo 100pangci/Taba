@@ -158,7 +158,9 @@ def linux_scenario(backend, exe, state):
         pass
     else:
         raise AssertionError("重复登记没有被拒绝")
-    association.uninstall()
+    by_state = Association("linux", backend, state=state)
+    require(by_state.status()["exe"] == str(exe.resolve()), "按登记文件查询失败")
+    by_state.uninstall()
     require(not Path(state).exists(), "登记文件没有删除")
     require(not backend.desktop_path.exists(), "桌面条目没有删除")
 
