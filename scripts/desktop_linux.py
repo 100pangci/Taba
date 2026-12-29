@@ -1,7 +1,8 @@
 """Isolated real KDE sessions for file-transfer and document acceptance.
 
-XTEST talks exclusively to an authenticated rootful Xwayland server inside
-isolated-kde.sh. For the Wayland route that server hosts one virtual monitor
+XTEST talks only to a new authenticated Xwayland inside isolated-kde.sh
+or a separate Xvfb for synthetic package screenshots. For the Wayland
+route that server hosts one virtual monitor
 of a second KWin. Clients of the inner KWin have no DISPLAY and must use
 wl_surface, wl_keyboard, wl_pointer and wl_data_device directly.
 """
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import select
+import shutil
 import signal
 import struct
 import subprocess as sp
@@ -30,13 +32,19 @@ def wait(check, label, timeout=10):
 
 
 class Desktop:
-    def __init__(self, exe, out, backend):
-        parent = Path.home()
-        assert os.environ.get('TABA_VIRTUAL_KWIN') == '1'
-        assert parent.parent == Path('/tmp') and parent.name.startswith('taba-kde.')
-        assert Path(os.environ['WAYLAND_DISPLAY']) == parent / 'run/taba-virtual'
-        assert not os.getenv('DISPLAY') and not os.getenv('WAYLAND_SOCKET')
-        assert backend in ('wayland', 'x11')
+    def __init__(self, exe, out, backend, *, xvfb_root=None):
+        self.xvfb = xvfb_root is not None
+        if self.xvfb:
+            assert backend == 'x11'
+            parent = Path(xvfb_root)
+            assert not any(parent.iterdir())
+        else:
+            parent = Path.home()
+            assert os.environ.get('TABA_VIRTUAL_KWIN') == '1'
+            assert parent.parent == Path('/tmp') and parent.name.startswith('taba-kde.')
+            assert Path(os.environ['WAYLAND_DISPLAY']) == parent / 'run/taba-virtual'
+            assert not os.getenv('DISPLAY') and not os.getenv('WAYLAND_SOCKET')
+            assert backend in ('wayland', 'x11')
         os.umask(0o077)
         self.exe = Path(exe).resolve(strict=True)
         self.out = Path(out).resolve()
@@ -52,7 +60,8 @@ class Desktop:
         self.children = []
         self.env = dict(os.environ)
         for var in ['DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
-                    'XDG_ACTIVATION_TOKEN', 'GDK_BACKEND', 'LANGUAGE', 'LC_ALL', 'XAUTHORITY']:
+                    'XDG_ACTIVATION_TOKEN', 'GDK_BACKEND', 'LANGUAGE', 'LC_ALL', 'XAUTHORITY',
+                    'WAYLAND_SOCKET', 'TABA_RAR', 'RAR']:
             self.env.pop(var, None)
         self.env.update(XDG_SESSION_TYPE=backend, QT_QPA_PLATFORM='wayland' if self.wayland else 'xcb',
                         HOME=str(self.home), LANG='C.UTF-8', LC_MESSAGES='en_US.UTF-8', KDE_NO_GLOBAL_MENU='1')
@@ -60,6 +69,8 @@ class Desktop:
                            ('RUNTIME_DIR', 'run'), ('CACHE_HOME', 'cache')]:
             (self.home / value).mkdir()
             self.env['XDG_' + var] = str(self.home / value)
+        if self.xvfb:
+            self.env.update(XDG_CURRENT_DESKTOP='TabaTest', XDG_SESSION_DESKTOP='TabaTest')
         cfg = self.home / 'config/taba'
         cfg.mkdir()
         (cfg / 'settings.json').write_text(json.dumps(dict(language='zh-CN', theme='light')))
@@ -107,9 +118,11 @@ class Desktop:
         auth.write_bytes(record(b''))
         r, w = os.pipe()
         try:
-            self.xserver = self.spawn(['/usr/bin/Xwayland', '-displayfd', str(w), '-nolisten', 'tcp',
-                                       '-geometry', '1800x1050', '-auth', auth, '-noreset'],
-                                      pass_fds=(w,), env=dict(os.environ))
+            server = (['Xvfb', '-screen', '0', '1440x900x24', '-dpi', '96']
+                      if self.xvfb else ['/usr/bin/Xwayland', '-geometry', '1800x1050'])
+            self.xserver = self.spawn([*server, '-displayfd', str(w), '-nolisten', 'tcp',
+                                       '-auth', auth, '-noreset'], pass_fds=(w,),
+                                      env=self.env if self.xvfb else dict(os.environ))
             os.close(w)
             assert select.select([r], [], [], 10)[0]
             number = os.read(r, 32).strip()
@@ -224,7 +237,8 @@ class Desktop:
     def capture(self, tag, rect=None, private=False):
         time.sleep(.4)
         win = self.output if self.wayland else self.screen
-        args = ['magick', 'import', '-silent', '-window', str(win.id), '-strip']
+        args = (['magick'] if shutil.which('magick') else []) + [
+            'import', '-silent', '-window', str(win.id), '-strip']
         if rect:
             args.extend(['-crop', rect, '+repage'])
         path = (self.home if private else self.out) / (tag + '.png')
