@@ -209,8 +209,8 @@ class Desktop:
             print(self.latest(), self.latest('layout'), flush=True)
             raise
 
-    def launch(self):
-        self.app = self.spawn([self.exe, '--gui', '--', self.work], sink=self.trace,
+    def launch(self, prefix=()):
+        self.app = self.spawn([*prefix, self.exe, '--gui', '--', self.work], sink=self.trace,
                               env=dict(self.env, TABA_UI_PROBE='1'))
         if not self.wayland:
             self.win = wait(lambda: next((w for w in self.windows()

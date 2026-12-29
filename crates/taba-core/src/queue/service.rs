@@ -102,7 +102,14 @@ fn recv(s: &mut UnixStream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 fn start() -> Result<()> {
-    let exe = env::current_exe()?.with_file_name("taba");
+    // A portable binary can be renamed. Re-launch the current executable
+    // without selecting a different build from the same directory.
+    let exe = env::current_exe()?;
+    let running = fs::metadata("/proc/self/exe")?;
+    let path = fs::symlink_metadata(&exe)?;
+    if !path.is_file() || (path.dev(), path.ino()) != (running.dev(), running.ino()) {
+        return Err(Error::msg(Code::Changed, "engine.changed").at(&exe));
+    }
     let mut service = Command::new("/usr/bin/systemd-run");
     service.args([
         "--user",
