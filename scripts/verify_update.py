@@ -151,10 +151,25 @@ def exercise():
     print('RAR outer, solid, encrypted, signed, duplicate, read-only, hard link refusals OK')
 
 
+def wait_exchange(process, pinned, base, inode, swapped):
+    import fcntl
+    deadline = time.monotonic() + 20
+    while True:
+        assert process.poll() is None and time.monotonic() < deadline
+        try:
+            fcntl.flock(pinned, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            break
+        fcntl.flock(pinned, fcntl.LOCK_UN)
+        time.sleep(.006)
+    time.sleep(.12)
+    assert process.poll() is None, 'the process must still be in its final exchange'
+    assert (base.stat().st_ino != inode) == swapped
+
+
 def final_window(base, original, edit, args):
     # Delay a syscall in our own CLI child. In-place edits can restore both
     # size and mtime. EXCHANGE also changes ctime on both files.
-    import fcntl
     external = archive([('data', b'new')])
     assert len(external) == len(original) and external != original
     before = digest(edit)
@@ -163,22 +178,15 @@ def final_window(base, original, edit, args):
         expected_ino = prior.st_ino
         swap_first = case in ('open-descriptor', 'both')
         when = 2 if swap_first else 1
-        with base.open('rb' if case == 'metadata' else 'r+b') as other:
+        # A writer present at preflight fails immediately. Pin the original
+        # as a reader and start writing only inside the delayed syscall,
+        # including through a descriptor to the already displaced inode.
+        with base.open('rb') as other:
             with sp.Popen(['strace', '-qq', '-o', os.devnull, '-e',
                            f'inject=renameat2:delay_enter=1300ms:when={when}',
                            exe, *args, '--json'], cwd=root, env=env, stdin=sp.DEVNULL,
                           stderr=sp.PIPE, stdout=sp.PIPE) as p:
-                deadline = time.monotonic() + 20
-                while True:
-                    assert p.poll() is None and time.monotonic() < deadline
-                    try:
-                        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        break
-                    fcntl.flock(other, fcntl.LOCK_UN)
-                    time.sleep(.006)
-                time.sleep(.12)
-                assert (base.stat().st_ino != prior.st_ino) == swap_first
+                wait_exchange(p, other, base, prior.st_ino, swap_first)
                 if case == 'replace':
                     replacement = root / 'replacement'
                     replacement.write_bytes(external)
@@ -189,9 +197,11 @@ def final_window(base, original, edit, args):
                 elif case == 'chmod':
                     os.fchmod(other.fileno(), 0o400)
                 else:
-                    other.write(external)
-                    other.flush()
-                    os.utime(other.fileno(), ns=(prior.st_atime_ns, prior.st_mtime_ns))
+                    with open(f'/proc/self/fd/{other.fileno()}', 'r+b') as writer:
+                        assert os.fstat(writer.fileno()).st_ino == prior.st_ino
+                        writer.write(external)
+                        writer.flush()
+                        os.utime(writer.fileno(), ns=(prior.st_atime_ns, prior.st_mtime_ns))
                 if case == 'both':
                     # A second writer also modified the newly published file.
                     # Rollback must not discard either set of external bytes.
@@ -229,8 +239,10 @@ def late_writer(base, original, edit, args):
     before = digest(edit)
     inode = base.stat().st_ino
     with base.open('r+b') as outside:
+        unchanged = base.stat().st_ctime_ns
         run(*args, error={'conflict', 'changed'})
         assert base.read_bytes() == original and base.stat().st_ino == inode
+        assert base.stat().st_ctime_ns == unchanged, 'idle writer must block the first rename'
         outside.seek(0, os.SEEK_END)
         outside.write(b'late')
         outside.flush()
@@ -246,6 +258,55 @@ def late_writer(base, original, edit, args):
         assert z.read('data') == edit.read_bytes()
     base.write_bytes(original)
     print('Open writer retained by original name, open reader keeps previous data OK')
+
+
+def replacement_windows(original, edit):
+    expected = digest(edit)
+    for case in ('idle-late', 'displaced-late', 'parent-moved', 'parent-moved-after-exchange'):
+        dir_ = root / case
+        dir_.mkdir()
+        base = dir_ / 'input.zip'
+        base.write_bytes(original)
+        inode = base.stat().st_ino
+        displaced = case in ('displaced-late', 'parent-moved-after-exchange')
+        when = 2 if displaced else 1
+        with base.open('rb') as pinned:
+            with sp.Popen(['strace', '-qq', '-o', os.devnull, '-e',
+                           f'inject=renameat2:delay_enter=1300ms:when={when}',
+                           exe, 'update', base, edit, '--replace', '--json'], cwd=root, env=env,
+                          stdin=sp.DEVNULL, stderr=sp.PIPE, stdout=sp.PIPE) as p:
+                wait_exchange(p, pinned, base, inode, displaced)
+                if case.startswith('parent-'):
+                    moved = dir_.with_name('moved-' + case)
+                    dir_.rename(moved)
+                    dir_.mkdir()
+                    base.write_bytes(b'an unrelated new file')
+                    untouched = base.stat()
+                    stdout, stderr = p.communicate(timeout=30)
+                    assert base.read_bytes() == b'an unrelated new file'
+                    assert base.stat().st_ino == untouched.st_ino
+                    assert list(dir_.iterdir()) == [base]
+                    returned = moved/base.name
+                    assert returned.stat().st_ino == inode and returned.read_bytes() == original
+                    stage, = moved.glob('.taba-*')
+                    assert stat.S_IMODE(stage.stat().st_mode) == 0o700
+                    assert (stage/'original-0.zip').read_bytes() == original
+                    assert str(stage) in json.loads(stdout)['error']['message']
+                else:
+                    with open(f'/proc/self/fd/{pinned.fileno()}', 'r+b') as writer:
+                        assert os.fstat(writer.fileno()).st_ino == inode
+                        stdout, stderr = p.communicate(timeout=30)
+                        assert base.stat().st_ino == inode and base.read_bytes() == original
+                        writer.seek(0, os.SEEK_END)
+                        writer.write(b'new write')
+                        writer.flush()
+                        assert base.read_bytes() == original + b'new write'
+                    assert not list(dir_.glob('.taba-*'))
+                assert not stderr and p.returncode
+                code = json.loads(stdout)['error']['code']
+                print('Rejected', case, code, flush=True)
+                assert code in ('conflict', 'changed')
+                assert digest(edit) == expected
 
 
 def faults():
@@ -266,6 +327,7 @@ def faults():
     print('ENOSPC while staging and EACCES at rename, input and archive unchanged OK')
     final_window(base, original, edit, args)
     late_writer(base, original, edit, args)
+    replacement_windows(original, edit)
     edit.write_bytes(os.urandom(4*2**20))
     before = digest(edit)
     for sig in [signal.SIGINT, signal.SIGKILL]:

@@ -434,9 +434,21 @@ impl Stage {
         let Some(mut guard) = self.guard.take() else {
             return true;
         };
-        if self.preserve.load(Ordering::Acquire)
-            || stamp(self.path()).ok().is_none_or(|v| v.id != self.id)
-        {
+        if stamp(self.path()).ok().is_none_or(|v| v.id != self.id) {
+            // If the containing folder moved, name the verified recovery
+            // directory in the diagnostic. Never use the discovered path
+            // as new permission to clean or publish anything.
+            #[cfg(target_os = "linux")]
+            if let Ok(moved) = fs::read_link(guard.anchor())
+                && moved.is_absolute()
+                && guard.verify(&moved).is_ok()
+                && stamp(&moved).is_ok_and(|s| s.id == self.id)
+            {
+                self.dir = moved;
+            }
+            return false;
+        }
+        if self.preserve.load(Ordering::Acquire) {
             return false;
         }
         // Published items have already been moved out. Enumerate only what
@@ -600,7 +612,11 @@ mod tests {
         fs::write(&dest, b"first").unwrap();
         let before = stamp(&dest).unwrap();
         let digest = crate::extract::hash(&dest, &Control::default()).unwrap();
-        let mut other = File::options().write(true).open(&dest).unwrap();
+        // A pre-existing writer must abort the swap. Keep a reader
+        // pinned here and acquire write access to the very same inode
+        // only after publication to exercise the cleanup boundary.
+        use std::os::fd::AsRawFd;
+        let prior = File::open(&dest).unwrap();
         let err = Stage::scratch(tmp.path(), |stage| {
             let candidate = stage.path().join("next");
             stage.create(&candidate)?.write_all(b"published")?;
@@ -611,6 +627,10 @@ mod tests {
                 &stage.path().join("saved"),
                 Prior::File(digest),
             )?;
+            let mut other = File::options()
+                .write(true)
+                .open(format!("/proc/self/fd/{}", prior.as_raw_fd()))?;
+            assert_eq!(file_identity(&other, &dest)?, before.id);
             other.write_all(b"late change")?;
             other.sync_all()?;
             Ok(())

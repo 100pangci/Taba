@@ -227,7 +227,7 @@ taba update outer.zip --inner folder/work.7z --at docs text.txt --replace
 
 在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。Linux 在交换后通过锁定的原文件描述符再次计算摘要，并核对权限与版本。若发现写入竞争，只在两个文件仍匹配时撤回交换。新件也被修改时保留两份并报冲突，按提示核对备份。Windows 用禁止原位写入的句柄复核后调用 ReplaceFileW。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
 
-Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败。延迟交换，分别测试保留原时间和长度的改写、路径替换、撤销写权限、旧描述符写入及新旧文件同时被改动。另检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。
+Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败。延迟交换，分别测试保留原时间和长度的改写、路径替换、撤销写权限、旧描述符写入及新旧文件同时被改动。还会在检查后和交换后分别打开写入句柄或移动整个父目录。移动目录时核对已回滚的原包、原路径下无关的新文件和错误提示中实际保留的恢复目录。另检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。
 
 ## 编辑副本与恢复
 

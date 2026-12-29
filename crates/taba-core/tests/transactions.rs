@@ -147,6 +147,54 @@ fn occupied_target_never_erases_old_content_and_lists_prior_writes() {
     assert_eq!(fs::read(&inf).unwrap(), b"Taba demo, inert x64 text\r\n");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn sidecar_must_not_detach_an_idle_writer() {
+    let dir = sandbox();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, b"first").unwrap();
+    let mut writer = File::options().write(true).open(&path).unwrap();
+    let before = stamp(&path).unwrap();
+    let saved = save_sidecar(&path, Some(&before), b"draft");
+    writer.write_all(b"other").unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
+    assert_eq!(fs::read(&path).unwrap(), b"other");
+    assert_eq!(stamp(&path).unwrap().id, before.id);
+    assert!(saved.is_err());
+    let mut reader = File::open(&path).unwrap();
+    save_sidecar(&path, Some(&stamp(&path).unwrap()), b"merged").unwrap();
+    assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "other");
+    drop(reader);
+    assert_eq!(fs::read(&path).unwrap(), b"merged");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn extraction_must_not_detach_an_idle_writer() {
+    let dir = sandbox();
+    let path = dir.path().join("打印机.inf");
+    fs::write(&path, b"first").unwrap();
+    let mut writer = File::options().write(true).open(&path).unwrap();
+    let before = stamp(&path).unwrap();
+    let c = Control::default();
+    let a = driver(&c);
+    let mut req = request(dir.path());
+    req.selection.entries = vec!["打印机.inf".into()];
+    req.conflict = Conflict::Overwrite;
+    let result = extract(&a, &req, None, &c);
+    writer.write_all(b"other").unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
+    assert_eq!(fs::read(&path).unwrap(), b"other");
+    assert_eq!(stamp(&path).unwrap().id, before.id);
+    assert!(result.is_err());
+    extract(&a, &req, None, &Control::default()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"Taba demo, inert x64 text\r\n");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn mismatched_directory_has_separate_policy() {
     let dir = sandbox();

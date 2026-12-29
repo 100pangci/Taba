@@ -1234,5 +1234,6 @@
   "stage.instructions": "Taba · 任务暂存区\r\n\r\n请先确认所有 Taba 进程的任务已经结束。任务仍可能在使用这里的文件。\r\n如果任务意外中断，请保留原件与本目录，在副本上测试压缩包并核对内容。\r\n数字文件可能是部分解压的数据。original、restore 和 saved 开头的文件可能是原件或备份。\r\n内容可能未加密。请勿直接执行、分享或把此目录加入新包。\r\nTaba 重启后只会自动清理已核对且不再使用的只读浏览副本。请保留事务备份和编辑文档。\r\n\r\n",
   "usage.arguments": "参数无效或缺少必填参数，请运行 taba {command} --help",
   "edit.launch_failed": "外部打开或编辑失败，明文编辑副本仍保留。按 Ctrl+E 检查、另存或放弃。{error}",
-  "transfer.interrupted": "拖动已取消或目标未接受复制。也可用 Ctrl+C 后粘贴。"
+  "transfer.interrupted": "拖动已取消或目标未接受复制。也可用 Ctrl+C 后粘贴。",
+  "paths.writer": "目标有写入者，或文件系统无法锁定它。请关闭写入程序后重试，或另存。"
 }

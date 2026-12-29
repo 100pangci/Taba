@@ -143,6 +143,30 @@ def concurrent():
     print('GUI and TUI same-field conflict, new draft based on latest, both restarted', flush=True)
 
 
+def idle_writer():
+    # A separate editor has opened the configuration but not saved yet.
+    # Its eventual write must remain reachable through the public name.
+    cfg.write_bytes(initial)
+    with terminal() as a:
+        settings(a)
+        a.key('right')
+        with cfg.open('r+b') as writer:
+            before = cfg.stat()
+            a.click_button('确定')
+            a.wait_for('目标有写入者')
+            assert cfg.read_bytes() == initial
+            assert (cfg.stat().st_ino, cfg.stat().st_ctime_ns) == (before.st_ino, before.st_ctime_ns)
+            external = dict(json.loads(initial), theme='dark')
+            writer.write(json.dumps(external).encode())
+            writer.truncate()
+            writer.flush()
+            assert read() == external
+        a.click_button('确定')
+        a.wait_for('已保存设置')
+        assert read()['theme'] == 'dark' and read()['format'] == '7z'
+    print('Idle writer kept original name and version, separate change merged on retry', flush=True)
+
+
 def protected():
     for mode in ('read-only', 'invalid'):
         cfg.write_bytes(b'{' if mode == 'invalid' else initial)
@@ -184,9 +208,10 @@ with lab.Desktop(*sys.argv[1:]) as t:
     t.launch()
     record = exchange()
     concurrent()
+    idle_writer()
     protected()
     assert not list(cfg.parent.glob('.taba-*'))
     record.update(backend=t.backend, merged=True, same_field_conflict=True, restart=True,
-                  read_only=True, invalid=True, elf=hashlib.sha256(t.exe.read_bytes()).hexdigest())
+                  read_only=True, invalid=True, idle_writer=True, elf=hashlib.sha256(t.exe.read_bytes()).hexdigest())
     (t.out / 'settings.json').write_text(json.dumps(record, indent=2) + '\n')
     print(json.dumps(record))

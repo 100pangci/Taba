@@ -323,7 +323,7 @@ pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
         if file.metadata()?.permissions().readonly() {
             return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
-        // A read lease on an exchanged archive must exclude every writable
+        // A read lease on a displaced file must exclude every writable
         // descriptor, including our own. Pin a read-only view after confirming
         // write permission, without following a replacement name.
         let read = linux::open(to, libc::O_RDONLY | libc::O_NONBLOCK)?;

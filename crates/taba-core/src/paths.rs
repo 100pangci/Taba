@@ -906,6 +906,24 @@ pub(crate) mod linux {
             {
                 return Err(Error::conflict(to));
             }
+            // An existing writer may be idle, with no size, timestamp or
+            // digest change yet. Detect it before making any name visible.
+            // Do not hold a lease on a public name across EXCHANGE: a new
+            // writer should not be stalled by our durability checks.
+            let busy = || Error::msg(Code::Conflict, "paths.writer").at(to);
+            {
+                let probe = FileLease::readers_only(to, expected)
+                    .map_err(|e| if e.code == Code::Conflict { busy() } else { e })?;
+                probe.check().map_err(|_| busy())?;
+            }
+            let destination = to.parent().ok_or_else(|| unsafe_name(to))?;
+            let staging = from.parent().ok_or_else(|| unsafe_name(from))?;
+            let directories = || {
+                b.verify(destination)
+                    .and_then(|_| a.verify(staging))
+                    .map_err(|_| Error::msg(Code::Changed, "paths.delivery").at(destination))
+            };
+            directories()?;
             move_at(a, from, b, to, libc::RENAME_EXCHANGE)?;
             let installed = origin.metadata()?;
             let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
@@ -919,17 +937,12 @@ pub(crate) mod linux {
                 displaced = self.saved;
                 target_dir.sync_all()?;
 
-                // An open writer could finish a save *after* our last hash.
-                // Take the read lease on the displaced inode, not the new path.
-                let readers = if matches!(self.prior, Prior::Archive(_)) {
-                    let backup = stamp(displaced)?;
-                    Some(
-                        FileLease::readers_only(displaced, &backup)
-                            .map_err(|_| Error::conflict(to))?,
-                    )
-                } else {
-                    None
-                };
+                // Close the race with a writer which opened the original
+                // between the probe and EXCHANGE. This applies to every
+                // displaced file, including extractions and settings.
+                directories()?;
+                let backup = stamp(displaced)?;
+                let readers = FileLease::readers_only(displaced, &backup).map_err(|_| busy())?;
                 let backup = self
                     .checked_original(displaced, &prior, origin)
                     .map_err(|e| {
@@ -939,15 +952,13 @@ pub(crate) mod linux {
                             e.at(to)
                         }
                     })?;
-                b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
+                directories()?;
                 let mut current = stamp(to)?;
                 current.changed = staged.changed;
                 if current != staged {
                     return Err(Error::conflict(to));
                 }
-                if let Some(ref readers) = readers {
-                    readers.check().map_err(|_| Error::conflict(to))?;
-                }
+                readers.check().map_err(|_| busy())?;
                 Ok(backup)
             })();
             if result.is_err() {
@@ -970,8 +981,13 @@ pub(crate) mod linux {
                         move_at(a, displaced, a, from, libc::RENAME_NOREPLACE)?;
                     }
                     target_dir.sync_all()?;
-                    let returned = stamp(from)?;
-                    if returned.id == staged.id {
+                    // After a parent rename only the descriptors still
+                    // identify our pair. Never rebind retries to a new
+                    // tree installed under the previous absolute name.
+                    directories()?;
+                    if let Ok(returned) = stamp(from)
+                        && returned.id == staged.id
+                    {
                         *self.rolled_back = Some(returned);
                         if let Prior::Archive(swap) = self.prior {
                             // Preserve the original error if proof fails. A

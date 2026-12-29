@@ -1234,5 +1234,6 @@
   "stage.instructions": "Taba · Temporary work area\r\n\r\nCheck that all Taba jobs have stopped. A running job may still need these files.\r\nAfter an interruption, keep the originals and this folder. Test the archive and verify its contents on a copy.\r\nNumbered files may contain partial data. Files starting with original, restore or saved may be originals or backups.\r\nThe contents may be unencrypted. Do not execute or share them, or add this folder to another archive.\r\nAfter a restart Taba only removes verified, unused browsing copies from its layer cache. Keep transaction backups and edited documents.\r\n",
   "usage.arguments": "Invalid or missing arguments. Run taba {command} --help.",
   "edit.launch_failed": "Opening or editing failed. A private plaintext copy remains. Use Ctrl+E to review, save or discard it. {error}",
-  "transfer.interrupted": "Drag cancelled or copy declined. You can also use Ctrl+C and paste."
+  "transfer.interrupted": "Drag cancelled or copy declined. You can also use Ctrl+C and paste.",
+  "paths.writer": "Another writer has the destination open or it cannot be locked. Close the writer and retry, or save elsewhere."
 }
