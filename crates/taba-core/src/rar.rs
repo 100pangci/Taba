@@ -16,11 +16,12 @@ mod discovery;
 mod inputs;
 mod repair;
 mod runner;
+pub use crate::rar_group::recovery::{RecoveryPlan, recovery_plan};
 #[cfg(target_os = "linux")]
 pub use crate::rar_group::recovery_target;
 use discovery::{Engine, locate};
 pub use discovery::{ProbeIdentity, ProbeInfo, probe, probe_info, probe_snapshot, probe_with};
-pub use repair::{check_repair_target, repair};
+pub use repair::{check_repair_target, repair, repair_with};
 use runner::Process;
 
 /// 引擎的运行环境。当前目录与暂存锚点在两平台上表示不同。

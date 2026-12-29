@@ -40,7 +40,7 @@ pub(super) enum Operation {
     PreviewDisk(PathBuf),
     PreviewEntry(Arc<Archive>, String),
     Read(PathBuf, Cmd),
-    Repair(PathBuf, PathBuf),
+    Repair(PathBuf, PathBuf, Option<Arc<rar::RecoveryPlan>>),
     Test(Arc<Archive>),
     Extract(Arc<Archive>, ExtractRequest),
     Batch(batch::BatchPlans),
@@ -80,7 +80,7 @@ impl Operation {
             Self::PreviewDisk(p) => p.display().to_string(),
             Self::PreviewEntry(_, id) => id.clone(),
             Self::Read(p, _) => p.display().to_string(),
-            Self::Repair(src, dst) => format!("{} → {}", src.display(), dst.display()),
+            Self::Repair(src, dst, _) => format!("{} → {}", src.display(), dst.display()),
             Self::Test(a) => a.path.display().to_string(),
             Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
             Self::Batch(plans) => lang.count("archives", plans.infos().len()),
@@ -204,7 +204,13 @@ impl Operation {
             }
             #[cfg(not(target_os = "linux"))]
             Self::Enqueue(_) => Err(Error::msg(Code::Unsupported, "queue.linux")),
-            Self::Repair(src, dst) => Ok(Outcome::Written(rar::repair(src, dst, c)?)),
+            Self::Repair(src, dst, plan) => Ok(Outcome::Written(rar::repair_with(
+                src,
+                dst,
+                plan.as_ref().is_some_and(|p| !p.single()),
+                plan.as_deref(),
+                c,
+            )?)),
             Self::Create(p, sources, settings) => Ok(Outcome::Written(create_guarded(
                 p,
                 sources,
@@ -890,14 +896,12 @@ impl Ui {
                 Err(mpsc::TryRecvError::Empty) => (),
                 result => {
                     d.suggestion = None;
-                    self.dirty = true;
-                    if let Ok(Some(path)) = result
-                        && d.get("output").is_empty()
-                        && let Some(editor) = d.fields[0].editor()
-                    {
-                        editor.set(path.display().to_string());
-                        self.invalidate_input();
-                    }
+                    d.recovery_hint(
+                        result.unwrap_or_else(|_| {
+                            Err(Error::msg(Code::Internal, "task.worker_error"))
+                        }),
+                    );
+                    self.invalidate_input();
                 }
             }
         }

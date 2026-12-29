@@ -141,6 +141,14 @@ impl Stage {
         guard.verify(&self.dir)?;
         Ok(guard)
     }
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn checked_dir(&self) -> Result<&DirGuard> {
+        let guard = self.guard.as_ref().ok_or_else(|| changed(&self.dir))?;
+        if stamp(&self.dir)?.id != self.id {
+            return Err(changed(&self.dir));
+        }
+        Ok(guard)
+    }
     pub(crate) fn path(&self) -> &Path {
         &self.dir
     }
@@ -363,7 +371,7 @@ impl Drop for Stage {
 }
 
 #[cfg(windows)]
-fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let Ok(file) = File::options()
@@ -397,11 +405,11 @@ fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     linux::remove(path, expected, dir).is_ok()
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn remove_verified(_path: &Path, _expected: u128, _dir: bool) -> bool {
+pub(crate) fn remove_verified(_path: &Path, _expected: u128, _dir: bool) -> bool {
     // No publication or deletion before a platform adapter is implemented.
     false
 }

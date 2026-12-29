@@ -341,12 +341,9 @@ impl Ui {
             }
             Repair => {
                 if let Some(source) = self.repair_source() {
-                    let rev = source.extension().is_some_and(|e| e == "rev");
-                    let target = if rev {
-                        PathBuf::new()
-                    } else {
-                        source.with_extension("repaired.rar")
-                    };
+                    let rev = source
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("rev"));
                     let mut d = Dialog::named(
                         Sheet::Repair(source.clone()),
                         "form.repair",
@@ -356,26 +353,29 @@ impl Ui {
                         "display.source",
                         [("path", Argument::Raw(source.display().to_string()))],
                     ));
-                    d.message(Message::text(if rev { "form.rev" } else { "form.single" }));
+                    d.message(Message::text("recovery.wait"));
                     d.binding = Binding {
                         source: self.browser.snapshot(false),
                         engine: self.rar_identity.clone(),
                     };
-                    #[cfg(target_os = "linux")]
-                    if rev {
-                        let control = Control::default();
-                        let worker = control.clone();
-                        let (tx, rx) = mpsc::channel();
-                        d.suggestion = Some(Suggestion(control, rx));
-                        self.readers.push(std::thread::spawn(move || {
-                            let _ = tx.send(rar::recovery_target(&source, &worker).ok().flatten());
+                    let control = Control::default();
+                    let worker = control.clone();
+                    let (tx, rx) = mpsc::channel();
+                    d.suggestion = Some(Suggestion(control, rx));
+                    self.readers.push(std::thread::spawn(move || {
+                        let _ = tx.send(rar::recovery_plan(&source, &worker).map(|plan| {
+                            let target = match &plan {
+                                Some(plan) => Some(plan.output.clone()),
+                                None if !rev => Some(source.with_extension("repaired.rar")),
+                                _ => None,
+                            };
+                            RecoveryHint {
+                                target,
+                                plan: plan.map(Arc::new),
+                            }
                         }));
-                    }
-                    d.fields = vec![Field::text(
-                        "output",
-                        "form.saveas",
-                        target.display().to_string(),
-                    )];
+                    }));
+                    d.fields = vec![Field::text("output", "form.saveas", "")];
                     self.push(d);
                 }
             }
@@ -633,7 +633,9 @@ impl Ui {
     pub fn changed(&mut self) {
         if let Some(d) = self.dialogs.last_mut() {
             d.error.clear();
-            d.suggestion = None;
+            if d.suggestion.is_some() {
+                d.target_edited = true;
+            }
             d.show = d.index("show") == 1;
         }
         self.refresh_mapping();
@@ -927,6 +929,9 @@ impl Ui {
                     if d.binding.engine != self.rar_identity {
                         return Err(preflight::engine_changed());
                     }
+                    if d.suggestion.is_some() {
+                        return Err(Error::option("recovery.wait"));
+                    }
                     if d.get("output").trim().is_empty() {
                         return Err(Error::option("error.rev"));
                     }
@@ -935,7 +940,7 @@ impl Ui {
                     d.invalid_field = Some("output");
                     let form = self.pop().unwrap();
                     self.start_bound(
-                        Operation::Repair(source, target),
+                        Operation::Repair(source, target, form.recovery.clone()),
                         Control::default(),
                         None,
                         form.binding.clone(),

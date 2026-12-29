@@ -81,8 +81,12 @@ pub enum Command {
     #[command(about=help_text("cli.repair"), help_template=help_template(false))]
     Repair {
         archive: PathBuf,
-        #[arg(long, help = help_text("cli.output"))]
-        output: PathBuf,
+        #[arg(long, required_unless_present="plan", help = help_text("cli.output"))]
+        output: Option<PathBuf>,
+        #[arg(long, help = help_text("cli.repair_group"))]
+        group: bool,
+        #[arg(long, help = help_text("cli.repair_plan"))]
+        plan: bool,
         #[arg(long)]
         json: bool,
     },
@@ -419,8 +423,22 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
         Command::Batch(args) => batch_command(args, c),
         #[cfg(any(windows, target_os = "linux"))]
         Command::Repair {
-            archive, output, ..
-        } => Ok(written(rar::repair(&archive, &output, c)?)),
+            archive,
+            output,
+            group,
+            plan,
+            ..
+        } => {
+            if plan {
+                let info = rar::recovery_plan(&archive, c)?
+                    .ok_or_else(|| Error::msg(Code::Unsupported, "recovery.no_material"))?;
+                return Ok(extra(serde_json::json!(info)));
+            }
+            let output = output.ok_or_else(|| Error::option("repair.destination"))?;
+            Ok(written(rar::repair_with(
+                &archive, &output, group, None, c,
+            )?))
+        }
         Command::List(s) => {
             #[cfg(target_os = "linux")]
             if s.common.background {

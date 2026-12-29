@@ -1,5 +1,6 @@
 //! 只把卷名当作候选。明文主头核对标志和卷号，加密头交由 SDK 开启后核对。
 use crate::*;
+pub(crate) mod recovery;
 use std::{
     collections::BTreeMap,
     fs,
@@ -95,13 +96,15 @@ struct Candidate<'a> {
 fn parse(name: &str) -> Option<Candidate<'_>> {
     let (base, ext) = name.rsplit_once('.')?;
     if ext.len() == 3
-        && ext.as_bytes()[0].eq_ignore_ascii_case(&b'r')
+        && (b'r'..=b'z').contains(&ext.as_bytes()[0].to_ascii_lowercase())
         && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit)
     {
         return Some(Candidate {
             stem: base,
             width: 0,
-            index: ext[1..].parse::<u32>().ok()? + 1,
+            index: u32::from(ext.as_bytes()[0].to_ascii_lowercase() - b'r') * 100
+                + ext[1..].parse::<u32>().ok()?
+                + 1,
         });
     }
     if !ext.eq_ignore_ascii_case("rar") {

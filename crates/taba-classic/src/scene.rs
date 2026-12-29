@@ -1492,7 +1492,9 @@ impl Scene {
                 lang.text("nav.scroll")
             )
         } else if let Sheet::Repair(source) = &d.sheet
-            && source.extension().is_some_and(|ext| ext == "rev")
+            && source
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"))
             && d.get("output").is_empty()
         {
             lang.text(if d.suggestion.is_some() {

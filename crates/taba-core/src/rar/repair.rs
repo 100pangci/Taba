@@ -1,4 +1,4 @@
-//! 单卷修复与 REV 单缺卷重建。引擎只接触暂存副本，未经独立测试不发布。
+//! 单卷修复与 REV 卷组重建。引擎只接触暂存副本，未经独立测试不发布。
 use super::*;
 
 pub fn check_repair_target(output: &Path) -> Result<()> {
@@ -15,14 +15,35 @@ pub fn check_repair_target(output: &Path) -> Result<()> {
 }
 
 pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
+    repair_with(source, output, false, None, c)
+}
+pub fn repair_with(
+    source: &Path,
+    output: &Path,
+    group: bool,
+    plan: Option<&RecoveryPlan>,
+    c: &Control,
+) -> Result<Report> {
     let source = normal(source)?;
     let output = normal(output)?;
-    check_repair_target(&output)?;
-    Stage::reject_source(&source)?;
-    #[cfg(target_os = "linux")]
-    if source.extension().is_some_and(|v| v == "rev") {
-        return reconstruct(&source, &output, c);
+    if existing(&output)?.is_some() {
+        return Err(Error::conflict(&output));
     }
+    let scanned;
+    let plan = match plan {
+        Some(plan) => Some(plan),
+        None => {
+            scanned = recovery_plan(&source, c)?;
+            scanned.as_ref()
+        }
+    };
+    if let Some(plan) = plan {
+        return reconstruct(&source, &output, group, plan, c);
+    }
+    if group {
+        return Err(Error::msg(Code::Unsupported, "recovery.no_material"));
+    }
+    check_repair_target(&output)?;
     let before = stamp(&source)?;
     if volumes(&source, c)?.len() != 1 {
         return Err(Error::msg(Code::Unsupported, "repair.single"));
@@ -42,7 +63,7 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     if fs2::available_space(dir)? < before.size.saturating_mul(3) {
         return Err(Error::msg(Code::Space, "repair.space"));
     }
-    let engine = locate(false)?;
+    let engine = discovery::locate_with(false, c, &mut "failed")?;
     if !engine.features.repair {
         return Err(Error::msg(Code::Unsupported, "repair.capability"));
     }
@@ -75,8 +96,10 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
         let roots = Roots::at(stage)?;
         let mut cmd = engine.command("r", &roots);
         cmd.args(["-p-", "-y", "--", "source.rar"]);
-        let candidate = run_copy(&engine, cmd, stage, c)?;
-        let candidate = &candidate;
+        let products = run_products(&engine, cmd, stage, c)?;
+        let [candidate] = products.as_slice() else {
+            return Err(Error::msg(Code::Ambiguous, "repair.multiple"));
+        };
         c.begin("stage.repair_test", None)?;
         let archive = list(candidate, None, c)?;
         if !matches!(archive.format, Format::Rar | Format::Rar5)
@@ -87,7 +110,7 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             return Err(Error::msg(Code::Corrupt, "repair.list"));
         }
         test(&archive, None, c)?;
-        archive.check_source()?;
+        archive.check_source_with(c)?;
         if stamp(&source)? != before {
             return Err(Error::msg(Code::Changed, "repair.modified"));
         }
@@ -101,7 +124,7 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     })
 }
 
-fn run_copy(engine: &Engine, cmd: Command, stage: &Stage, c: &Control) -> Result<PathBuf> {
+fn run_products(engine: &Engine, cmd: Command, stage: &Stage, c: &Control) -> Result<Vec<PathBuf>> {
     let original = fs::read_dir(stage_dir(stage)?)?
         .map(|item| item.map(|v| v.file_name()))
         .collect::<io::Result<Vec<_>>>()?;
@@ -130,88 +153,68 @@ fn run_copy(engine: &Engine, cmd: Command, stage: &Stage, c: &Control) -> Result
         products.push(path);
     }
     result?;
-    let [candidate] = products.as_slice() else {
-        return Err(Error::msg(Code::Ambiguous, "repair.multiple"));
-    };
-    Ok(candidate.clone())
+    Ok(products)
 }
-
-/// 只交付一个实际重建的缺卷。原始目录不会传给外部引擎。
-#[cfg(target_os = "linux")]
-fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
-    use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
-    let invalid = || Error::option("repair.volume");
-    let (stem, number) = source
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .and_then(|v| v.rsplit_once(".part"))
-        .ok_or_else(invalid)?;
-    let valid = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 4
-            && s.bytes().all(|b| b.is_ascii_digit())
-            && s.parse::<u32>().is_ok_and(|n| (1..=4096).contains(&n))
-    };
-    if stem.is_empty() || !valid(number) {
-        return Err(invalid());
-    }
-    let prefix = format!("{stem}.part");
-    let rev = format!("taba.part{number}.rev");
-    let mut inputs = vec![(source.to_owned(), rev.clone(), stamp(source)?)];
-    let mut total = inputs[0].2.size;
-    let mut largest = total;
-    let mut signature = [0; 8];
-    let open = |path: &Path| {
-        File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|e| Error::io(e, path))
-    };
-    open(source)?.read_exact(&mut signature)?;
-    if &signature != b"Rar!\x1aRev" {
-        return Err(Error::msg(Code::Unsupported, "repair.signature"));
-    }
-    for entry in fs::read_dir(source.parent().ok_or_else(invalid)?)? {
-        c.check()?;
-        let path = entry?.path();
-        let Some(digits) = path
-            .file_name()
-            .and_then(|v| v.to_str())
-            .and_then(|v| v.strip_prefix(&prefix))
-            .and_then(|v| v.strip_suffix(".rar"))
-        else {
-            continue;
-        };
-        if !valid(digits) || inputs.len() > 4096 {
-            return Err(invalid());
+fn reconstruct(
+    source: &Path,
+    output: &Path,
+    group: bool,
+    plan: &RecoveryPlan,
+    c: &Control,
+) -> Result<Report> {
+    plan.check()?;
+    let exact_name =
+        plan.single() && output.file_name().and_then(|s| s.to_str()) == Some(&plan.missing[0]);
+    let single = !group
+        && (exact_name
+            || output
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("rar")));
+    if single {
+        if !plan.single() {
+            return Err(Error::option("recovery.group_only"));
         }
-        let before = stamp(&path)?;
-        largest = largest.max(before.size);
-        total = total.checked_add(before.size).ok_or_else(invalid)?;
-        inputs.push((path.clone(), format!("taba.part{digits}.rar"), before));
+        if !exact_name {
+            return Err(Error::localized(
+                Code::InvalidOption,
+                "error.save_as",
+                [("name", plan.missing[0].clone())],
+            ));
+        }
     }
-    if inputs.len() < 2 {
-        return Err(Error::msg(Code::MissingVolume, "repair.neighbor"));
-    }
-    let dir = output.parent().ok_or_else(invalid)?;
+    let target = delivery::Target::new(output, plan.required_bytes)?;
+    let dir = target.parent();
     let guard = DirGuard::take(dir, false)?;
-    check_space(dir, total.saturating_add(largest.saturating_mul(2)))?;
-    let engine = locate(false)?;
-    if !engine.features.reconstruct {
-        return Err(Error::msg(Code::Unsupported, "repair.reconstruct"));
+    let engine = discovery::locate_with(false, c, &mut "failed")?;
+    if plan.legacy.is_some() && !engine.features.recovery_volumes
+        || !(if plan.needed() == 1 {
+            engine.features.reconstruct
+        } else {
+            engine.features.reconstruct_multiple
+        })
+    {
+        return Err(Error::msg(Code::Unsupported, "recovery.tool"));
     }
+    plan.current(source, c)?;
     Stage::write(dir, |stage| {
-        c.begin("stage.copy_rev", Some(total))?;
+        c.begin(
+            "stage.copy_rev",
+            Some(plan.input.iter().map(|v| v.before.size).sum()),
+        )?;
         let mut buffer = vec![0; 256 * 1024];
-        for (path, name, before) in &inputs {
-            let mut file = open(path)?;
-            if file_identity(&file, path)? != before.id || !file.metadata()?.is_file() {
-                return Err(Error::msg(Code::Changed, "code.Changed"));
+        let mut missing = vec![true; plan.data_count];
+        let mut rev = None;
+        for part in &plan.input {
+            let mut file = open_snapshot(&part.path, &part.before)?;
+            let name = plan.staged_name(part.index, part.rev);
+            let copy = stage.path().join(&name);
+            if part.rev {
+                rev.get_or_insert(name);
+            } else {
+                missing[part.index] = false;
             }
-            let copy = stage.path().join(name);
             let mut dest = stage.create(&copy)?;
-            let mut remaining = before.size;
+            let mut remaining = part.before.size;
             while remaining != 0 {
                 c.check()?;
                 let n = remaining.min(buffer.len() as u64) as usize;
@@ -224,61 +227,177 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             drop(dest);
             stage.seal(&copy)?;
         }
+        plan.current(source, c)?;
         c.begin("stage.rebuild", None)?;
         let roots = Roots::at(stage)?;
         let mut cmd = engine.command("rc", &roots);
-        cmd.args(["-p-", "-o-", "--", &rev]);
-        // 只限制子进程，恢复卷中声明的大小不能改变预算。
-        unsafe {
-            cmd.pre_exec(move || {
-                let limit = libc::rlimit {
-                    rlim_cur: largest,
-                    rlim_max: largest,
-                };
-                if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        cmd.args([
+            "-p-",
+            "-o-",
+            "--",
+            &rev.ok_or_else(|| Error::msg(Code::MissingVolume, "recovery.no_material"))?,
+        ]);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            let largest = plan
+                .expected
+                .iter()
+                .map(|p| p.bytes)
+                .max()
+                .or_else(|| plan.legacy.as_ref().map(|v| v.size))
+                .unwrap()
+                .saturating_add(1);
+            unsafe {
+                cmd.pre_exec(move || {
+                    let limit = libc::rlimit {
+                        rlim_cur: largest,
+                        rlim_max: largest,
+                    };
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
-        let candidate = run_copy(&engine, cmd, stage, c)?;
-        let suffix = candidate
-            .file_name()
-            .and_then(|v| v.to_str())
-            .and_then(|v| v.strip_prefix("taba.part"))
-            .ok_or_else(invalid)?;
-        let expected = format!("{prefix}{suffix}");
-        if output.file_name().and_then(|v| v.to_str()) != Some(&expected) {
-            return Err(Error::localized(
-                Code::InvalidOption,
-                "error.save_as",
-                [("name", expected.to_string())],
-            ));
+        let products = run_products(&engine, cmd, stage, c)?;
+        let paths = (0..plan.data_count)
+            .map(|i| stage.path().join(plan.staged_name(i, false)))
+            .collect::<Vec<_>>();
+        if products.len() != plan.needed()
+            || paths
+                .iter()
+                .enumerate()
+                .any(|(i, p)| missing[i] != products.contains(p))
+        {
+            return Err(Error::msg(Code::Corrupt, "repair.incomplete"));
+        }
+        c.begin(
+            "recovery.match",
+            Some(plan.expected.iter().map(|p| p.bytes).sum()),
+        )?;
+        for (path, expected) in paths.iter().zip(&plan.expected) {
+            c.check()?;
+            stage.seal(path)?;
+            let before = stamp(path)?;
+            if before.size != expected.bytes
+                || crate::rar_group::recovery::checksum(
+                    &mut open_snapshot(path, &before)?,
+                    expected.bytes,
+                    c,
+                )? != expected.crc
+            {
+                return Err(Error::msg(Code::Corrupt, "recovery.verify"));
+            }
+        }
+        if let Some(spec) = &plan.legacy {
+            verify_legacy(&engine, plan, spec, stage, &paths, c)?;
         }
         c.begin("stage.rev_test", None)?;
-        let archive = list(&candidate, None, c)?;
-        if archive.format != Format::Rar5
-            || archive.parts.len() != inputs.len()
-            || !archive.parts.contains(&candidate)
+        let archive = list(&paths[0], None, c)?;
+        if archive.format != plan.format
+            || archive.parts != paths
             || archive.entries.is_empty()
             || archive.warnings != 0
         {
             return Err(Error::msg(Code::Corrupt, "repair.incomplete"));
         }
+        validate_index_with_control(&archive, c)?;
         test(&archive, None, c)?;
-        archive.check_source()?;
-        for (path, name, before) in &inputs {
-            stage.seal(&stage.path().join(name))?;
-            if stamp(path)? != *before {
-                return Err(Error::msg(Code::Changed, "repair.stale"));
+        archive.check_source_with(c)?;
+        let before = || {
+            plan.current(source, c)?;
+            engine.unchanged()
+        };
+        let mut report = Report::default();
+        if single {
+            before()?;
+            c.commit()?;
+            stage.publish_to(&products[0], output, Some(&guard))?;
+            report.completed.push(output.display().to_string());
+        } else {
+            let mut tree = target.start(stage)?;
+            for (file, name) in paths.iter().zip(&plan.names) {
+                c.check()?;
+                tree.put(file, name)?;
+                report
+                    .completed
+                    .push(output.join(name).display().to_string());
+            }
+            tree.publish(c, before)?;
+        }
+        Ok(report)
+    })
+}
+
+/// Older REV trailers do not identify the data set. Generate fresh REV
+/// files in a separate private directory and compare every supplied byte.
+fn verify_legacy(
+    engine: &Engine,
+    plan: &RecoveryPlan,
+    spec: &crate::rar_group::recovery::legacy::Legacy,
+    stage: &Stage,
+    paths: &[PathBuf],
+    c: &Control,
+) -> Result<()> {
+    use crate::rar_group::recovery::legacy::valid_data;
+    let mismatch = || Error::msg(Code::Corrupt, "recovery.verify");
+    c.begin("recovery.match", None)?;
+    Stage::scratch(stage.path(), |independent| {
+        let mut a = vec![0; 256 * 1024];
+        let mut b = vec![0; 256 * 1024];
+        for (i, path) in paths.iter().enumerate() {
+            c.check()?;
+            stage.seal(path)?;
+            let before = stamp(path)?;
+            if !valid_data(path, &before, i, plan.data_count, spec, c)? {
+                return Err(mismatch());
+            }
+            let mut f = stage.open_owned(path, false)?;
+            let destination = independent.path().join(plan.staged_name(i, false));
+            let mut copy = independent.create(&destination)?;
+            let mut left = before.size;
+            while left != 0 {
+                c.check()?;
+                let amount = left.min(a.len() as u64) as usize;
+                f.read_exact(&mut a[..amount])?;
+                copy.write_all(&a[..amount])?;
+                left -= amount as u64;
+            }
+            copy.sync_all()?;
+            drop(copy);
+            independent.seal(&destination)?;
+        }
+        let roots = Roots::at(independent)?;
+        let mut cmd = engine.command(&format!("rv{}", spec.count), &roots);
+        cmd.args(["-p-", "-o-", "--", &plan.staged_name(0, false)]);
+        let parity = run_products(engine, cmd, independent, c)?;
+        if parity.len() != spec.count {
+            return Err(mismatch());
+        }
+        for part in plan.input.iter().filter(|part| part.rev) {
+            let name = plan.staged_name(part.index, true);
+            let original = stage.path().join(&name);
+            let regenerated = independent.path().join(name);
+            stage.seal(&original)?;
+            if !parity.contains(&regenerated) || stamp(&regenerated)?.size != part.before.size {
+                return Err(mismatch());
+            }
+            let mut input = stage.open_owned(&original, false)?;
+            let mut result = independent.open_owned(&regenerated, false)?;
+            let mut left = part.before.size;
+            while left != 0 {
+                c.check()?;
+                let amount = left.min(a.len() as u64) as usize;
+                input.read_exact(&mut a[..amount])?;
+                result.read_exact(&mut b[..amount])?;
+                if a[..amount] != b[..amount] {
+                    return Err(mismatch());
+                }
+                left -= amount as u64;
             }
         }
-        engine.unchanged()?;
-        c.commit()?;
-        stage.publish_to(&candidate, output, Some(&guard))?;
-        Ok(Report {
-            completed: vec![output.display().to_string()],
-            ..Report::default()
-        })
+        Ok(())
     })
 }

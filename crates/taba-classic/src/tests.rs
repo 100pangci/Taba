@@ -2971,8 +2971,11 @@ fn delayed_rev_suggestion_respects_user_edits_and_dismissal() {
         let (tx, rx) = mpsc::channel();
         ui.dialogs[0].suggestion = Some(Suggestion(Control::default(), rx));
         ui.editor().unwrap().insert("manual.rar");
-        tx.send(Some(path.with_file_name("Archive.part2.rar")))
-            .unwrap();
+        tx.send(Ok(RecoveryHint {
+            target: Some(path.with_file_name("Archive.part2.rar")),
+            plan: None,
+        }))
+        .unwrap();
         ui.poll();
         assert_eq!(ui.dialogs[0].get("output"), "manual.rar");
         ui.close_dialog();

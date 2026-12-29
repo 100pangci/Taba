@@ -394,7 +394,11 @@ pub enum Sheet {
         child: String,
     },
 }
-pub(crate) struct Suggestion(pub Control, pub mpsc::Receiver<Option<PathBuf>>);
+pub(crate) struct RecoveryHint {
+    pub target: Option<PathBuf>,
+    pub plan: Option<Arc<rar::RecoveryPlan>>,
+}
+pub(crate) struct Suggestion(pub Control, pub mpsc::Receiver<Result<RecoveryHint>>);
 impl Drop for Suggestion {
     fn drop(&mut self) {
         self.0.cancel();
@@ -478,6 +482,8 @@ impl Message {
 
 pub struct Dialog {
     pub(crate) suggestion: Option<Suggestion>,
+    pub(crate) recovery: Option<Arc<rar::RecoveryPlan>>,
+    pub(crate) target_edited: bool,
     pub(crate) binding: Binding,
     pub(crate) settings_base: Option<Arc<Preferences>>,
     pub(crate) backend_lookup: Option<(usize, mpsc::Receiver<(bool, PathBuf)>)>,
@@ -512,6 +518,57 @@ pub struct Dialog {
     pub reveal_until: Option<Instant>,
 }
 impl Dialog {
+    pub(crate) fn recovery_hint(&mut self, hint: Result<RecoveryHint>) {
+        self.lines.truncate(1);
+        self.messages.retain(|(index, _)| *index == 0);
+        match hint {
+            Ok(RecoveryHint { target, plan }) => {
+                if !self.target_edited
+                    && self.get("output").is_empty()
+                    && let Some(path) = target
+                    && let Some(editor) = self.fields[0].editor()
+                {
+                    editor.set(path.display().to_string());
+                }
+                if let Some(plan) = plan {
+                    self.message(Message::new(
+                        "recovery.summary",
+                        [
+                            ("total", Argument::Raw(plan.data_count.to_string())),
+                            ("valid", Argument::Raw(plan.valid_data.to_string())),
+                            ("size", Argument::Raw(size(plan.required_bytes))),
+                        ],
+                    ));
+                    for (label, names) in [
+                        ("recovery.missing", &plan.missing),
+                        ("recovery.corrupt", &plan.damaged),
+                        ("recovery.available", &plan.usable),
+                        ("recovery.unusable", &plan.unusable),
+                    ] {
+                        if !names.is_empty() {
+                            self.message(Message::pair(label, names.join(", ")));
+                        }
+                    }
+                    if !plan.single() {
+                        self.fields[0].label = "recovery.destination".into();
+                        self.message(Message::text("recovery.group_hint"));
+                    } else {
+                        self.message(Message::text("form.rev"));
+                    }
+                    if plan.output_exists {
+                        self.message(Message::text("recovery.output_conflict"));
+                    }
+                    if let Err(err) = plan.check() {
+                        self.message(Message::error(err));
+                    }
+                    self.recovery = Some(plan);
+                } else {
+                    self.message(Message::text("form.single"));
+                }
+            }
+            Err(e) => self.message(Message::error(e)),
+        }
+    }
     pub(crate) fn title(&mut self, message: Message) {
         self.title = message.render(Language::Chinese);
         self.title_message = Some(message);
@@ -570,6 +627,8 @@ impl Dialog {
             display_lines: 0,
             rar_pending: false,
             suggestion: None,
+            recovery: None,
+            target_edited: false,
             binding: Binding::default(),
             settings_base: None,
             backend_lookup: None,

@@ -694,6 +694,40 @@ pub(crate) mod linux {
         }
         Ok(())
     }
+    pub(crate) fn publish_tree(
+        from: &Path,
+        to: &Path,
+        tree: &DirGuard,
+        expected: &DirGuard,
+    ) -> Result<()> {
+        let source = parent(from)?;
+        let dest = parent(to)?;
+        let parent_path = to.parent().ok_or_else(|| unsafe_name(to))?;
+        tree.verify(from)?;
+        expected.verify(parent_path)?;
+        if file_identity(dest.leaf(), to)? != file_identity(expected.leaf(), to)? {
+            return Err(Error::msg(Code::Changed, "paths.delivery").at(to));
+        }
+        let durable = child(
+            dest.leaf(),
+            OsStr::new("."),
+            to,
+            libc::O_DIRECTORY | libc::O_RDONLY,
+        )?;
+        let actual = child(
+            source.leaf(),
+            leaf(from)?,
+            from,
+            libc::O_PATH | libc::O_DIRECTORY,
+        )?;
+        if file_identity(&actual, from)? != file_identity(tree.leaf(), from)? {
+            return Err(Error::msg(Code::Changed, "paths.identity").at(from));
+        }
+        move_at(&source, from, &dest, to, libc::RENAME_NOREPLACE)?;
+        durable.sync_all()?;
+        tree.verify(to)?;
+        expected.verify(parent_path)
+    }
     pub(crate) fn publish(
         from: &Path,
         to: &Path,

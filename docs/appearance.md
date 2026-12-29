@@ -59,4 +59,4 @@ python3 -I scripts/verify_appearance.py "$EXE" "$OUT/terminal"
 python3 -I scripts/gui_engine25.py "$EXE" "$OUT/desktop" mixed appearance
 ```
 
-对真实 RAR5 恢复卷使用 `keyboard recovery` 和 `mouse recovery` 两个场景。自动建议只接受 [REV v1 卷头](https://raw.githubusercontent.com/pmachapman/unrar/master/recvol5.cpp#L428-L480) 与实际成员相符的单一中间缺口。界面仅建议目标，重建仍由核心层在私有副本验证整组并拒绝覆盖。
+对真实 RAR5 恢复卷使用 `keyboard recovery` 和 `mouse recovery` 两个场景。B 阶段建议只覆盖单一中间缺口。C 阶段的[卷组检查与交付](recovery.md)支持从数据卷或恢复卷进入，始终在私有副本上验证。

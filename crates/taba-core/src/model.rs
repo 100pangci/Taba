@@ -479,6 +479,12 @@ impl Format {
         match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "zip" | "apk" | "jar" => Some(Self::Zip),
             "rar" => Some(Self::Rar),
+            ext if ext.len() == 3
+                && (b'r'..=b'z').contains(&ext.as_bytes()[0])
+                && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit) =>
+            {
+                Some(Self::Rar)
+            }
             "7z" => Some(Self::Seven),
             "tar" => Some(Self::Tar),
             "gz" | "tgz" => Some(Self::Gzip),

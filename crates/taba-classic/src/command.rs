@@ -251,7 +251,9 @@ impl Ui {
             return None;
         }
         (matches!(row.archive, Some(Format::Rar | Format::Rar5))
-            || (cfg!(target_os = "linux") && row.id.ends_with(".rev")))
+            || Path::new(&row.id)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rev")))
         .then(|| b.place().source.join(&row.id))
     }
     pub fn reason(&self, cmd: Cmd) -> Option<String> {
@@ -276,10 +278,14 @@ impl Ui {
             Repair if self.rar_pending.is_some() => Some("error.probe"),
             Repair
                 if !self.rar_probe.as_ref().is_some_and(|v| {
-                    let rev = self
-                        .repair_source()
-                        .is_some_and(|p| p.extension().is_some_and(|e| e == "rev"));
-                    v[if rev { "reconstruct_one" } else { "repair" }] == true
+                    let rev = self.repair_source().is_some_and(|p| {
+                        p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rev"))
+                    });
+                    if rev {
+                        v["reconstruct_one"] == true || v["reconstruct_multiple"] == true
+                    } else {
+                        v["repair"] == true
+                    }
                 }) =>
             {
                 Some("error.engine")
