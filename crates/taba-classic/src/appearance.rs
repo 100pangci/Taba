@@ -123,29 +123,24 @@ impl Ui {
         self.dirty = true;
         self.capture = None;
         self.last_click = None;
-        for d in &mut self.dialogs {
-            if matches!(d.sheet, Sheet::Settings) {
-                for f in &mut d.fields {
-                    match f.id {
-                        "theme" => *f = self.prefs.theme_field(terminal),
-                        "language" => *f = self.prefs.language_field(),
-                        _ => (),
-                    }
-                }
-            }
-        }
         if change_language {
             self.queue_sync_dialog();
         }
-        self.prefs.save(SaveGroup::Appearance {
-            terminal,
-            theme: change_theme,
-            language: change_language,
-        })
+        self.persist(
+            self.prefs.clone(),
+            SaveGroup::Appearance {
+                terminal,
+                theme: change_theme,
+                language: change_language,
+            },
+        )
     }
     pub(crate) fn cycle_appearance(&mut self, theme_key: bool) {
-        if let Some(d) = self.dialogs.last_mut()
-            && matches!(d.sheet, Sheet::Settings)
+        if let Some(d) = self
+            .dialogs
+            .iter_mut()
+            .rev()
+            .find(|d| matches!(d.sheet, Sheet::Settings))
         {
             let field = if theme_key { "theme" } else { "language" };
             if let Some(Field {

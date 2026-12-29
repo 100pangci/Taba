@@ -318,6 +318,7 @@ fn desktop_pointer_route(cx: &mut TestAppContext) {
     h.click(Target::Mark(1));
     h.click(Target::Mark(2));
     h.context(Target::Row(1), Cmd::Extract);
+    h.wait_title("解压到");
     h.click(Target::Field(1));
     h.folder();
     h.click(Target::Button(Button::Ok));
@@ -1118,6 +1119,7 @@ fn desktop_context_menu_states_its_scope(cx: &mut TestAppContext) {
             .unwrap()
     });
     h.click(Target::MenuItem(index));
+    h.settle();
     h.title("解压到");
 }
 
@@ -1142,6 +1144,7 @@ fn desktop_context_menu_runs_from_the_keyboard(cx: &mut TestAppContext) {
         "{tiles:?}"
     );
     h.key("down enter");
+    h.settle();
     h.title("解压到");
 }
 
@@ -2019,6 +2022,11 @@ fn help_reports_pointer_delivery_and_size(cx: &mut TestAppContext) {
     h.title("压缩包信息");
     h.accept(true);
     h.menu(true, Cmd::Help);
+    h.wait_for(|ui| {
+        ui.dialogs
+            .last()
+            .is_some_and(|d| d.lines.iter().any(|line| line.contains("7-Zip 26.06")))
+    });
     let status = h.inspect(|v| v.ui.dialogs.last().unwrap().lines.join("\n"));
     for term in ["窗口 800 × 520 逻辑像素", "双击行 1", "右键 1/1", "已找到"] {
         assert!(status.contains(term), "{term} missing in {status}");

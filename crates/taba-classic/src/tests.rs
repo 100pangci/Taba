@@ -347,8 +347,8 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         ],
                     ),
                     Reset => {
+                        settle(&mut ui);
                         assert_eq!(ui.prefs.widths, Preferences::default().widths);
-                        settle(&mut ui)
                     }
                     Mouse => assert!(!ui.mouse),
                     CycleTheme => assert_eq!(ui.theme(), ThemeChoice::Light),
@@ -1103,6 +1103,7 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
             assert!(!ui.exit);
         } else {
             click(&mut ui, Target::Button(Button::Quit));
+            settle(&mut ui);
             assert!(ui.exit);
         }
         ui.poll();
@@ -1433,13 +1434,14 @@ fn two_windows_merge_preferences_and_protect_existing_data() {
     a.format = Format::Seven;
     a.level = Level::Fast;
     a.conflict = Conflict::Rename;
-    a.save_at(&file, SaveGroup::Business).unwrap();
+    a.save_at(&file, SaveGroup::Settings(Box::default()))
+        .unwrap();
     let (_, initial) = Preferences::read(&file).unwrap();
     b.last = Some(root.path().to_owned());
     b.save_at(&file, SaveGroup::Recent).unwrap();
     b.visible[2] = false;
     b.widths[1] = 22;
-    b.save_at(&file, SaveGroup::Layout).unwrap();
+    b.save_at(&file, SaveGroup::Layout(0)).unwrap();
     let (v, _) = Preferences::read(&file).unwrap();
     assert_eq!(
         (v.format, v.level, v.conflict),
@@ -1462,7 +1464,9 @@ fn two_windows_merge_preferences_and_protect_existing_data() {
     assert_eq!(fs::read(&file).unwrap(), bytes);
     fs::write(&file, b"not a preferences file").unwrap();
     assert_eq!(
-        a.save_at(&file, SaveGroup::Business).unwrap_err().code,
+        a.save_at(&file, SaveGroup::Settings(Box::default()))
+            .unwrap_err()
+            .code,
         Code::InvalidOption
     );
     assert_eq!(fs::read(&file).unwrap(), b"not a preferences file");
@@ -3503,4 +3507,65 @@ fn keyboard_add_rejects_replaced_member_after_form_opens() {
         assert!(!root.path().join("bound.zip").exists());
         assert!(ui.dialogs[0].lines.iter().any(|s| s.contains("说明.txt")));
     }
+}
+
+#[test]
+fn settings_failure_keeps_initial_preferences_and_retryable_preview() {
+    let root = sandbox();
+    let file = Preferences::write_path();
+    fs::write(&file, b"broken").unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(root.path(), terminal);
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set(
+            "rar",
+            std::path::absolute(root.path().join("new-engine"))
+                .unwrap()
+                .display()
+                .to_string(),
+        );
+        keys(&mut ui, "f11 f12");
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert_eq!(ui.prefs.language, Language::Chinese);
+        assert_eq!(ui.prefs.theme_for(terminal), ThemeChoice::System);
+        assert!(ui.prefs.rar_engine.is_none());
+        assert_eq!(ui.language(), Language::English);
+        assert_eq!(ui.theme(), ThemeChoice::Light);
+        assert!(!ui.dialogs[0].error.is_empty());
+        assert!(ui.dialogs[0].get("rar").ends_with("new-engine"));
+        ui.key("escape", false);
+        assert_eq!(ui.language(), Language::Chinese);
+        assert_eq!(ui.theme(), ThemeChoice::System);
+        assert_eq!(fs::read(&file).unwrap(), b"broken");
+    }
+}
+
+#[test]
+fn changing_a_preset_and_appearance_is_one_settings_edit() {
+    let root = sandbox();
+    let mut ui = run(root.path(), false);
+    ui.prefs
+        .add_preset(Preset {
+            name: "before".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let file = Preferences::write_path();
+    fs::write(&file, serde_json::to_vec(&ui.prefs).unwrap()).unwrap();
+    ui.execute(Cmd::Settings);
+    let d = ui.dialogs.last_mut().unwrap();
+    if let Value::Option(_, n) = &mut d.fields[3].value {
+        *n = 1;
+    }
+    d.set("preset_name", "after");
+    keys(&mut ui, "f11 f12");
+    ui.press(Button::Ok);
+    settle(&mut ui);
+    let p = Preferences::read(&file).unwrap().0;
+    assert_eq!(p.presets[0].name, "after");
+    assert_eq!(p.theme, ThemeChoice::Light);
+    assert_eq!(p.language, Language::English);
+    assert!(ui.dialogs.is_empty());
 }

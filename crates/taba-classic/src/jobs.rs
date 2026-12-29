@@ -790,6 +790,28 @@ impl Ui {
         }
     }
     pub fn poll(&mut self) -> bool {
+        self.poll_saves();
+        if let Some(d) = self.dialogs.last_mut()
+            && let Some((row, rx)) = &d.backend_lookup
+            && let Ok((found, path)) = rx.try_recv()
+        {
+            let msg = Message::new(
+                "help.engine",
+                [
+                    (
+                        "status",
+                        Argument::Text(if found { "help.found" } else { "help.missing" }),
+                    ),
+                    ("path", Argument::Raw(path.display().to_string())),
+                ],
+            );
+            d.lines[*row] = msg.render(Language::Chinese);
+            if let Some((_, m)) = d.messages.iter_mut().find(|(i, _)| i == row) {
+                *m = msg;
+            }
+            d.backend_lookup = None;
+            self.dirty = true;
+        }
         self.poll_rar();
         self.poll_preflight();
         if let Some(d) = self.dialogs.last_mut()

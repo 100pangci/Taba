@@ -113,7 +113,7 @@ impl Ui {
             self.dirty = true;
         } else if cmd == Cmd::Repair && self.menu_engine != self.rar_identity {
             self.close_menu();
-            self.message = self.language().text("source.engine").into();
+            self.message = self.language().text("error.stale").into();
         } else if matches!(
             cmd,
             Cmd::Add
@@ -431,50 +431,52 @@ impl Ui {
                 }
             }
             Help | About => {
-                let mut lines = Vec::from(self.events.header(
-                    self.terminal,
-                    self.mouse,
-                    self.prefs.language.current(),
-                ));
-                lines.extend([
-                    "F11 切换外观，F12 切换语言，表单和任务中也可使用。".into(),
-                    "右键没反应时点“操作”，快捷键受限时在列表按 m。".into(),
-                    format!("随包 7-Zip 26.06  {}", backend_path().display()),
-                    "双击或 Enter 进入目录。勾选列或 Space 标记，移动光标保留标记。".into(),
-                    "Tab 轮转区域，F9 或 m 打开菜单，方向键选择，Esc 返回。".into(),
-                    "F6 按选区解压。无标记时先确认范围。删除仅作用于明确勾选的包内条目。".into(),
-                ]);
-                if cmd == Help {
-                    lines.extend(
-                        COMMANDS
-                            .iter()
-                            .filter(|c| {
-                                !c.displayed_keys(self.terminal).is_empty()
-                                    && (self.terminal || **c != Mouse)
-                            })
-                            .map(|c| {
-                                format!(
-                                    "{}   {}  /  {}",
-                                    if self.terminal && *c == Cmd::Exit {
-                                        "F10 / q".to_owned()
-                                    } else if c.hint().is_empty() {
-                                        c.displayed_keys(self.terminal)
-                                    } else {
-                                        c.hint().to_owned()
-                                    },
-                                    Language::Chinese.text(MENUS[c.menu()]),
-                                    c.label()
-                                )
-                            }),
-                    )
-                }
                 let title = if cmd == Help {
                     "form.help"
                 } else {
                     "cmd.About"
                 };
                 let mut d = Dialog::named(Sheet::Help, title, &[Button::Ok]);
-                d.lines = lines;
+                d.lines = Vec::from(
+                    self.events
+                        .header(self.terminal, self.mouse, self.language()),
+                );
+                d.message(Message::new("help.appearance", []));
+                d.message(Message::new("help.right", []));
+                let (tx, rx) = mpsc::channel();
+                d.backend_lookup = Some((d.lines.len(), rx));
+                d.message(Message::new("help.lookup", []));
+                self.readers.push(std::thread::spawn(move || {
+                    let path = backend_path();
+                    let _ = tx.send((path.is_file(), path));
+                }));
+                for id in ["help.open", "help.keys", "help.extract"] {
+                    d.message(Message::new(id, []));
+                }
+                if cmd == Help {
+                    for &command in COMMANDS {
+                        if command.displayed_keys(self.terminal).is_empty()
+                            || !self.terminal && command == Mouse
+                        {
+                            continue;
+                        }
+                        let key = if self.terminal && command == Cmd::Exit {
+                            "F10 / q".to_owned()
+                        } else if command.hint().is_empty() {
+                            command.displayed_keys(self.terminal)
+                        } else {
+                            command.hint().to_owned()
+                        };
+                        d.message(Message::new(
+                            "help.shortcut",
+                            [
+                                ("key", Argument::Raw(key)),
+                                ("menu", Argument::Text(MENUS[command.menu()])),
+                                ("action", Argument::Text(command.message_id())),
+                            ],
+                        ));
+                    }
+                }
                 self.push(d)
             }
             Reset => {
@@ -483,13 +485,9 @@ impl Ui {
                 p.resized = [false; 6];
                 p.visible = [true; 6];
                 p.sort = Sort::default();
-                if let Err(e) = p.save(SaveGroup::Layout) {
-                    self.fail(e);
-                    return;
+                if let Err(e) = self.persist(p, SaveGroup::Reset) {
+                    self.fail(e)
                 }
-                self.prefs = p;
-                self.horizontal = 0;
-                self.navigate(self.browser.view.location.clone(), Travel::Refresh, None);
             }
             Add | Preview | Delete | Settings | Layout => self.extended(cmd, prepared),
         }
@@ -665,7 +663,7 @@ impl Ui {
     }
     pub fn request_exit(&mut self) {
         self.stop_preflight();
-        if self.pending_exit {
+        if self.saves.blocked() || self.pending_exit {
             return;
         }
         if self.busy() || self.is_loading() || self.dialogs.iter().any(|d| d.continuation.is_some())
@@ -706,13 +704,10 @@ impl Ui {
         self.end_waits();
         if !self.terminal && self.last_open.is_some() && self.last_open != self.prefs.last {
             self.prefs.last = self.last_open.clone();
-            if let Err(e) = self.prefs.save(SaveGroup::Recent) {
-                self.tell(
-                    "无法保存最近目录",
-                    vec![e.to_string(), "再次退出可忽略本次保存".into()],
-                );
-                return;
+            if let Err(e) = self.persist(self.prefs.clone(), SaveGroup::Recent) {
+                self.fail(e);
             }
+            return;
         }
         self.exit = true;
     }
@@ -738,6 +733,10 @@ impl Ui {
         self.finish_native(Some(p));
     }
     pub fn close_dialog(&mut self) {
+        if self.saves.blocked() {
+            self.saves.cancel();
+            return;
+        }
         if let Some(d) = self.dialogs.last_mut()
             && d.options.take().is_some()
         {
@@ -1073,6 +1072,12 @@ impl Ui {
         Success(())
     }
     pub fn press(&mut self, b: Button) {
+        if self.saves.blocked() {
+            if matches!(b, Button::Close | Button::Cancel) {
+                self.saves.cancel();
+            }
+            return;
+        }
         self.dirty = true;
         if let Err(e) = self.button(b) {
             self.fail(e)
@@ -1206,6 +1211,12 @@ impl Ui {
 impl Ui {
     pub fn key(&mut self, k: &str, repeat: bool) {
         let k = k.trim_start_matches("plain-");
+        if self.saves.blocked() {
+            if matches!(k, "escape" | "ctrl-c") {
+                self.saves.cancel();
+            }
+            return;
+        }
         if repeat
             && !matches!(
                 k,
@@ -1464,6 +1475,17 @@ impl Ui {
         }
     }
     pub fn pointer(&mut self, scene: &Scene, x: i32, y: i32, event: Pointer, mods: Mods) {
+        if self.saves.blocked() {
+            if event == Pointer::Up
+                && matches!(
+                    scene.hit(x, y),
+                    Target::Cancel | Target::Button(Button::Close)
+                )
+            {
+                self.saves.cancel();
+            }
+            return;
+        }
         let hit = scene.hit(x, y);
         match event {
             Pointer::Left => self.events.left += 1,

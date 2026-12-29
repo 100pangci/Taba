@@ -1048,8 +1048,15 @@
   "picker.music": "Music",
   "source.pending": "Checking sources…  Esc to cancel",
   "source.status": "Checking sources  {done}/{total}  ·  Esc to cancel",
-  "source.changed": "Location or selection changed. Reopen the menu.",
   "source.busy": "Still waiting for the file system. Try again shortly.",
-  "source.engine": "The source or RAR installation changed. Check again.",
-  "source.stage": "Checking sources"
+  "source.stage": "Checking sources",
+  "settings.changed": "Another window changed the same setting. Reopen Settings to review it.",
+  "settings.saving": "Saving settings…  Esc to cancel",
+  "settings.draft": "Save failed. Draft retained. Esc discards the preview.",
+  "settings.wait": "Waiting for another window to save settings",
+  "settings.limit": "Settings must fit in 256 KiB",
+  "settings.invalid_pair": "Choose a compression level compatible with the format.",
+  "help.lookup": "Checking bundled 7-Zip…",
+  "help.engine": "Bundled 7-Zip 26.06  {status}  {path}",
+  "help.shortcut": "{key}   {menu}  /  {action}"
 }

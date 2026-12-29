@@ -444,6 +444,97 @@ pub fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Open a regular file without following links or waiting on a FIFO.
+/// Compare the identity on the actual read handle to the caller's snapshot.
+pub fn open_snapshot(path: &Path, before: &Stamp) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    let file = linux::open(path, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| Error::io(e, path))?
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file()
+        || file_identity(&file, path)? != before.id
+        || stamp(path)? != *before
+    {
+        return Err(Error::new(Code::Changed, "来源文件在操作期间发生变化").at(path));
+    }
+    Ok(file)
+}
+
+/// Serialize a read/merge/publish cycle between cooperating windows. A
+/// separate inode stays locked across replacement. Do not unlink it at
+/// unlock or another writer could acquire a different lock on the same name.
+pub fn lock_sidecar(path: &Path, c: &Control) -> Result<File> {
+    let path = normal(path)?;
+    let dir = path.parent().ok_or_else(|| unsafe_name(&path))?;
+    let _guard = DirGuard::take(dir, true).or_else(|e| {
+        if e.code == Code::Conflict {
+            DirGuard::take(dir, false)
+        } else {
+            Err(e)
+        }
+    })?;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock = PathBuf::from(name);
+    #[cfg(target_os = "linux")]
+    let file = linux::child(
+        _guard.leaf(),
+        lock.file_name().unwrap(),
+        &lock,
+        libc::O_RDWR | libc::O_CREAT | libc::O_NONBLOCK,
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let file = {
+        let mut o = File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        o.read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .map_err(|e| Error::io(e, &lock))?
+    };
+    if !file.metadata()?.is_file() {
+        return Err(unsafe_name(&lock));
+    }
+    let start = std::time::Instant::now();
+    loop {
+        c.check()?;
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(Error::new(
+                    Code::Conflict,
+                    Language::Chinese.text("settings.wait"),
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(e, &lock)),
+        }
+    }
+    if stamp(&lock)?.id != file_identity(&file, &lock)? {
+        return Err(Error::conflict(&lock));
+    }
+    Ok(file)
+}
+
 /// Persist a portable sidecar. The caller sampled the previous version before
 /// merging its changes. The same commit rules apply as for extracted files.
 pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result<()> {

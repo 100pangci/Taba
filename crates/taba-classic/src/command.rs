@@ -14,7 +14,8 @@ macro_rules! commands {
         impl Cmd {
             pub fn id(self)->&'static str {match self {$(Self::$id=>stringify!($id)),*}}
             pub fn label(self)->&'static str {self.localized(Language::Chinese)}
-            pub fn localized(self,lang:Language)->&'static str {match self {$(Self::$id=>lang.text(concat!("cmd.",stringify!($id)))),*}}
+            pub fn message_id(self)->&'static str {match self {$(Self::$id=>concat!("cmd.",stringify!($id))),*}}
+            pub fn localized(self,lang:Language)->&'static str {lang.text(self.message_id())}
             pub fn menu(self)->usize {match self {$(Self::$id=>$menu),*}}
             pub fn hint(self)->&'static str {match self {$(Self::$id=>$shortcut),*}}
             pub fn keys(self)->&'static [&'static str] {match self {$(Self::$id=>&[$($key),*]),*}}

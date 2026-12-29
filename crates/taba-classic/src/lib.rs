@@ -23,7 +23,9 @@ mod preflight;
 use preflight::Binding;
 mod range;
 mod scene;
+mod settings;
 mod stats;
+use settings::SaveGroup;
 #[cfg(test)]
 mod tests;
 pub use command::*;
@@ -108,18 +110,6 @@ impl Default for Preferences {
         }
     }
 }
-#[derive(Copy, Clone)]
-enum SaveGroup {
-    Appearance {
-        terminal: bool,
-        theme: bool,
-        language: bool,
-    },
-    Presets,
-    Business,
-    Layout,
-    Recent,
-}
 impl Preferences {
     pub fn path() -> PathBuf {
         #[cfg(target_os = "linux")]
@@ -144,9 +134,13 @@ impl Preferences {
         }
         let before = stamp(path)?;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes))
+        open_snapshot(path, &before)?
+            .take(MAX + 1)
+            .read_to_end(&mut bytes)
             .map_err(|e| Error::io(e, path))?;
+        if before != stamp(path)? {
+            return Err(Error::conflict(path));
+        }
         if bytes.len() > MAX as usize {
             return Err(invalid());
         }
@@ -168,71 +162,16 @@ impl Preferences {
             .map(|(v, _)| v)
             .unwrap_or_default()
     }
-    fn save(&self, group: SaveGroup) -> Result<()> {
-        // Menu activation tests must never commit preferences to a developer's
-        // real home directory. Tests of concurrent saves use save_at directly.
+    fn write_path() -> PathBuf {
         #[cfg(test)]
         {
             thread_local! {
                 static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
             }
-            DIR.with(|dir| self.save_at(&dir.path().join("settings.json"), group))
+            DIR.with(|dir| dir.path().join("settings.json"))
         }
         #[cfg(not(test))]
-        self.save_at(&Self::path(), group)
-    }
-    fn save_at(&self, path: &Path, group: SaveGroup) -> Result<()> {
-        // A still-open desktop or terminal may have a stale copy of the other
-        // preferences. Re-read them, merge only this form, and compare on commit.
-        let (mut v, before) = Self::read(path)?;
-        if before.as_ref().is_some_and(|s| s.readonly) {
-            return Err(Error::new(Code::ReadOnly, "设置文件为只读，未替换原件").at(path));
-        }
-        match group {
-            SaveGroup::Appearance {
-                terminal,
-                theme,
-                language,
-            } => {
-                if theme {
-                    *v.theme_mut(terminal) = self.theme_for(terminal);
-                }
-                if language {
-                    v.language = self.language;
-                }
-            }
-            SaveGroup::Presets => v.presets.clone_from(&self.presets),
-            SaveGroup::Business => {
-                v.format = self.format;
-                v.level = self.level;
-                v.conflict = self.conflict;
-                v.dictionary = self.dictionary;
-                v.volume = self.volume;
-                v.encrypt_names = self.encrypt_names;
-                v.solid = self.solid;
-                v.recovery_percent = self.recovery_percent;
-                v.cache_dir.clone_from(&self.cache_dir);
-                v.rar_engine.clone_from(&self.rar_engine);
-            }
-            SaveGroup::Layout => {
-                v.widths = self.widths;
-                v.resized = self.resized;
-                v.visible = self.visible;
-                v.sort = self.sort;
-            }
-            SaveGroup::Recent => v.last.clone_from(&self.last),
-        }
-        let data = serde_json::to_vec_pretty(&v).map_err(|_| Error::invalid("设置无法编码"))?;
-        #[cfg(target_os = "linux")]
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .recursive(true)
-                .create(parent)
-                .map_err(|e| Error::io(e, parent))?;
-        }
-        save_sidecar(path, before.as_ref(), &data)
+        Self::path()
     }
 }
 pub fn home_dir() -> Option<PathBuf> {
@@ -476,6 +415,7 @@ pub struct Ui {
     pub dialog_page: usize,
     pub horizontal: usize,
     pub prefs: Preferences,
+    saves: settings::Saves,
     pub native: Option<PlatformRequest>,
     pub clipboard: Option<String>,
     pub capture: Option<Capture>,
@@ -534,6 +474,7 @@ impl Ui {
             dialog_page: 8,
             horizontal: 0,
             prefs,
+            saves: settings::Saves::default(),
             native: None,
             clipboard: None,
             capture: None,
@@ -570,6 +511,7 @@ impl Ui {
     pub fn is_loading(&self) -> bool {
         self.nav.is_some()
             || self.preflight.is_some()
+            || self.saves.blocked()
             || self.picker_job.is_some()
             || self.batch.as_ref().is_some_and(|b| b.pending)
     }
@@ -584,6 +526,9 @@ impl Ui {
             .or_else(|| self.preflight.as_ref().map(|p| p.control.snapshot()))
     }
     pub fn editor(&mut self) -> Option<&mut Editor> {
+        if self.saves.blocked() {
+            return None;
+        }
         if self.menu.is_some() {
             return None;
         }

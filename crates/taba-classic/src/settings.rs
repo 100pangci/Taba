@@ -1,0 +1,426 @@
+//! The settings dialog edits an in-memory draft. All writers use the same
+//! lock and conditionally replace one complete, freshly merged JSON document.
+use crate::*;
+use std::sync::mpsc::{Receiver, SyncSender};
+
+pub(super) enum SaveGroup {
+    Appearance {
+        terminal: bool,
+        theme: bool,
+        language: bool,
+    },
+    Settings(Box<Preferences>),
+    Presets,
+    Layout(usize),
+    Reset,
+    Recent,
+}
+
+impl Preferences {
+    #[cfg(test)]
+    pub(super) fn save_at(&self, path: &Path, group: SaveGroup) -> Result<()> {
+        self.commit_at(path, &group, &Control::default(), save_sidecar)
+            .map(drop)
+    }
+
+    fn commit_at(
+        &self,
+        path: &Path,
+        group: &SaveGroup,
+        c: &Control,
+        publish: impl FnOnce(&Path, Option<&Stamp>, &[u8]) -> Result<()>,
+    ) -> Result<Self> {
+        let _lock = lock_sidecar(path, c)?;
+        let (mut latest, before) = Self::read(path)?;
+        if before.as_ref().is_some_and(|s| s.readonly) {
+            return Err(Error::new(
+                Code::ReadOnly,
+                Language::Chinese.text("error.settings_readonly"),
+            )
+            .at(path));
+        }
+        match group {
+            SaveGroup::Settings(base) => {
+                macro_rules! merge {
+                    ($($field:ident),+) => { $(
+                        if self.$field != base.$field {
+                            if before.is_some() && latest.$field != base.$field && latest.$field != self.$field {
+                                return Err(Error::new(Code::Conflict, Language::Chinese.text("settings.changed")).at(path));
+                            }
+                            latest.$field.clone_from(&self.$field);
+                        }
+                    )+ };
+                }
+                merge!(
+                    format,
+                    level,
+                    conflict,
+                    solid,
+                    recovery_percent,
+                    cache_dir,
+                    rar_engine,
+                    presets,
+                    theme,
+                    terminal_theme,
+                    language
+                );
+            }
+            SaveGroup::Appearance {
+                terminal,
+                theme,
+                language,
+            } => {
+                if *theme {
+                    *latest.theme_mut(*terminal) = self.theme_for(*terminal);
+                }
+                if *language {
+                    latest.language = self.language;
+                }
+            }
+            SaveGroup::Presets => latest.presets.clone_from(&self.presets),
+            SaveGroup::Layout(_) | SaveGroup::Reset => {
+                latest.widths = self.widths;
+                latest.resized = self.resized;
+                latest.visible = self.visible;
+                latest.sort = self.sort;
+            }
+            SaveGroup::Recent => latest.last.clone_from(&self.last),
+        }
+        if !actions::levels(latest.format).contains(&latest.level)
+            || !latest.format.writable()
+            || latest
+                .recovery_percent
+                .is_some_and(|v| !(1..=100).contains(&v))
+            || latest.rar_engine.as_ref().is_some_and(|p| !p.is_absolute())
+            || latest.presets.len() > 32
+            || latest.conflict == Conflict::Overwrite
+            || !latest.visible[0]
+            || !latest.widths.iter().all(|n| (6..=128).contains(n))
+        {
+            return Err(Error::invalid(
+                Language::Chinese.text("settings.invalid_pair"),
+            ));
+        }
+        let bytes = serde_json::to_vec_pretty(&latest)
+            .map_err(|_| Error::invalid(Language::Chinese.text("settings.encode")))?;
+        if bytes.len() > 256 * 1024 {
+            return Err(Error::new(
+                Code::Limit,
+                Language::Chinese.text("settings.limit"),
+            ));
+        }
+        c.commit()?;
+        publish(path, before.as_ref(), &bytes)?;
+        Ok(latest)
+    }
+}
+
+struct Save {
+    path: PathBuf,
+    draft: Preferences,
+    mode: SaveGroup,
+    control: Control,
+}
+
+type Saved = (SaveGroup, Result<Preferences>, Option<Arc<Preferences>>);
+
+struct Writer {
+    sender: Option<SyncSender<Save>>,
+    receiver: Receiver<Saved>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        let (sender, requests) = mpsc::sync_channel::<Save>(16);
+        let (tx, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            for save in requests {
+                let result =
+                    save.draft
+                        .commit_at(&save.path, &save.mode, &save.control, save_sidecar);
+                let conflicting = if matches!(&save.mode, SaveGroup::Settings(_))
+                    && matches!(&result, Err(e) if e.code == Code::Conflict)
+                {
+                    Preferences::read(&save.path).ok().map(|(p, _)| Arc::new(p))
+                } else {
+                    None
+                };
+                let _ = tx.send((save.mode, result, conflicting));
+            }
+        });
+        Self {
+            sender: Some(sender),
+            receiver,
+            handle: Some(handle),
+        }
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Saves {
+    writer: Option<Writer>,
+    pub(super) conflicting: Option<Arc<Preferences>>,
+    confirming: Option<(Option<u64>, Control)>,
+}
+impl Saves {
+    pub fn blocked(&self) -> bool {
+        self.confirming.is_some()
+    }
+    pub fn cancel(&self) {
+        if let Some((_, c)) = &self.confirming {
+            c.cancel();
+        }
+    }
+}
+
+impl Ui {
+    pub(super) fn persist(&mut self, draft: Preferences, mode: SaveGroup) -> Result<()> {
+        if self.saves.blocked() {
+            return Err(Error::invalid(Language::Chinese.text("settings.wait")));
+        }
+        let c = Control::default();
+        let confirming = !matches!(mode, SaveGroup::Appearance { .. });
+
+        let save = Save {
+            path: Preferences::write_path(),
+            draft,
+            mode,
+            control: c.clone(),
+        };
+        let writer = self.saves.writer.get_or_insert_with(Writer::default);
+        writer
+            .sender
+            .as_ref()
+            .unwrap()
+            .try_send(save)
+            .map_err(|_| Error::new(Code::Limit, Language::Chinese.text("settings.wait")))?;
+        if confirming {
+            self.saves.confirming = Some((self.dialogs.last().map(|d| d.token), c));
+
+            let message = self.language().text("settings.saving").to_owned();
+            if let Some(d) = self.dialogs.last_mut() {
+                d.error = message;
+            } else {
+                self.message = message;
+            }
+            self.invalidate_input();
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll_saves(&mut self) {
+        while let Some(writer) = &self.saves.writer {
+            let (mode, result, conflicting) = match writer.receiver.try_recv() {
+                Ok(v) => v,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => {
+                    self.saves = Saves::default();
+                    self.fail(Error::new(Code::Internal, "工作线程意外退出，请刷新后重试"));
+                    return;
+                }
+            };
+            self.dirty = true;
+            let lang = self.language();
+            if matches!(mode, SaveGroup::Appearance { .. }) {
+                if let Err(e) = result {
+                    self.message =
+                        format!("{} · {}", lang.text("session_only"), lang.diagnostic(&e));
+                    if let Some(d) = self.dialogs.last_mut() {
+                        d.error.clone_from(&self.message);
+                    }
+                }
+                continue;
+            }
+            if matches!(&mode, SaveGroup::Settings(_)) {
+                self.saves.conflicting = conflicting;
+            }
+            let token = self.saves.confirming.take().and_then(|(token, _)| token);
+            let index = token.and_then(|t| self.dialogs.iter().position(|d| d.token == t));
+
+            match result {
+                Err(e) if matches!(mode, SaveGroup::Recent) => {
+                    self.tell(
+                        lang.text("settings.no_recent"),
+                        vec![lang.diagnostic(&e), lang.text("settings.retry_exit").into()],
+                    );
+                }
+                Err(e) if e.code == Code::Cancelled => {
+                    if let Some(i) = index {
+                        self.dialogs.remove(i);
+                    }
+                    self.message = self.language().text("error.cancelled").into();
+                    self.invalidate_input();
+                }
+                Err(e) => {
+                    let message =
+                        format!("{} · {}", lang.text("settings.draft"), lang.diagnostic(&e));
+                    if let Some(i) = index {
+                        self.dialogs[i].error = message;
+                    } else {
+                        self.message = message;
+                    }
+                    self.invalidate_input();
+                }
+                Ok(merged) => {
+                    if let Some(i) = index {
+                        self.dialogs.remove(i);
+                    }
+                    self.invalidate_input();
+                    match mode {
+                        SaveGroup::Appearance { .. } => unreachable!(),
+                        SaveGroup::Settings(_) => {
+                            let changed = self.prefs.rar_engine != merged.rar_engine;
+                            self.prefs = merged;
+                            self.queue_sync_dialog();
+                            if changed {
+                                self.reset_rar();
+                                self.spawn_rar(|c| rar::probe_snapshot(c, true));
+                            }
+                            self.message = self.language().text("settings.saved").into();
+                        }
+                        SaveGroup::Presets => {
+                            self.prefs.presets = merged.presets;
+                            if let Some(parent) = self.dialogs.last_mut()
+                                && let Some(field) =
+                                    parent.fields.iter_mut().find(|f| f.id == "preset")
+                            {
+                                *field = actions::preset_field(&self.prefs);
+                            }
+                            self.message = lang.text("settings.preset_saved").into();
+                        }
+                        SaveGroup::Reset | SaveGroup::Layout(_) => {
+                            self.prefs.widths = merged.widths;
+                            self.prefs.resized = merged.resized;
+                            self.prefs.visible = merged.visible;
+                            self.prefs.sort = merged.sort;
+                            self.horizontal = if let SaveGroup::Layout(offset) = mode {
+                                offset
+                            } else {
+                                0
+                            };
+                            self.navigate(
+                                self.browser.view.location.clone(),
+                                Travel::Refresh,
+                                None,
+                            );
+                        }
+                        SaveGroup::Recent => self.exit = true,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::Barrier;
+
+    #[test]
+    fn one_replace_or_none_for_mixed_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        let original = br#"{"language":"zh-CN","version":1}"#;
+        fs::write(&path, original).unwrap();
+        let base = Preferences::read(&path).unwrap().0;
+        let mut draft = base.clone();
+        draft.language = Language::English;
+        draft.theme = ThemeChoice::Dark;
+        draft.format = Format::Seven;
+        let edit = SaveGroup::Settings(Box::new(base));
+        let mut replaces = 0;
+        let failed = draft.commit_at(&path, &edit, &Control::default(), |p, _, _| {
+            assert_eq!(fs::read(p).unwrap(), original);
+            Err(Error::new(Code::Space, "space"))
+        });
+        assert_eq!(failed.unwrap_err().code, Code::Space);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        draft
+            .commit_at(&path, &edit, &Control::default(), |p, b, data| {
+                replaces += 1;
+                let value: Preferences = serde_json::from_slice(data).unwrap();
+                assert_eq!(
+                    (value.format, value.theme, value.language),
+                    (Format::Seven, ThemeChoice::Dark, Language::English)
+                );
+                save_sidecar(p, b, data)
+            })
+            .unwrap();
+        assert_eq!(replaces, 1);
+        let saved = Preferences::read(&path).unwrap().0;
+        assert_eq!(
+            (saved.format, saved.theme, saved.language),
+            (Format::Seven, ThemeChoice::Dark, Language::English)
+        );
+    }
+
+    #[test]
+    fn simultaneous_field_merges_and_stale_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let base = Preferences::default();
+        let mut desktop = base.clone();
+        let mut terminal = base.clone();
+        desktop.language = Language::English;
+        desktop.theme = ThemeChoice::Dark;
+        desktop.format = Format::Seven;
+        terminal.level = Level::Fast;
+        terminal.terminal_theme = ThemeChoice::Light;
+        let barrier = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for form in [&desktop, &terminal] {
+                let barrier = &barrier;
+                let path = &path;
+                let base = &base;
+                scope.spawn(move || {
+                    barrier.wait();
+                    form.save_at(path, SaveGroup::Settings(Box::new(base.clone())))
+                        .unwrap();
+                });
+            }
+        });
+        let read = || Preferences::read(&path).unwrap().0;
+        let p = read();
+        assert_eq!(
+            (p.language, p.theme, p.format),
+            (Language::English, ThemeChoice::Dark, Format::Seven)
+        );
+        assert_eq!(
+            (p.level, p.terminal_theme),
+            (Level::Fast, ThemeChoice::Light)
+        );
+        let mut stale = base.clone();
+        stale.language = Language::Chinese;
+        stale.theme = ThemeChoice::Light;
+        let conflict = stale
+            .save_at(&path, SaveGroup::Settings(Box::new(base)))
+            .unwrap_err();
+        assert_eq!(conflict.code, Code::Conflict);
+        assert_eq!(read().language, Language::English);
+        let mut next = p.clone();
+        next.theme = ThemeChoice::Light;
+        let changed = next.commit_at(
+            &path,
+            &SaveGroup::Settings(Box::new(p)),
+            &Control::default(),
+            |path, stamp, data| {
+                fs::rename(path, path.with_extension("saved")).unwrap();
+                fs::write(path, b"independent").unwrap();
+                save_sidecar(path, stamp, data)
+            },
+        );
+        assert_eq!(changed.unwrap_err().code, Code::Conflict);
+        assert_eq!(fs::read(&path).unwrap(), b"independent");
+    }
+}

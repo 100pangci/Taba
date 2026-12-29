@@ -430,6 +430,8 @@ impl Message {
 pub struct Dialog {
     pub(crate) suggestion: Option<Suggestion>,
     pub(crate) binding: Binding,
+    pub(crate) settings_base: Option<Arc<Preferences>>,
+    pub(crate) backend_lookup: Option<(usize, mpsc::Receiver<(bool, PathBuf)>)>,
     /// Captured when the form opens. A background navigation cannot change
     /// how relative destination names are resolved at submission.
     pub directory: PathBuf,
@@ -507,6 +509,8 @@ impl Dialog {
             rar_pending: false,
             suggestion: None,
             binding: Binding::default(),
+            settings_base: None,
+            backend_lookup: None,
             fields: Vec::new(),
             buttons: buttons.to_vec(),
             focus: 0,

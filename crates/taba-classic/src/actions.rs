@@ -99,7 +99,7 @@ impl Preferences {
         Ok(())
     }
 }
-fn preset_field(p: &Preferences) -> Field {
+pub(super) fn preset_field(p: &Preferences) -> Field {
     let mut items = vec!["自定义".to_owned()];
     items.extend(p.presets.iter().map(|v| v.name.clone()));
     Field::choice("preset", "压缩预设", items, 0)
@@ -484,6 +484,11 @@ impl Ui {
                 }
             }
             Cmd::Settings => {
+                let base = self
+                    .saves
+                    .conflicting
+                    .take()
+                    .unwrap_or_else(|| Arc::new(self.prefs.clone()));
                 let mut d = Dialog::named(
                     Sheet::Settings,
                     "settings.title",
@@ -498,7 +503,7 @@ impl Ui {
                     .push(format!("默认缓存目录 {}", default_cache_dir().display()));
                 d.lines.push(self.rar_status());
                 d.rar_pending = self.rar_pending.is_some();
-                let mut policy = conflict_choice(self.prefs.conflict);
+                let mut policy = conflict_choice(base.conflict);
                 if let Value::Option(choices, selected) = &mut policy.value {
                     choices.pop();
                     if *selected >= choices.len() {
@@ -506,25 +511,23 @@ impl Ui {
                     }
                 }
                 d.fields = vec![
-                    format_field(self.prefs.format),
-                    level_field(self.prefs.format, self.prefs.level),
+                    format_field(base.format),
+                    level_field(base.format, base.level),
                     policy,
-                    preset_field(&self.prefs),
+                    preset_field(base.as_ref()),
                     Field::text("preset_name", "选中预设改名为", ""),
                     Field::check("delete_preset", "删除所选预设", false),
                     Field::text(
                         "recovery",
                         "默认恢复记录 %（RAR）",
-                        self.prefs
-                            .recovery_percent
+                        base.recovery_percent
                             .map(|v| v.to_string())
                             .unwrap_or_default(),
                     ),
                     Field::text(
                         "cache",
                         "默认缓存目录",
-                        self.prefs
-                            .cache_dir
+                        base.cache_dir
                             .as_ref()
                             .map(|v| v.display().to_string())
                             .unwrap_or_default(),
@@ -532,16 +535,16 @@ impl Ui {
                     Field::text(
                         "rar",
                         "RAR 绝对路径（清空恢复自动，保存后重开复检）",
-                        self.prefs
-                            .rar_engine
+                        base.rar_engine
                             .as_ref()
                             .map(|v| v.display().to_string())
                             .unwrap_or_default(),
                     ),
-                    Field::check("solid", "默认固实压缩（RAR）", self.prefs.solid),
-                    self.prefs.theme_field(self.terminal),
-                    self.prefs.language_field(),
+                    Field::check("solid", "默认固实压缩（RAR）", base.solid),
+                    base.theme_field(self.terminal),
+                    base.language_field(),
                 ];
+                d.settings_base = Some(base);
                 self.push(d)
             }
             Cmd::Layout => {
@@ -811,14 +814,7 @@ impl Ui {
                     recovery_percent: options.recovery_percent,
                     cache_dir: options.cache_dir,
                 })?;
-                prefs.save(SaveGroup::Presets)?;
-                self.prefs = prefs;
-                self.pop();
-                let parent = self.dialogs.last_mut().unwrap();
-                if let Some(field) = parent.fields.iter_mut().find(|f| f.id == "preset") {
-                    *field = preset_field(&self.prefs);
-                }
-                self.message = "已另存预设，本次参数保持不变".into();
+                self.persist(prefs, SaveGroup::Presets)?;
             }
             (Sheet::Add { .. }, Button::Advanced) => {
                 let (format, level) = format_and_level(d);
@@ -1177,7 +1173,8 @@ impl Ui {
                 }
             }
             (Sheet::Settings, Button::Ok) => {
-                let mut prefs = self.prefs.clone();
+                let base = d.settings_base.as_deref().unwrap_or(&self.prefs);
+                let mut prefs = base.clone();
                 let selected_preset = d.index("preset");
                 let new_name = d.get("preset_name").trim();
                 let delete = d.index("delete_preset") == 1;
@@ -1186,11 +1183,6 @@ impl Ui {
                         return Err(Error::invalid("不能同时改名和删除预设"));
                     }
                     prefs.manage_preset(selected_preset, (!delete).then_some(new_name))?;
-                    prefs.save(SaveGroup::Presets)?;
-                    self.prefs = prefs;
-                    self.pop();
-                    self.message = "预设已更新，默认设置不变".into();
-                    return Ok(true);
                 }
                 (prefs.format, prefs.level) = format_and_level(d);
                 prefs.conflict = POLICIES[d.index("conflict")];
@@ -1216,10 +1208,6 @@ impl Ui {
                         Some(normal(&resolve_input(&d.directory, cache_text))?)
                     };
                     prefs.solid = d.index("solid") == 1;
-                } else {
-                    prefs.recovery_percent = None;
-                    prefs.cache_dir = None;
-                    prefs.solid = false;
                 }
                 let rar_text = d.get("rar").trim();
                 prefs.rar_engine = if rar_text.is_empty() {
@@ -1234,26 +1222,9 @@ impl Ui {
                 };
                 let theme = ThemeChoice::ALL[d.index("theme")];
                 let language = Language::ALL[d.index("language")];
-                self.apply_appearance(theme, language).map_err(|e| {
-                    let lang = language.current();
-                    Error::new(
-                        e.code,
-                        format!("{} · {}", lang.text("session_only"), lang.diagnostic(&e)),
-                    )
-                })?;
                 prefs.language = language;
                 *prefs.theme_mut(self.terminal) = theme;
-                prefs.save(SaveGroup::Business)?;
-                let changed = self.prefs.rar_engine != prefs.rar_engine;
-                self.prefs = prefs;
-                if changed {
-                    self.reset_rar();
-                }
-                if self.rar_pending.is_none() {
-                    self.spawn_rar(|c| rar::probe_snapshot(c, true));
-                }
-                self.pop();
-                self.message = "已保存设置".into()
+                self.persist(prefs, SaveGroup::Settings(Box::new(base.clone())))?;
             }
             (Sheet::Layout, Button::Ok) => {
                 let mut prefs = self.prefs.clone();
@@ -1277,11 +1248,7 @@ impl Ui {
                 for (i, field) in d.fields.iter().skip(5).enumerate() {
                     prefs.visible[i + 1] = field.index() == 1;
                 }
-                prefs.save(SaveGroup::Layout)?;
-                self.prefs = prefs;
-                self.pop();
-                self.navigate(self.browser.view.location.clone(), Travel::Refresh, None);
-                self.horizontal = offset;
+                self.persist(prefs, SaveGroup::Layout(offset))?;
             }
             _ => return Ok(false),
         }

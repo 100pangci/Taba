@@ -21,7 +21,7 @@ impl Binding {
 }
 
 pub(super) fn engine_changed() -> Error {
-    Error::new(Code::Changed, Language::Chinese.text("source.engine"))
+    Error::new(Code::Changed, Language::Chinese.text("error.stale"))
 }
 
 type Prepared = Option<(Vec<PathBuf>, bool)>;
@@ -105,7 +105,7 @@ impl Ui {
         let Some(p) = &self.preflight else { return };
         if p.context != self.selection_key() || self.menu.is_some() || !self.dialogs.is_empty() {
             self.stop_preflight();
-            self.message = self.language().text("source.changed").into();
+            self.message = self.language().text("error.context").into();
             return;
         }
         let result = match p.reply.try_recv() {
@@ -126,7 +126,7 @@ impl Ui {
         self.message.clear();
         let cmd = p.intent;
         if cmd == Cmd::Repair && p.engine != self.rar_identity {
-            self.message = self.language().text("source.engine").into();
+            self.message = self.language().text("error.stale").into();
             return;
         }
         match result {

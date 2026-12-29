@@ -1048,8 +1048,15 @@
   "picker.music": "音乐",
   "source.pending": "正在核对来源…  Esc 取消",
   "source.status": "核对来源  {done}/{total}  ·  Esc 取消",
-  "source.changed": "位置或选择已变化，请重新打开菜单",
   "source.busy": "上次读取仍在等待文件系统响应，请稍后重试",
-  "source.engine": "修复来源或 RAR 引擎已变化，请重新检测",
-  "source.stage": "核对来源"
+  "source.stage": "核对来源",
+  "settings.changed": "其他窗口已修改同一设置，请重新打开设置后再保存",
+  "settings.saving": "正在保存设置…  Esc 取消",
+  "settings.draft": "保存失败，已保留草稿。Esc 放弃预览",
+  "settings.wait": "正在等待其他窗口保存设置",
+  "settings.limit": "设置文件不能超过 256 KiB",
+  "settings.invalid_pair": "默认压缩级别与格式不兼容，请重新选择",
+  "help.lookup": "正在检查随包 7-Zip 引擎…",
+  "help.engine": "随包 7-Zip 26.06  {status}  {path}",
+  "help.shortcut": "{key}   {menu}  /  {action}"
 }

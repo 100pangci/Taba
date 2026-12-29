@@ -1842,26 +1842,7 @@ pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> S
         }
         #[cfg(target_os = "linux")]
         Sheet::Test { .. } if i == 0 => return s.to_owned(),
-        Sheet::Help if s.starts_with(Language::Chinese.text("help.backend")) => {
-            if let Some((state, path)) =
-                s[Language::Chinese.text("help.backend").len()..].split_once("  ")
-            {
-                return format!("{}{}  {path}", lang.text("help.backend"), lang.label(state));
-            }
-        }
-        Sheet::Help if s.contains("  /  ") => {
-            return s
-                .split("  /  ")
-                .map(|part| {
-                    if let Some((key, menu)) = part.rsplit_once("   ") {
-                        format!("{key}   {}", lang.label(menu))
-                    } else {
-                        lang.label(part).to_owned()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("  /  ");
-        }
+        Sheet::Help => return s.to_owned(),
         _ => (),
     }
     if let Some(code) = extract_warning(s) {
