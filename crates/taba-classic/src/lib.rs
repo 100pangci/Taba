@@ -167,6 +167,16 @@ impl Preferences {
             .unwrap_or_default()
     }
     fn save(&self, group: SaveGroup) -> Result<()> {
+        // Menu activation tests must never commit preferences to a developer's
+        // real home directory. Tests of concurrent saves use save_at directly.
+        #[cfg(test)]
+        {
+            thread_local! {
+                static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
+            }
+            DIR.with(|dir| self.save_at(&dir.path().join("settings.json"), group))
+        }
+        #[cfg(not(test))]
         self.save_at(&Self::path(), group)
     }
     fn save_at(&self, path: &Path, group: SaveGroup) -> Result<()> {

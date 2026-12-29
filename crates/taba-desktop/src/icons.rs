@@ -52,6 +52,12 @@ fn menu(cmd: Cmd) -> &'static str {
         Cmd::Layout => include_str!("../resources/fluent/ic_fluent_table_settings_16_regular.svg"),
         Cmd::Reset => include_str!("../resources/fluent/ic_fluent_arrow_reset_24_regular.svg"),
         Cmd::Mouse => include_str!("../resources/fluent/ic_fluent_cursor_16_regular.svg"),
+        Cmd::CycleTheme => {
+            include_str!("../resources/fluent/ic_fluent_circle_half_fill_16_regular.svg")
+        }
+        Cmd::CycleLanguage => {
+            include_str!("../resources/fluent/ic_fluent_translate_16_regular.svg")
+        }
         Cmd::Help => include_str!("../resources/fluent/ic_fluent_question_circle_16_regular.svg"),
         Cmd::About => include_str!("../resources/fluent/ic_fluent_info_16_regular.svg"),
     }

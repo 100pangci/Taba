@@ -1031,5 +1031,8 @@
   "batch.limit_input": "Total input size {actual} exceeds the batch limit of {limit}.",
   "batch.limit_entries": "Entry count {actual} exceeds the batch limit of {limit}.",
   "batch.limit_size": "Estimated unpacked size {actual} exceeds the batch limit of {limit}.",
-  "batch.limit_targets": "More than {limit} output paths. Use smaller batches."
+  "batch.limit_targets": "More than {limit} output paths. Use smaller batches.",
+  "cmd.CycleTheme": "Cycle theme",
+  "cmd.CycleLanguage": "Switch language",
+  "picker.music": "Music"
 }

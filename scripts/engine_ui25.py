@@ -71,6 +71,10 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
         import runpy
         verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](cwd, ui.output)
     elif scenario=='102':
+        cfg=root/'cfg/taba/settings.json'
+        cfg.parent.mkdir(parents=True,exist_ok=True)
+        cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
+        env.pop('NO_COLOR',None)
         (cwd/'inside').mkdir()
         (cwd/'inside'/'needle.txt').write_bytes(b'found')
         (cwd/'inside'/'other.txt').write_bytes(b'other')
@@ -611,10 +615,33 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             a.menu(mouse,4,1,'关于 Taba');a.wait_for('随包 7-Zip');a.capture('about','Linux x64')
             if mouse:a.click_button('关闭')
             else:a.key('esc')
+            a.wait_for('needle.txt',absent='随包 7-Zip')
+            before=a.screen.buffer[20][20].bg
+            if mouse:a.menu(True,3,4,'切换主题')
+            else:a.key('f11')
+            a.capture('theme','other.txt')
+            after=a.screen.buffer[20][20].bg
+            assert before!=after and json.loads(cfg.read_bytes())['terminal_theme']=='dark'
+            if mouse:a.menu(True,3,5,'切换语言')
+            else:a.key('f12')
+            english=a.capture('language','Commands')
+            assert 'needle.txt' in english and 'other.txt' in english
+            prefs=json.loads(cfg.read_bytes())
+            assert (prefs['terminal_theme'],prefs['language'])==('dark','en')
+            (ui.output/'appearance.json').write_text(json.dumps(dict(
+                before=before,after=after,theme='dark',language='en',directory='inside')))
+            if mouse:
+                a.click_text('Options',max_y=2)
+                a.click_text('Switch language',max_x=45)
+                a.wait_for('选项')
+                a.menu(True,3,5,'切换语言')
+            else:a.key('f12','f12')
+            a.wait_for('文件')
+            assert json.loads(cfg.read_bytes())['language']=='zh-CN'
             a.menu(mouse,3,3,'捕获鼠标');a.wait_for('鼠标已关闭');a.capture('mouse-off','鼠标已关闭')
             if not mouse:
                 a.key('ctrl-g');a.wait_for('鼠标已开启');a.capture('mouse-on','鼠标已开启')
-            checks=['navigation_commands','mouse_capture']
+            checks=['navigation_commands','mouse_capture','theme','language']
         elif scenario=='131':
             for stage in ('cancel','resume'):
                 a.wait_for('payload.bin')

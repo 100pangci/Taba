@@ -1095,7 +1095,32 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             for label,y,token in [('opened',183,'needle.txt'),('back',207,'outside.txt'),('next',183,'needle.txt'),('filtered',183,'needle.txt'),('unfiltered',207,'other.txt')]:
                 require_text(label,f'145x22+64+{y}',[token],['-resize','300%','-contrast-stretch','1%x1%'],'eng')
             require_text('about','180x45+166+183',['Linux'],['-resize','300%','-contrast-stretch','1%x1%'],'eng','6')
-            checks=['navigation_commands']
+            def sample_background():
+                return window.get_image(502,410,1,1,X.ZPixmap,0xffffffff).data[:3].hex()
+            wait_frame('depth=0','dark=false','language=Chinese')
+            before=sample_background()
+            if mouse:
+                click(200,15)
+                click_control('CycleTheme','entries')
+            else:key('F11')
+            wait_frame('depth=0','dark=true','language=Chinese')
+            capture('theme')
+            after=sample_background()
+            assert before!=after and json.loads(config.read_bytes())['theme']=='dark'
+            if mouse:
+                click(200,15)
+                click_control('CycleLanguage','entries')
+            else:key('F12')
+            wait_frame('depth=0','dark=true','language=English')
+            capture('language')
+            opts=['-negate','-resize','400%','-contrast-stretch','1%x1%']
+            require_text('language','88x26+55+1',['Commands'],opts,'eng')
+            require_text('language','145x22+64+183',['needle.txt'],opts,'eng')
+            prefs=json.loads(config.read_bytes())
+            assert (prefs['theme'],prefs['language'])==('dark','en')
+            (out/'appearance.json').write_text(json.dumps(dict(
+                before=before,after=after,theme='dark',language='en',directory='inside')))
+            checks=['navigation_commands','theme','language']
         elif scenario=='131':
             for stage in ('cancel','resume'):
                 if mouse:click(42,53)

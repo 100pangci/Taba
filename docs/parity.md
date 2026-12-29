@@ -2,7 +2,7 @@
 
 使用 `scripts/parity.py` 从 `taba-classic/src/command.rs` 生成本表。每一行都可以从括号里的主菜单进入。表中的“菜单”键盘路线是先按 F9，左右换组，上下选择后 Enter。终端列表也可按普通键 m。字段用 Tab 或 Shift+Tab 循环，左右箭头更改选项，Space 勾选或展开，Esc 逐层取消。
 
-Linux 复验步骤见[构建手册](manual.md)。下表的自动化索引来自 Phase 1，不代表 Linux 实机通过。
+Linux 复验步骤见[构建手册](manual.md)。表中的 C、D、T 索引沿用 Phase 1。B102 对应 Linux 验收流程 102。测试定义和实际发行包结果分别记录。
 
 **验证边界**　C 表示共享控制器用两种布局分别走命中和按键测试。D 表示 GPUI TestPlatform 的组件事件，目录选择器在回调边界提供测试结果。T 表示真正的控制台程序收到 Windows ConPTY 事件。编号对应复现场景，扩表示附加操作，边表示终端边界测试，R 表示核对请求与落盘。每行的实机状态针对最终发布文件在 Windows 桌面和 Windows Terminal 上的实体输入。ConPTY 与组件事件的结果另列在验收报告中。早期实际窗口的鼠标提取不能证明最后版本全部通过。
 
@@ -40,6 +40,8 @@ Linux 复验步骤见[构建手册](manual.md)。下表的自动化索引来自 
 | `Layout` | 显示与排序…（选项） | 选项菜单或表头 | 菜单 | 选项菜单或表头 | 菜单 | 排序、列宽、列显隐与水平偏移 | C / D扩 / T扩 | 未测试 / 未测试 |
 | `Reset` | 恢复默认布局（选项） | 选项菜单 | 菜单 | 选项菜单 | 菜单 | 恢复显示与排序默认值 | C / D扩 / T扩 | 未测试 / 未测试 |
 | `Mouse` | 捕获鼠标（选项） | 不适用 | 不适用 | 选项菜单 | Ctrl+G 或 m | 终端切换捕获，关闭后用键盘恢复 | C / T1 / T边 | 不适用 / 未测试 |
+| `CycleTheme` | 切换主题（选项） | 选项菜单 | F11 | 选项菜单 | F11 | 切换本界面的主题，保留选择和表单草稿 | C / B102 | 未测试 / 未测试 |
+| `CycleLanguage` | 切换语言（选项） | 选项菜单 | F12 | 选项菜单 | F12 | 切换显示语言，保持路径及协议不变 | C / B102 | 未测试 / 未测试 |
 | `Help` | 按键与帮助（帮助） | 帮助菜单 | F1 | 帮助菜单 | F1 | 显示操作、版本、鼠标计数和后端状态 | C / D扩 / T扩 | 未测试 / 未测试 |
 | `About` | 关于 Taba（帮助） | 帮助菜单 | 菜单 | 帮助菜单 | 菜单 | 显示 Taba 信息和引擎路径 | C / D扩 / T扩 | 未测试 / 未测试 |
 
@@ -48,6 +50,7 @@ Linux 复验步骤见[构建手册](manual.md)。下表的自动化索引来自 
 - C 在 `every_command_activates_from_both_menus_and_both_input_routes` 真正激活并检查结果。`command_ids_and_shortcuts_are_unique` 验证 ID、快捷键及工具栏顺序。`matrix_covers_every_command_once` 验证每一行、入口及测试索引。
 - R 在 `identical_requests_and_disk_output_in_all_layouts` 比对解压、添加和删除的请求，检查实际文件。输入焦点、过期加载、双击捕获、表头与选区另有单测。
 - D1 对应 `desktop_pointer_route` 和 `desktop_keyboard_route`。D2、D3 和 D4 的删除分支对应 `*_package_search_remove`。D4 的加密、暂停、取消与冲突对应 `*_encryption_conflict_cancel`。D扩对应 `*_menus_and_recovery`、`*_address_history`、`*_large_scope`、`*_implicit_parents` 和 `help_reports_pointer_delivery_and_size`。T1–T4 对应 `scripts/interactive.py`，T边对应 `scripts/terminal_edges.py`。D4 另有 `*_seven_delete_and_zip_aes` 与 `*_overwrite_requires_consent`、`*_changed_target_and_cancelled_conflict`，T4 另有 `scripts/extra_routes.py`。T扩由 `scripts/extra_routes.py`、`scripts/range_bench.py` 和 `scripts/terminal_edges.py` 核对。T 边界还覆盖 `bench.py` 中 10 万条目读取时查看任务、取消和切换目录。扩展测试按场景覆盖操作，每个入口的实体输入仍需单独核验。
+- B102 在 `scripts/gui_engine25.py` 与 `scripts/engine_ui25.py` 分别通过菜单点击和 F11、F12 操作，核对界面变化、所处目录和保存的偏好。
 - 对比脚本 `scripts/cross.py` 另查文件集合、空目录和内容哈希。`scripts/accept.ps1` 从新解开的便携目录执行。更多步骤见[复验手册](manual.md)。
 
 ## 载体差异

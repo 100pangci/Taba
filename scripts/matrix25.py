@@ -34,7 +34,7 @@ assert commands and len(commands)==len(set(commands))
 if strict:
     import tarfile,subprocess,math
     shared=re.findall(r'^    (\w+),\d,"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
-    if len(shared)!=34 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
+    if len(shared)!=36 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
     requirements[8]+=' 重复来源去重 输出目录不重扫'
     flows.update({1:[1,101,102],2:[3,201,202],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8],10:[10],11:[4,11,111],12:[4,12],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
 rows=[]
@@ -358,6 +358,17 @@ for package in [kind]:
                         if cmd=='Unfilter' and not nav_screen('filtered'):continue
                         if cmd=='Mouse' and (not checks.get('mouse_capture') or (mode=='keyboard' and '鼠标已开启' not in nav_screen('mouse-on'))):continue
                         links.setdefault(cmd,{})[column]=dict(check=stage,evidence=str(p.relative_to(root)),scenario=n)
+                    proof=p.parent/'appearance.json'
+                    if proof.is_file() and not proof.is_symlink():
+                        prefs=read(proof)
+                        assert prefs['before']!=prefs['after'] and prefs['theme']=='dark'
+                        assert prefs['language']=='en' and prefs['directory']=='inside'
+                        for cmd,stage,token in [('CycleTheme','theme','other.txt'),('CycleLanguage','language','Commands')]:
+                            screen=nav_screen(stage)
+                            if not checks.get(stage) or not screen:continue
+                            if gui and f'TABA_UI command {cmd}' not in events:continue
+                            if not gui and token not in screen:continue
+                            links.setdefault(cmd,{})[column]=dict(check=stage,evidence=str(p.relative_to(root)),appearance=str(proof.relative_to(root)),scenario=n)
                 if strict and n==1 and f==101:
                     mode='mouse' if route.endswith('mouse') else 'keyboard'
                     def picker_stage(stage):

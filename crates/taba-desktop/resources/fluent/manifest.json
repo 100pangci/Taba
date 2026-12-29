@@ -181,6 +181,14 @@
     "crates/taba-desktop/resources/fluent/ic_fluent_document_lock_24_color.svg": {
       "path": "assets/Document Lock/SVG/ic_fluent_document_lock_24_color.svg",
       "sha256": "f47bdc6aa2d5065b1e2851bf489ebe724f9f9b67ffe46f5f2726f81f004258c0"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_circle_half_fill_16_regular.svg": {
+      "path": "assets/Circle Half Fill/SVG/ic_fluent_circle_half_fill_16_regular.svg",
+      "sha256": "e147cc28a757dc4c727833909ddedfdaa5094f74487f5d95be9193d7346666cb"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_translate_16_regular.svg": {
+      "path": "assets/Translate/SVG/ic_fluent_translate_16_regular.svg",
+      "sha256": "fce3b2a7936b57c487106cf6462724062ec7cf0a9351031c61f9237c46c34ae3"
     }
   }
 }

@@ -54,6 +54,8 @@ commands! {
     Layout,3,"",[];
     Reset,3,"",[];
     Mouse,3,"Ctrl+G",["ctrl-g"];
+    CycleTheme,3,"F11",["f11"];
+    CycleLanguage,3,"F12",["f12"];
     Help,4,"F1",["f1"];
     About,4,"",[];
 }

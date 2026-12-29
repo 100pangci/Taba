@@ -1246,6 +1246,9 @@ impl Scene {
             } else if directory || records {
                 let text = if records && lang != Language::Chinese {
                     localized_record(lang, s)
+                } else if matches!(&d.sheet, Sheet::Directory { dir, .. } if dir.as_os_str().is_empty())
+                {
+                    lang.label(s).to_owned()
                 } else {
                     s.clone()
                 };

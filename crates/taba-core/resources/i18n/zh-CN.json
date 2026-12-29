@@ -1031,5 +1031,8 @@
   "batch.limit_input": "批次来源总大小 {actual} 超过上限 {limit}",
   "batch.limit_entries": "批次总条目 {actual} 超过上限 {limit}",
   "batch.limit_size": "批次预计展开总量 {actual} 超过上限 {limit}",
-  "batch.limit_targets": "批次输出映射超过 {limit} 项，请分批处理"
+  "batch.limit_targets": "批次输出映射超过 {limit} 项，请分批处理",
+  "cmd.CycleTheme": "切换主题",
+  "cmd.CycleLanguage": "切换语言",
+  "picker.music": "音乐"
 }

@@ -323,6 +323,7 @@ impl Ui {
                 b.finish_range();
                 self.message.clear();
             }
+            CycleTheme | CycleLanguage => self.cycle_appearance(cmd == CycleTheme),
             Mouse => {
                 self.mouse = !self.mouse;
                 self.invalidate_input();
@@ -1227,8 +1228,17 @@ impl Ui {
         {
             return;
         }
-        if matches!(k, "f11" | "f12") {
-            self.cycle_appearance(k == "f11");
+        // Appearance shortcuts also work over an open menu or a form.
+        // Preserve that surface and its current selection in this case.
+        if let Some(cmd) = [Cmd::CycleTheme, Cmd::CycleLanguage]
+            .into_iter()
+            .find(|cmd| cmd.keys().contains(&k))
+        {
+            if self.menu.is_some() || !self.dialogs.is_empty() {
+                self.cycle_appearance(cmd == Cmd::CycleTheme);
+            } else {
+                self.execute(cmd);
+            }
             return;
         }
         // A keyboard action between two clicks starts a new interaction.

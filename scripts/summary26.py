@@ -39,7 +39,7 @@ for cell in data['cells']:
     cells.append(row)
 
 commands = data['command_audit']
-if len(commands) != 34 or set(commands) != set(data['command_evidence']):
+if len(commands) != 36 or set(commands) != set(data['command_evidence']):
     sys.exit('命令附表不完整')
 links = {}
 for cmd, results in commands.items():
@@ -67,6 +67,6 @@ with (dest / 'matrix.md').open('x') as stream:
     stream.write('# Linux 双包自动化回归\n\n[动作计数、耗时与命令证据](matrix.json)按本地批次的相对路径索引。共用流程不重复累加。\n\n')
     for title, rows in [('场景', {f'{n:02}': {c['column']: c['status'] for c in cells if c['id'] == n} for n in range(1, 17)}), ('命令', commands)]:
         if title == '命令':stream.write('\n')
-        stream.write('|' + title + '|' + '|'.join(data['summary']) + '|\n|' + '---|' * 7 + '\n')
+        stream.write('|' + title + '|' + '|'.join(data['summary']) + '|\n|' + '---|' * (1 + len(data['summary'])) + '\n')
         for label, values in rows.items():
             stream.write('|' + label + '|' + '|'.join(values[k] for k in data['summary']) + '|\n')

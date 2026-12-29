@@ -342,6 +342,8 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         settle(&mut ui)
                     }
                     Mouse => assert!(!ui.mouse),
+                    CycleTheme => assert_eq!(ui.theme(), ThemeChoice::Light),
+                    CycleLanguage => assert_eq!(ui.language(), Language::English),
                     Help | About => assert!(ui.dialogs[0].lines.iter().any(|v| v.contains("Taba"))),
                 }
             }
