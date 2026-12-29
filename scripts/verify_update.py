@@ -151,6 +151,74 @@ def exercise():
     print('RAR outer, solid, encrypted, signed, duplicate, read-only, hard link refusals OK')
 
 
+def final_window(base, original, edit, args):
+    # Delay a syscall in our own CLI child. In-place edits can restore both
+    # size and mtime. EXCHANGE also changes ctime on both files.
+    import fcntl
+    external = archive([('data', b'new')])
+    assert len(external) == len(original) and external != original
+    before = digest(edit)
+    for case in ('write', 'replace', 'chmod', 'open-descriptor', 'both'):
+        prior = base.stat()
+        expected_ino = prior.st_ino
+        swap_first = case in ('open-descriptor', 'both')
+        when = 2 if swap_first else 1
+        with base.open('r+b') as other:
+            with sp.Popen(['strace', '-qq', '-o', os.devnull, '-e',
+                           f'inject=renameat2:delay_enter=1300ms:when={when}',
+                           exe, *args, '--json'], cwd=root, env=env, stdin=sp.DEVNULL,
+                          stderr=sp.PIPE, stdout=sp.PIPE) as p:
+                deadline = time.monotonic() + 20
+                while True:
+                    assert p.poll() is None and time.monotonic() < deadline
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        break
+                    fcntl.flock(other, fcntl.LOCK_UN)
+                    time.sleep(.006)
+                time.sleep(.12)
+                assert (base.stat().st_ino != prior.st_ino) == swap_first
+                if case == 'replace':
+                    replacement = root / 'replacement'
+                    replacement.write_bytes(external)
+                    expected_ino = replacement.stat().st_ino
+                    replacement.replace(base)
+                elif case == 'chmod':
+                    os.fchmod(other.fileno(), 0o400)
+                else:
+                    other.write(external)
+                    other.flush()
+                    os.utime(other.fileno(), ns=(prior.st_atime_ns, prior.st_mtime_ns))
+                if case == 'both':
+                    # A second writer also modified the newly published file.
+                    # Rollback must not discard either set of external bytes.
+                    published = base.stat()
+                    changed = bytearray(base.read_bytes())
+                    changed[-1] ^= 1
+                    base.write_bytes(changed)
+                    os.utime(base, ns=(published.st_atime_ns, published.st_mtime_ns))
+                stdout, stderr = p.communicate(timeout=30)
+                assert not stderr and p.returncode
+                assert json.loads(stdout)['error']['code'] in ('conflict', 'changed')
+                assert digest(edit) == before
+                if case == 'both':
+                    assert base.read_bytes() == changed and base.stat().st_ino == published.st_ino
+                    (stage,) = root.glob('.taba-*')
+                    assert (stage / 'restore.archive').read_bytes() == external
+                    assert (stage / 'restore.archive').stat().st_ino == expected_ino
+                    stage.rename(root / 'preserved')
+                else:
+                    assert base.stat().st_ino == expected_ino and not list(root.glob('.taba-*'))
+                    if case == 'chmod':
+                        assert base.read_bytes() == original and stat.S_IMODE(base.stat().st_mode) == 0o400
+                        base.chmod(stat.S_IMODE(prior.st_mode))
+                    else:
+                        assert base.read_bytes() == external, 'late external edit was overwritten'
+        base.write_bytes(original)
+        print('final exchange:', case, 'external bytes and edit retained')
+
+
 def faults():
     base = root / 'failure.zip'
     original = archive([('data', b'old')])
@@ -167,6 +235,7 @@ def faults():
         assert base.read_bytes() == original
         assert digest(edit) == before and not list(root.glob('.taba-*'))
     print('ENOSPC while staging and EACCES at rename, input and archive unchanged OK')
+    final_window(base, original, edit, args)
     edit.write_bytes(os.urandom(4*2**20))
     before = digest(edit)
     for sig in [signal.SIGINT, signal.SIGKILL]:

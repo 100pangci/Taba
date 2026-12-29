@@ -1223,5 +1223,6 @@
   "transfer.auto": "打开单个归档或用来源建包",
   "transfer.export": "另存剪贴板文件",
   "transfer.directory": "新建输出目录",
-  "transfer.progress": "准备传输 · {stage} · {bytes} · Esc 取消 · F8 详情"
+  "transfer.progress": "准备传输 · {stage} · {bytes} · Esc 取消 · F8 详情",
+  "error.retained_after": "{error} · 有待核对的暂存文件，已保留目录 {path}"
 }

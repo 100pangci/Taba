@@ -1,6 +1,6 @@
 //! Durable, explicit document leases. Opening a launcher, leaving a layer,
 //! writing back or closing Taba never implies consent to delete plaintext.
-use crate::{stage::remove_verified, update::source_digest, *};
+use crate::{stage::remove_verified, *};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,

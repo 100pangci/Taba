@@ -204,7 +204,7 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         _guard.verify(dir)?;
         c.commit()?;
         let saved = tmp.path().join(format!("restore.{suffix}"));
-        tmp.swap(&new, source, stamps, &saved)?;
+        tmp.swap(&new, source, stamps, &saved, digest)?;
         drop(original);
         Ok(Report {
             completed: req

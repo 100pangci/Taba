@@ -44,14 +44,6 @@ pub struct UpdatePlan {
 fn changed(path: &Path) -> Error {
     Error::msg(Code::Changed, "update.changed").at(path)
 }
-pub(crate) fn source_digest(path: &Path, expected: &Stamp, c: &Control) -> Result<[u8; 32]> {
-    let file = open_snapshot(path, expected)?;
-    let digest = hash_open(&file, c)?;
-    if stamp(path)? != *expected {
-        return Err(changed(path));
-    }
-    Ok(digest)
-}
 
 impl Archive {
     /// Inspect on a worker. Catalogs cache this answer for menu and toolbar use.
@@ -383,7 +375,7 @@ impl UpdatePlan {
             _guard.verify(dir)?;
             c.commit()?;
             let backup = tmp.path().join("restore.archive");
-            tmp.swap(&candidate, source, &self.stamp, &backup)?;
+            tmp.swap(&candidate, source, &self.stamp, &backup, self.digest)?;
             drop(original);
             let report = Report {
                 completed: self.targets.iter().map(|t| t.path.clone()).collect(),

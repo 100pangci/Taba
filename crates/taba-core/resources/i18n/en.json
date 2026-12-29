@@ -1223,5 +1223,6 @@
   "transfer.auto": "Open one archive or create an archive from files",
   "transfer.export": "Export clipboard files",
   "transfer.directory": "New output folder",
-  "transfer.progress": "Preparing files · {stage} · {bytes} · Esc to cancel · F8 for details"
+  "transfer.progress": "Preparing files · {stage} · {bytes} · Esc to cancel · F8 for details",
+  "error.retained_after": "{error} · Check temporary files in the retained folder {path}"
 }

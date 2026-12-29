@@ -178,17 +178,19 @@ impl Stage {
         if stage.clean() {
             return result;
         }
-        let notice = format!("有待核对的暂存文件，已保留目录 {}", stage.path().display());
+        let args = [("path", stage.path().display().to_string())];
         match result {
             Ok(data) => {
-                let mut error = Error::new(Code::Changed, notice).at(stage.path());
+                let mut error =
+                    Error::localized(Code::Changed, "error.retained", args).at(stage.path());
                 error.partial = report(data).map(Box::new);
                 Err(error)
             }
-            Err(mut error) => {
-                error.message.push_str(" · ");
-                error.message.push_str(&notice);
-                Err(error)
+            Err(mut cause) => {
+                let mut error = Error::localized(cause.code, "error.retained_after", args);
+                error.partial = cause.partial.take();
+                error.path = cause.path.take();
+                Err(error.caused_by(cause))
             }
         }
     }
@@ -319,7 +321,7 @@ impl Stage {
         let verified = self.open_owned(from, false)?;
         #[cfg(target_os = "linux")]
         {
-            linux::publish(from, to, &verified, None, expected)
+            linux::publish(from, to, &verified, None, expected).map(drop)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -327,8 +329,15 @@ impl Stage {
             place_new(from, to)
         }
     }
-    pub(crate) fn swap(&self, from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
-        let apply = || self.swap_inner(from, to, before, saved);
+    pub(crate) fn swap(
+        &self,
+        from: &Path,
+        to: &Path,
+        before: &Stamp,
+        saved: &Path,
+        digest: [u8; 32],
+    ) -> Result<()> {
+        let apply = || self.swap_inner(from, to, before, saved, digest);
         #[cfg(target_os = "linux")]
         {
             crate::queue::journal::deliver(from, to, apply)
@@ -338,7 +347,14 @@ impl Stage {
             apply()
         }
     }
-    fn swap_inner(&self, from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
+    fn swap_inner(
+        &self,
+        from: &Path,
+        to: &Path,
+        before: &Stamp,
+        saved: &Path,
+        digest: [u8; 32],
+    ) -> Result<()> {
         self.leaf(saved)?;
         if existing(saved)?.is_some() {
             return Err(changed(saved));
@@ -356,15 +372,27 @@ impl Stage {
             to,
             before,
             saved,
+            digest,
             #[cfg(target_os = "linux")]
             &verified,
             #[cfg(target_os = "linux")]
             &mut rolled_back,
         ) {
-            Ok(()) if stamp(to).ok().is_some_and(|s| s.id == expected) => {
-                self.record(saved, before.id)
+            Ok(backup)
+                if backup.id == before.id && stamp(to).ok().is_some_and(|s| s.id == expected) =>
+            {
+                // Never discard a backup modified via a still-open descriptor
+                // after verification, including during post-publication tests.
+                self.record(saved, before.id)?;
+                self.members
+                    .lock()
+                    .unwrap()
+                    .get_mut(self.leaf(saved)?)
+                    .unwrap()
+                    .sealed = Some(backup);
+                Ok(())
             }
-            Ok(()) => {
+            Ok(_) => {
                 self.preserve.store(true, Ordering::Release);
                 Err(changed(to))
             }
@@ -537,7 +565,13 @@ mod tests {
             stage.create(&owned)?.write_all(b"owned")?;
             stage.seal(&owned)?;
             fs::write(&backup, b"unrelated")?;
-            stage.swap(&owned, &dest, &before, &backup)?;
+            stage.swap(
+                &owned,
+                &dest,
+                &before,
+                &backup,
+                crate::extract::hash(&dest, &Control::default())?,
+            )?;
             Ok(Report::default())
         })
         .unwrap_err();
@@ -546,6 +580,37 @@ mod tests {
         let backup = PathBuf::from(e.path.unwrap());
         assert_eq!(fs::read(&backup).unwrap(), b"unrelated");
         assert!(!backup.with_file_name("new").exists());
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn late_write_on_displaced_handle_is_never_cleaned_up() {
+        let tmp = sandbox();
+        let dest = tmp.path().join("destination");
+        fs::write(&dest, b"first").unwrap();
+        let before = stamp(&dest).unwrap();
+        let digest = crate::extract::hash(&dest, &Control::default()).unwrap();
+        let mut other = File::options().write(true).open(&dest).unwrap();
+        let err = Stage::scratch(tmp.path(), |stage| {
+            let candidate = stage.path().join("next");
+            stage.create(&candidate)?.write_all(b"published")?;
+            stage.swap(
+                &candidate,
+                &dest,
+                &before,
+                &stage.path().join("saved"),
+                digest,
+            )?;
+            other.write_all(b"late change")?;
+            other.sync_all()?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.code, Code::Changed);
+        assert_eq!(fs::read(&dest).unwrap(), b"published");
+        assert_eq!(
+            fs::read(PathBuf::from(err.path.unwrap()).join("saved")).unwrap(),
+            b"late change"
+        );
     }
     #[test]
     fn recovery_keeps_completed_inventory_and_unrelated_subtree() {

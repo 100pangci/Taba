@@ -349,9 +349,10 @@ pub(crate) fn replace(
     to: &Path,
     before: &Stamp,
     saved: &Path,
+    digest: [u8; 32],
     #[cfg(target_os = "linux")] verified: &File,
     #[cfg(target_os = "linux")] rolled_back: &mut Option<Stamp>,
-) -> Result<()> {
+) -> Result<Stamp> {
     // Cooperating writers acquire this lock before the final stamp check.
     let lease = read_for_replacement(to, before)?;
     lease.try_lock().map_err(|_| Error::conflict(to))?;
@@ -363,6 +364,9 @@ pub(crate) fn replace(
         use crate::paths::win_path as wide;
         use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
+        if hash_open(&lease, &Control::default())? != digest || stamp(to)? != *before {
+            return Err(Error::conflict(to));
+        }
         if unsafe {
             ReplaceFileW(
                 wide(to).as_ptr(),
@@ -380,15 +384,25 @@ pub(crate) fn replace(
             }
             return Err(Error::io(e, to));
         }
-        if stamp(saved)?.id != before.id {
+        let backup = stamp(saved)?;
+        if backup.id != before.id {
             return Err(Error::msg(Code::Changed, "extract.recovery").at(to));
         }
+        Ok(backup)
     }
     #[cfg(target_os = "linux")]
-    linux::publish(from, to, verified, Some((before, saved, rolled_back)), None)?;
+    {
+        let old = linux::Swap {
+            before,
+            saved,
+            rolled_back,
+            digest,
+            lease: &lease,
+        };
+        linux::publish(from, to, verified, Some(old), None)?.ok_or_else(|| Error::conflict(to))
+    }
     #[cfg(not(any(windows, target_os = "linux")))]
-    return Err(Error::msg(Code::Unsupported, "extract.platform"));
-    Ok(())
+    Err(Error::msg(Code::Unsupported, "extract.platform"))
 }
 fn conflict_detail(
     path: &Path,
@@ -769,7 +783,8 @@ pub fn extract(
                         let _parents = DirGuard::take(d.out.parent().unwrap(), false)?;
                         let temp = stage.path().join(d.id.unwrap().to_string());
                         if let Some(old) = &d.old {
-                            stage.swap(&temp, &d.out, old, &backup)?;
+                            let digest = source_digest(&d.out, old, c)?;
+                            stage.swap(&temp, &d.out, old, &backup, digest)?;
                         } else {
                             stage.publish_to(&temp, &d.out, Some(&_parents))?;
                         }

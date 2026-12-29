@@ -469,6 +469,17 @@ pub fn open_snapshot(path: &Path, before: &Stamp) -> Result<File> {
     Ok(file)
 }
 
+/// Hash the selected version through a single checked handle. Before
+/// replacement the same digest is checked on the displaced original.
+pub(crate) fn source_digest(path: &Path, expected: &Stamp, c: &Control) -> Result<[u8; 32]> {
+    let file = open_snapshot(path, expected)?;
+    let digest = crate::extract::hash_open(&file, c)?;
+    if stamp(path)? != *expected {
+        return Err(Error::msg(Code::Changed, "engine.changed").at(path));
+    }
+    Ok(digest)
+}
+
 /// Serialize a read/merge/publish cycle between cooperating windows. A
 /// separate inode stays locked across replacement. Do not unlink it at
 /// unlock or another writer could acquire a different lock on the same name.
@@ -549,7 +560,14 @@ pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result
         drop(f);
         if let Some(before) = before {
             let saved = tmp.path().join("original");
-            tmp.swap(&new, &target, before, &saved)?;
+            let digest = source_digest(&target, before, &Control::default()).map_err(|e| {
+                if e.code == Code::Changed {
+                    Error::conflict(&target)
+                } else {
+                    e
+                }
+            })?;
+            tmp.swap(&new, &target, before, &saved, digest)?;
         } else {
             tmp.publish(&new, &target)?;
         }
@@ -732,9 +750,9 @@ pub(crate) mod linux {
         from: &Path,
         to: &Path,
         verified: &File,
-        before: Option<(&Stamp, &Path, &mut Option<Stamp>)>,
+        before: Option<Swap<'_>>,
         expected: Option<&DirGuard>,
-    ) -> Result<()> {
+    ) -> Result<Option<Stamp>> {
         use std::os::unix::fs::MetadataExt;
         let a = parent(from)?;
         let b = parent(to)?;
@@ -767,55 +785,115 @@ pub(crate) mod linux {
         }
         origin.sync_all()?;
         b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
-        if let Some((expected, saved, rolled_back)) = before {
-            if saved.parent() != from.parent() || stamp(to)? != *expected {
-                return Err(Error::conflict(to));
-            }
-            let old = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
-            if file_identity(&old, to)? != expected.id || old.metadata()?.nlink() != 1 {
-                return Err(Error::conflict(to));
-            }
-            let staged = stamp(from)?;
-            // 原件与新件原子交换，随后核对被移入私有目录的原件。失败时保留两份副本。
-            move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
-            let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
-            if file_identity(&swapped, from)? != expected.id {
-                let now = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
-                if file_identity(&now, to)? == file_identity(&origin, from)? {
-                    move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
-                }
-                return Err(Error::conflict(to));
-            }
-            if let Err(error) = move_at(&a, from, &a, saved, libc::RENAME_NOREPLACE) {
-                // The exchange succeeded but the backup could not be named.
-                // Under the same directory and inode locks, roll back only
-                // while both names still refer to the two exchanged files.
-                let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
-                let backup = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
-                let now = stamp(to)?;
-                if file_identity(&current, to)? == file_identity(&origin, from)?
-                    && now.id == staged.id
-                    && now.modified == staged.modified
-                    && now.size == staged.size
-                    && file_identity(&backup, from)? == expected.id
-                {
-                    move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
-                    target_dir.sync_all()?;
-                    let returned = stamp(from)?;
-                    if returned.id == staged.id && stamp(to)?.id == expected.id {
-                        *rolled_back = Some(returned);
-                    }
-                }
-                return Err(error);
-            }
-        } else {
-            move_at(&a, from, &b, to, libc::RENAME_NOREPLACE)?;
+        if let Some(old) = before {
+            return old
+                .exchange(&a, from, &b, to, &origin, &target_dir)
+                .map(Some);
         }
+        move_at(&a, from, &b, to, libc::RENAME_NOREPLACE)?;
         target_dir.sync_all()?;
         let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
         if file_identity(&current, to)? != file_identity(&origin, from)? {
             return Err(Error::conflict(to));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub(crate) struct Swap<'a> {
+        pub before: &'a Stamp,
+        pub saved: &'a Path,
+        pub rolled_back: &'a mut Option<Stamp>,
+        pub digest: [u8; 32],
+        pub lease: &'a File,
+    }
+
+    impl Swap<'_> {
+        fn exchange(
+            self,
+            a: &DirGuard,
+            from: &Path,
+            b: &DirGuard,
+            to: &Path,
+            origin: &File,
+            target_dir: &File,
+        ) -> Result<Stamp> {
+            use std::os::unix::fs::MetadataExt;
+            let expected = self.before;
+            let prior = self.lease.metadata()?;
+            let staged = stamp(from)?;
+            if self.saved.parent() != from.parent()
+                || stamp(to)? != *expected
+                || file_identity(self.lease, to)? != expected.id
+                || prior.nlink() != 1
+                || file_identity(origin, from)? != staged.id
+            {
+                return Err(Error::conflict(to));
+            }
+            move_at(a, from, b, to, libc::RENAME_EXCHANGE)?;
+            let installed = origin.metadata()?;
+            let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
+            let swapped_meta = swapped.metadata()?;
+            let mut displaced = from;
+            let result = (|| {
+                if file_identity(&swapped, from)? != expected.id {
+                    return Err(Error::conflict(to));
+                }
+                move_at(a, from, a, self.saved, libc::RENAME_NOREPLACE)?;
+                displaced = self.saved;
+                target_dir.sync_all()?;
+
+                // An uncooperative writer can save in place, restoring mtime
+                // between the last stat and EXCHANGE. Both renames change ctime,
+                // so check the bytes on the locked original handle, not by name.
+                let backup = stamp(displaced)?;
+                let mut version = backup.clone();
+                version.changed = expected.changed;
+                let meta = self.lease.metadata()?;
+                if version != *expected
+                    || meta.nlink() != 1
+                    || meta.uid() != prior.uid()
+                    || meta.gid() != prior.gid()
+                    || meta.mode() != prior.mode()
+                    || crate::extract::hash_open(self.lease, &Control::default())? != self.digest
+                    || stamp(displaced)? != backup
+                {
+                    return Err(Error::conflict(to));
+                }
+                b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
+                let mut current = stamp(to)?;
+                current.changed = staged.changed;
+                if current != staged {
+                    return Err(Error::conflict(to));
+                }
+                Ok(backup)
+            })();
+            if result.is_err() {
+                // Only reverse the exact pair still in the pinned directories.
+                // Do not replace a subsequent writer's file. Leave both copies
+                // for recovery if either name or the candidate has changed.
+                let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
+                let now = current.metadata()?;
+                let old = child(a.leaf(), leaf(displaced)?, displaced, libc::O_PATH)?.metadata()?;
+                if file_identity(&current, to)? == staged.id
+                    && (now.ctime(), now.ctime_nsec())
+                        == (installed.ctime(), installed.ctime_nsec())
+                    && now.nlink() == 1
+                    && modified(&now) == staged.modified
+                    && now.len() == staged.size
+                    && (old.dev(), old.ino()) == (swapped_meta.dev(), swapped_meta.ino())
+                {
+                    move_at(a, displaced, b, to, libc::RENAME_EXCHANGE)?;
+                    if displaced != from {
+                        move_at(a, displaced, a, from, libc::RENAME_NOREPLACE)?;
+                    }
+                    target_dir.sync_all()?;
+                    let returned = stamp(from)?;
+                    if returned.id == staged.id {
+                        *self.rolled_back = Some(returned);
+                    }
+                }
+            }
+            result
+        }
     }
 }
