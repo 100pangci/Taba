@@ -138,13 +138,13 @@
       "path": "assets/Question Circle/SVG/ic_fluent_question_circle_16_regular.svg",
       "sha256": "a0d44ac8f8c012c5850ab0c7b8e23d816008760cd13ccfdee0cdc76cbc7cd9e9"
     },
-    "crates/taba-desktop/resources/fluent/ic_fluent_folder_add_24_regular.svg": {
-      "path": "assets/Folder Add/SVG/ic_fluent_folder_add_24_regular.svg",
-      "sha256": "8b37f8eab928a9be22413cf96742021047887a72bfdd0e65bd49bd73acaa6d78"
+    "crates/taba-desktop/resources/fluent/ic_fluent_add_circle_32_color.svg": {
+      "path": "assets/Add Circle/SVG/ic_fluent_add_circle_32_color.svg",
+      "sha256": "04d1b2a8140202987884279e32b0d800baf6d732356d54f6bb782b0f6679d670"
     },
-    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_download_24_regular.svg": {
-      "path": "assets/Arrow Download/SVG/ic_fluent_arrow_download_24_regular.svg",
-      "sha256": "2749dfd0860188f7de7a573a634f3e37fe8ea4e99aa36fd1559e62d1a8243910"
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_square_down_32_color.svg": {
+      "path": "assets/Arrow Square Down/SVG/ic_fluent_arrow_square_down_32_color.svg",
+      "sha256": "d4188e3f01633597df08c3d4681cd91b4602baaa4372729cf1127b08e9040d89"
     },
     "crates/taba-desktop/resources/fluent/ic_fluent_checkmark_circle_32_color.svg": {
       "path": "assets/Checkmark Circle/SVG/ic_fluent_checkmark_circle_32_color.svg",

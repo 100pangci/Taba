@@ -59,11 +59,11 @@ fn menu(cmd: Cmd) -> &'static str {
 const TOOL_IMAGES: &[(Cmd, &str)] = &[
     (
         Cmd::Add,
-        include_str!("../resources/fluent/ic_fluent_folder_add_24_regular.svg"),
+        include_str!("../resources/fluent/ic_fluent_add_circle_32_color.svg"),
     ),
     (
         Cmd::Extract,
-        include_str!("../resources/fluent/ic_fluent_arrow_download_24_regular.svg"),
+        include_str!("../resources/fluent/ic_fluent_arrow_square_down_32_color.svg"),
     ),
     (
         Cmd::Test,
@@ -170,5 +170,53 @@ impl Icons {
             menu: commands(p.icon),
             active: commands(p.on_accent),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn check_pixels(image: &Image, side: i32, gradient: bool) {
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (side, side));
+        let (pixels, rest) = image.as_bytes(0).unwrap().as_chunks::<4>();
+        assert!(rest.is_empty());
+        assert!(pixels.iter().any(|p| p[3] == 0));
+        assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
+        if gradient {
+            let colors: HashSet<_> = pixels.iter().filter(|p| p[3] == 255).collect();
+            assert!(colors.len() > 8, "lost SVG gradient or mask");
+        }
+    }
+
+    #[gpui::test]
+    fn fluent_preserves_color_alpha_and_logical_size(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for scale in [1., 1.25, 2.] {
+                let light = Icons::new(cx, ThemeChoice::Light, scale);
+                let dark = Icons::new(cx, ThemeChoice::Dark, scale);
+                let small = (16. * scale * gpui::SMOOTH_SVG_SCALE_FACTOR) as i32;
+                assert_eq!(light.menu.len(), taba_classic::COMMANDS.len());
+                for (cmd, icon) in &light.menu {
+                    check_pixels(icon, small, false);
+                    assert_ne!(icon.as_bytes(0), dark.menu[cmd].as_bytes(0), "{cmd:?}");
+                }
+                for (cmd, svg) in TOOL_IMAGES {
+                    let icon = &light.tools[cmd];
+                    let gradient = svg.contains("url(#");
+                    check_pixels(icon, 2 * small, gradient);
+                    assert_eq!(
+                        icon.as_bytes(0) == dark.tools[cmd].as_bytes(0),
+                        gradient,
+                        "{cmd:?}"
+                    );
+                }
+                for (kind, svg) in FILE_IMAGES {
+                    check_pixels(&light.files[kind], small, svg.contains("url(#"));
+                }
+            }
+        });
     }
 }
