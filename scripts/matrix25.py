@@ -34,12 +34,15 @@ assert commands and len(commands)==len(set(commands))
 if strict:
     import tarfile,subprocess,math
     shared=re.findall(r'^    (\w+),\d,"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
-    if len(shared)!=36 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
+    import runpy
+    phase30=runpy.run_path(str(repo/'scripts/routes30.py'))
+    if len(phase30['BASELINE'])!=36 or len(shared)!=43 or set(shared)!=phase30['REQUIRED'] or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
     requirements[8]+=' 重复来源去重 输出目录不重扫'
-    flows.update({1:[1,101,102],2:[3,201,202],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8],10:[10],11:[4,11,111],12:[4,12],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
+    flows.update({1:[1,101,102],2:[3,201,202],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8,302,303],10:[10],11:[4,11,111],12:[4,12,301],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
 rows=[]
 summary={}
 links={}
+supplement={}
 def mixed_evidence(package,gui,elf,digest,root):
     folder=root/'mixed'/package/('gui' if gui else 'tui')
     record=folder/'run.json'
@@ -117,6 +120,7 @@ for package in [kind]:
         launch='gui' if gui else 'tui'
         column=f'{package}/{route}'
         counts=Counter()
+        if strict:supplement[column]={str(f):False for f in phase30['SUPPLEMENT']}
         for n,description in enumerate(requirements,1):
             expected=description.split()
             assertions=dict.fromkeys(expected,'未测试')
@@ -166,6 +170,13 @@ for package in [kind]:
                 if strict:
                     failed |= type(run.get('returncode')) is not int or type(run.get('seconds')) not in (float,int) or not math.isfinite(run['seconds']) or run['seconds']<=0
                     failed |= run.get('package_sha256')!=release['sha256'] or not checks or not evidence_ok(p.parent,gui,route,f)
+                    if not failed and f in phase30['SUPPLEMENT']:
+                        ok=phase30['audit'](p.parent,gui,route.endswith('mouse'),f,checks)
+                        supplement[column][str(f)]=ok
+                        failed |= not ok
+                        if ok:
+                            for cmd in (phase30['COMMANDS'] if f==301 else ['Salvage'] if f==302 else []):
+                                links.setdefault(cmd,{})[column]=dict(check=cmd,evidence=str(p.relative_to(root)),scenario=n)
                     if failed:print(f'{column}/{n:02} 子流程 {f} 失败或缺少证据',file=sys.stderr)
                 runs.append(dict(evidence=str(p.relative_to(root)),seconds=run['seconds'],actions={k:result.get(k) for k in ('keys','mouse','text')},actual=result,error=run.get('error'),failed=failed))
                 if failed and (strict or not checks):continue
@@ -552,7 +563,7 @@ if strict:
         if '/gui-' in col:appendix['Mouse'][col]='确实不适用'
     for row in rows:
         if row['missing']:print(f"{row['column']}/{row['id']:02} 缺少 {'、'.join(row['missing'])}",file=sys.stderr)
-(root/'matrix.json').write_text(json.dumps(dict(summary=summary,cells=rows,command_audit=appendix,command_evidence=links),ensure_ascii=False,indent=2)+'\n')
+(root/'matrix.json').write_text(json.dumps(dict(summary=summary,cells=rows,command_audit=appendix,command_evidence=links,supplement=supplement),ensure_ascii=False,indent=2)+'\n')
 lines=['# 发行包交互复验','', '各列独立计数。复合流程的动作数与耗时见 [JSON](matrix.json)，共用流程不重复相加。失败表示该流程中断，无法据此判定每个关联功能都存在缺陷。未单独核验的命令保留未测试。','']
 def table(name,entries):
     lines.extend(['|'+name+'|'+'|'.join(summary)+'|','|---|'+'---|'*len(summary)])
@@ -561,7 +572,10 @@ def table(name,entries):
 states=['通过','部分通过','失败','未测试','确实不适用']
 table('统计',[(status,[str(summary[col].get(status,0)) for col in summary]) for status in states])
 table('验收项',[(f'{i:02} {label}',[r['status'] for r in rows if r['id']==i]) for i,label in enumerate(requirements,1)])
+if strict:
+    table('3.0-C 新增专项',[(title,['通过' if supplement[col][str(flow)] else '缺证' for col in summary]) for flow,title in phase30['SUPPLEMENT'].items()])
 table('共享命令独立复验',[(k,v.values()) for k,v in appendix.items()])
 (root/'matrix.md').write_text('\n'.join(lines))
 print(summary)
+if strict and any(not all(group.values()) for group in supplement.values()):sys.exit(1)
 if len(requirements)!=16 or len(rows)!=16*len(routes) or any(r['status']!='通过' for r in rows) or any('未测试' in v.values() for v in appendix.values()):sys.exit(1)

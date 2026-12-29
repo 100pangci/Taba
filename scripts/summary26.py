@@ -39,7 +39,11 @@ for cell in data['cells']:
     cells.append(row)
 
 commands = data['command_audit']
-if len(commands) != 36 or set(commands) != set(data['command_evidence']):
+import runpy
+phase30 = runpy.run_path(str(Path(__file__).with_name('routes30.py')))
+if data.get('supplement') != {col: {'301': True, '302': True, '303': True} for col in columns}:
+    sys.exit('新增专项缺证')
+if len(commands) != 43 or set(commands) != phase30['REQUIRED'] or set(commands) != set(data['command_evidence']):
     sys.exit('命令附表不完整')
 links = {}
 for cmd, results in commands.items():
@@ -58,7 +62,7 @@ for cmd, results in commands.items():
             sys.exit('命令证据与单元格不对应')
         links[cmd][col] = dict(evidence=evidence, scenario=link['scenario'])
 
-result = dict(summary=data['summary'], cells=cells, command_audit=commands, command_evidence=links)
+result = dict(summary=data['summary'], cells=cells, command_audit=commands, command_evidence=links, supplement=data['supplement'])
 dest.mkdir(parents=True, exist_ok=True)
 with (dest / 'matrix.json').open('x') as stream:
     json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)

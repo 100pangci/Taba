@@ -64,7 +64,11 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
         cfg.parent.mkdir(parents=True,exist_ok=True)
         cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
     secret=secrets.token_hex(12)
-    if scenario in ('recovery-multiple','salvage'):
+    if scenario == '301':
+        import runpy
+        routes30=runpy.run_path(str(Path(__file__).with_name('routes30.py')))
+        routes30['prepare'](cwd)
+    elif scenario in ('recovery-multiple','salvage'):
         import runpy
         multi=scenario=='recovery-multiple'
         entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](cwd,ui.output,multi)
@@ -309,6 +313,8 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 else:a.key('esc')
                 a.wait_absent('关闭');a.settle()
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='301':
+            checks=routes30['terminal'](a,mouse,cwd,ui.output)
         elif scenario in ('recovery-multiple','salvage'):
             a.wait_for(entry)
             if mouse:a.click_mark(entry)

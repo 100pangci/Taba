@@ -28,7 +28,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     if live:
         scenario='141'
         if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
-    if scenario=='icon-theme':
+    if scenario=='301':
+        import runpy
+        routes30=runpy.run_path(str(Path(__file__).with_name('routes30.py')))
+        routes30['prepare'](work)
+    elif scenario=='icon-theme':
         for i in range(55):
             if i%7==0:(work/f'folder{i:02d}').mkdir()
             else:(work/(f'note{i:02d}.'+('txt' if i%3==1 else 'tabafallback'))).write_bytes(b'test')
@@ -453,6 +457,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 else:key('Escape')
                 wait_frame('depth=0','loading=false')
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='301':
+            checks=routes30['desktop'](work,out,mode,trace,click,click_control,key,write_path,wait_frame,capture)
         elif scenario in ('recovery-multiple','salvage'):
             if mouse:click(19,195)
             else:key('space')
@@ -1633,6 +1639,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         if mouse:click(25,15);click(75,240)
         else:key('F9',*['Down']*8,'Return')
 
+        if scenario=='301':
+            wait_frame('depth=1','busy=false')
+            capture('clipboard-exit')
+            if mouse:click_control('Quit')
+            else:key('Left','Return')
         assert app.wait(timeout=4)==0
         if scenario=='161':
             if termios.tcgetattr(tty_slave)!=initial_tty:raise RuntimeError('启动终端属性改变')

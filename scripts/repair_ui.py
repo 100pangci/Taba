@@ -102,7 +102,10 @@ def prepare_partial(work, evidence, multi):
             return
         assert {p.name: p.read_bytes() for p in output.iterdir()} == expected
         proof = dict(preserved=True, cancelled_first=True, verified_sha256=sorted(
-            hashlib.sha256(data).hexdigest() for data in expected.values()))
+            hashlib.sha256(p.read_bytes()).hexdigest() for p in output.iterdir()))
+        if multi:
+            proof['original_sha256'] = sorted(hashlib.sha256(data).hexdigest() for data in expected.values())
+            assert proof['original_sha256'] == proof['verified_sha256']
         (evidence / 'checked.json').write_text(json.dumps(proof) + '\n')
-        return proof
+        return {'preserved': True, 'cancelled_first': True, 'multi' if multi else 'salvage': True}
     return entry, output, verify

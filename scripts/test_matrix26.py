@@ -188,6 +188,32 @@ class Audit(unittest.TestCase):
                 shutil.copy(source/'full/tui-keys-141'/image.name,image)
             else:self.assertEqual(cell['status'],'通过')
 
+    def test_phase30_requires_content_and_action_evidence(self):
+        for flow in (301,302,303):
+            name = f'gui-keys-{flow}'
+            source = SOURCE / ('12-all' if flow == 301 else '08-all')
+            if not source.is_dir():
+                source = SOURCE
+            folder = self.root/'full'/name
+            shutil.copytree(source/'full'/name, folder)
+            for changed in (False, True):
+                if changed:
+                    if flow == 301:
+                        events = folder/'events.txt'
+                        events.write_text(events.read_text().replace('TABA_UI command CopyFiles',''))
+                    else:
+                        proof = folder/'checked.json'
+                        data = json.loads(proof.read_text())
+                        data['verified_sha256'][0] = '0' * 64
+                        proof.write_text(json.dumps(data))
+                self.check_cell('通过')
+                report = json.loads((self.root/'matrix.json').read_text())
+                self.assertIs(report['supplement']['full/gui-keys'][str(flow)], not changed)
+                if flow in (301, 302):
+                    name = 'Append' if flow == 301 else 'Salvage'
+                    status = report['command_audit'][name]['full/gui-keys']
+                    self.assertEqual(status == '通过', not changed)
+
     def test_phase26_evidence_loss(self):
         # 只在临时副本中删证，原始批次保持只读。
         cases = [(7, range(70,80), '75/engine-keyboard-result.txt', '六档'),
