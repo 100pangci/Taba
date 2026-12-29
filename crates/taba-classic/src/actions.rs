@@ -1326,9 +1326,12 @@ impl Ui {
         self.rar_probe = None;
         self.rar_message = None;
         self.rar_pending = Some((control, rx));
-        self.readers.push(std::thread::spawn(move || {
+        self.readers.latest(ReadKind::Engine, move || {
+            if worker.check().is_err() {
+                return;
+            }
             let _ = tx.send(probe(&worker).into());
-        }));
+        });
     }
     pub(crate) fn poll_rar(&mut self) {
         let Some((_, rx)) = &self.rar_pending else {

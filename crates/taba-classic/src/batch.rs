@@ -598,10 +598,13 @@ impl Ui {
                     state.plans = None;
                     state.error = None;
                     state.pending = true;
-                    self.readers.push(std::thread::spawn(move || {
+                    self.readers.latest(ReadKind::Batch, move || {
+                        if c.check().is_err() {
+                            return;
+                        }
                         let result = preview_plans(&work_key, &c);
                         let _ = tx.send(result);
-                    }));
+                    });
                 }
             }
             Err(e) => {

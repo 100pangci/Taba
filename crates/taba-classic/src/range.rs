@@ -77,9 +77,12 @@ impl Ui {
                 let (tx, result) = mpsc::channel();
                 let control = Control::default();
                 let (c, source, selection) = (control.clone(), arc.clone(), s.clone());
-                self.readers.push(std::thread::spawn(move || {
+                self.readers.latest(ReadKind::Mapping, move || {
+                    if c.check().is_err() {
+                        return;
+                    }
                     let _ = tx.send(mapping_summary_with_control(&source, &selection, &c));
-                }));
+                });
                 d.mapping_read = Some(MappingRead {
                     index,
                     control,

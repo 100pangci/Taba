@@ -55,10 +55,13 @@ impl Ui {
             let marks = self.browser.pos.marked.clone();
             let cat = self.browser.view.catalog.clone();
             s.reader = Some((control.clone(), rx));
-            self.readers.push(std::thread::spawn(move || {
+            self.readers.latest(ReadKind::Size, move || {
+                if control.check().is_err() {
+                    return;
+                }
                 let value = cat.selected_size(&marks, &control).ok().flatten();
                 let _ = tx.send(value);
-            }));
+            });
         }
         if let Some((_, rx)) = &s.reader {
             let value = match rx.try_recv() {

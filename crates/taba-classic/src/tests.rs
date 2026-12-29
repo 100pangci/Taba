@@ -676,7 +676,7 @@ fn closing_picker_cancels_only_child_and_stale_results_are_ignored() {
     let next = normal(&dir.path().join("输出")).unwrap();
     v.navigate(Place::disk(&next).into(), Travel::Visit, None);
     settle(&mut v);
-    for t in v.readers.drain(..) {
+    for t in v.readers.drain() {
         let _ = t.join();
     }
     v.poll();
@@ -2099,7 +2099,7 @@ fn pending_mapping_cannot_submit_or_survive_another_scope() {
         assert!(ui.mapping_pending());
         ui.key("escape", false);
         ui.execute(Cmd::Help);
-        for reader in ui.readers.drain(..) {
+        for reader in ui.readers.drain() {
             reader.join().unwrap()
         }
         ui.poll();

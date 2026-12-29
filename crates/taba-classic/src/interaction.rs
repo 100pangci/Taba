@@ -391,7 +391,10 @@ impl Ui {
                     let worker = control.clone();
                     let (tx, rx) = mpsc::channel();
                     d.suggestion = Some(Suggestion(control, rx));
-                    self.readers.push(std::thread::spawn(move || {
+                    self.readers.latest(ReadKind::Recovery, move || {
+                        if worker.check().is_err() {
+                            return;
+                        }
                         let _ = tx.send(rar::recovery_plan(&source, &worker).map(|plan| {
                             let target = match &plan {
                                 Some(plan) => Some(plan.output.clone()),
@@ -403,7 +406,7 @@ impl Ui {
                                 plan: plan.map(Arc::new),
                             }
                         }));
-                    }));
+                    });
                     d.fields = vec![Field::text("output", "form.saveas", "")];
                     self.push(d);
                 }
@@ -468,10 +471,10 @@ impl Ui {
                 let (tx, rx) = mpsc::channel();
                 d.backend_lookup = Some((d.lines.len(), rx));
                 d.message(Message::new("help.lookup", []));
-                self.readers.push(std::thread::spawn(move || {
+                self.readers.latest(ReadKind::Help, move || {
                     let path = backend_path();
                     let _ = tx.send((path.is_file(), path));
-                }));
+                });
                 for id in ["help.open", "help.keys", "help.extract"] {
                     d.message(Message::new(id, []));
                 }

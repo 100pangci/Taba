@@ -26,6 +26,8 @@ mod transfers;
 use preflight::Binding;
 pub use transfers::{DropZone, FileRequest, SendKind};
 mod range;
+mod readers;
+use readers::{ReadKind, Readers};
 mod scene;
 mod settings;
 mod stats;
@@ -452,7 +454,7 @@ pub struct Ui {
     nav: Option<Navigation>,
     picker_job: Option<picker::Picker>,
     stats: stats::SelectionStats,
-    readers: Vec<std::thread::JoinHandle<()>>,
+    readers: Readers,
     job: Option<Job>,
     history: Vec<Vec<Message>>,
     pending_exit: bool,
@@ -529,7 +531,7 @@ impl Ui {
             nav: None,
             picker_job: None,
             stats: stats::SelectionStats::default(),
-            readers: vec![],
+            readers: Readers::default(),
             job: None,
             history: vec![],
             pending_exit: false,
@@ -712,7 +714,7 @@ impl Drop for Ui {
                 c.finish(Phase::Cancelled);
             }
         }
-        for handle in self.readers.drain(..) {
+        for handle in self.readers.drain() {
             let _ = handle.join();
         }
         if let Some(j) = self.job.take() {

@@ -529,6 +529,7 @@ impl Ui {
         }
     }
     pub(super) fn stop_navigation(&mut self, recover: bool) {
+        self.readers.cancel_listing();
         if let Some(n) = self.nav.take() {
             let waiting = n.control.snapshot().phase == Phase::Password;
             self.close_reader(n.control.snapshot().id);
@@ -638,40 +639,44 @@ impl Ui {
             observed: retry,
             last_draw: Instant::now(),
         });
-        self.readers.push(std::thread::spawn(move || {
-            let result = (|| {
-                if let Some(source) = binding {
-                    source.verify(&control)?;
+        self.readers
+            .latest(ReadKind::List(loc.place.source.clone()), move || {
+                if control.check().is_err() {
+                    return;
                 }
-                let mut loc = loc;
-                match &origin {
-                    OpenFrom::Incoming(input) => input.verify(&control)?,
-                    OpenFrom::Recent { home } => {
-                        // last is optional and never authorizes opening a file.
-                        if !loc.place.source.is_dir() {
-                            loc = Place::disk(home).into();
-                        }
-                        control.check()?;
+                let result = (|| {
+                    if let Some(source) = binding {
+                        source.verify(&control)?;
                     }
-                    OpenFrom::Direct => {}
-                }
-                let cat = Catalog::navigate(
-                    &loc.place,
-                    cat,
-                    secret.as_ref().map(|p| p.as_str()),
-                    &control,
-                )?;
-                if let OpenFrom::Incoming(input) = &origin {
-                    input.verify(&control)?;
-                }
-                let mut destination = loc;
-                if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
-                    cat.restore_location(&mut destination)
-                }
-                View::read(cat, destination, sort, &control)
-            })();
-            let _ = tx.send(result);
-        }));
+                    let mut loc = loc;
+                    match &origin {
+                        OpenFrom::Incoming(input) => input.verify(&control)?,
+                        OpenFrom::Recent { home } => {
+                            // last is optional and never authorizes opening a file.
+                            if !loc.place.source.is_dir() {
+                                loc = Place::disk(home).into();
+                            }
+                            control.check()?;
+                        }
+                        OpenFrom::Direct => {}
+                    }
+                    let cat = Catalog::navigate(
+                        &loc.place,
+                        cat,
+                        secret.as_ref().map(|p| p.as_str()),
+                        &control,
+                    )?;
+                    if let OpenFrom::Incoming(input) = &origin {
+                        input.verify(&control)?;
+                    }
+                    let mut destination = loc;
+                    if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
+                        cat.restore_location(&mut destination)
+                    }
+                    View::read(cat, destination, sort, &control)
+                })();
+                let _ = tx.send(result);
+            });
     }
     pub(super) fn enqueue(&mut self, op: Operation, pass: Option<Secret>) {
         let sheet = self.pop().unwrap();
@@ -1079,7 +1084,7 @@ impl Ui {
                 }
             }
         }
-        self.readers.retain(|h| !h.is_finished());
+        self.readers.poll();
         // Exit owns the top layer. In-flight callbacks wait until the user
         // chooses to return or cancel instead of obscuring that decision.
         if self

@@ -360,7 +360,7 @@ impl Ui {
             rx,
             retry: None,
         });
-        self.readers.push(std::thread::spawn(move || {
+        self.readers.track(std::thread::spawn(move || {
             let result = if started || state_has_jobs() {
                 list_jobs()
             } else {
@@ -398,7 +398,7 @@ impl Ui {
             let password = password.map(|s| Secret::new(s.to_owned()));
             self.queue_started = true;
             self.queue_write = Some(QueueRead { token, retry, rx });
-            self.readers.push(std::thread::spawn(move || {
+            self.readers.track(std::thread::spawn(move || {
                 let result = queue::jobs_interactive(
                     &action,
                     &id,

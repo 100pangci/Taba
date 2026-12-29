@@ -39,12 +39,15 @@ python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 bash scripts/isolated-kde.sh python -I scripts/measure_desktop_menu.py "$exe" "$lab/desktop" wayland --require-responsive
 bash scripts/isolated-kde.sh python -I scripts/measure_menu_io.py "$exe" "$lab/menu" wayland --require-responsive
 bash scripts/isolated-kde.sh python -I scripts/verify_slow_io.py "$exe" "$lab/concurrent" wayland
+bash scripts/isolated-kde.sh python -I scripts/verify_navigation_io.py "$exe" "$lab/navigation" wayland
 bash scripts/isolated-kde.sh python -I scripts/verify_startup_io.py "$exe" "$lab/startup" wayland
 bash scripts/isolated-kde.sh python -I scripts/verify_stage_io.py "$exe" "$lab/cleanup" wayland
 python3 -I scripts/verify_storage.py "$exe"
 ```
 
 `measure_desktop_menu.py` 在同一磁盘使用上述四档规模和 20 轮最近秩，逐次送入真实键鼠输入，约每毫秒检查新的一对 GPUI 帧与布局标志。分别从父目录 Enter、Ctrl+A、右键释放、菜单项左键释放测到对应布局。首次反馈可以是校验中或已完成，校验完成必须出现已填表单。另一次激活后立即按 Esc，取消时间包含这次激活。报告中的最长输入时间取右键、首次反馈和取消的最大值。共享控制器的最长事件耗时由 `menu_metrics.py` 单独测量。`verify_slow_io.py` 在校验阻塞期间先对比主题切换前后图标列的像素和缓存，再切换应用主题与语言并检查取消、选择及滚动位置。
+
+`verify_navigation_io.py` 在一次 5 秒的目录属性延迟期间连续进入并取消同一目录 8 次，核对只留下 1 次阻塞查询。切换到另一目录和切换语言、主题必须在原调用返回前完成。切换时间包含按键间隔，仅作为上界。导航最多同时读取两个来源，超额请求只保留最新一次。
 
 `verify_storage.py` 需要官方 rar、strace 和 Linux 非特权用户命名空间。先从真实 11 卷组重建两卷，核对所有成员摘要，再分别在组内移动和最终发布时注入 ENOSPC。还在抢救中途发送 SIGINT。空间实测只在独立用户和挂载命名空间中填满 24 MiB 的临时 tmpfs，验证预检失败、写出过程实际耗尽、原包和编辑副本的摘要及腾出空间后的重试。无此能力时单列未测，禁止填满宿主文件系统。
 

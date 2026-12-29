@@ -107,7 +107,10 @@ impl Ui {
             control: control.clone(),
             rx,
         });
-        self.readers.push(std::thread::spawn(move || {
+        self.readers.latest(ReadKind::Picker, move || {
+            if control.check().is_err() {
+                return;
+            }
             let result = (|| {
                 let path = if let Some(name) = create {
                     control.check()?;
@@ -118,7 +121,7 @@ impl Ui {
                 list_choices(path, open, !replace, &control)
             })();
             let _ = tx.send(result);
-        }));
+        });
     }
     pub(super) fn stop_picker(&mut self) {
         if let Some(job) = self.picker_job.take() {
