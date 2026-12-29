@@ -16,16 +16,21 @@ impl Signals {
     pub fn collect() -> Self {
         let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
         #[cfg(windows)]
-        let private_console = interactive && io::stderr().is_terminal() && {
-            use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
-            let mut ids = [0; 2];
-            // 独占新控制台且三个流均未重定向，才考虑桌面启动。
-            unsafe {
-                GetConsoleProcessList(ids.as_mut_ptr(), 2) == 1
-                    && ids[0] == std::process::id()
-                    && !GetConsoleWindow().is_null()
-            }
-        };
+        let private_console = interactive
+            && io::stderr().is_terminal()
+            && std::env::var_os("SSH_CONNECTION").is_none()
+            && {
+                use windows_sys::Win32::System::Console::{
+                    GetConsoleProcessList, GetConsoleWindow,
+                };
+                let mut ids = [0; 2];
+                // 独占新控制台且三个流均未重定向，才考虑桌面启动。
+                unsafe {
+                    GetConsoleProcessList(ids.as_mut_ptr(), 2) == 1
+                        && ids[0] == std::process::id()
+                        && !GetConsoleWindow().is_null()
+                }
+            };
         #[cfg(not(windows))]
         let private_console = false;
         Self {
@@ -94,12 +99,14 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
     Route::Tui
 }
 
-pub fn desktop(path: Option<PathBuf>) -> ExitCode {
+pub fn desktop(path: Option<PathBuf>, _signals: Signals) -> ExitCode {
     #[cfg(feature = "gui")]
     {
         #[cfg(windows)]
-        unsafe {
-            windows_sys::Win32::System::Console::FreeConsole();
+        if _signals.private_console {
+            unsafe {
+                windows_sys::Win32::System::Console::FreeConsole();
+            }
         }
         #[cfg(target_os = "linux")]
         if !["DISPLAY", "WAYLAND_DISPLAY"]

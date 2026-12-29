@@ -47,7 +47,7 @@ fn main() -> ExitCode {
     let signals = launch::Signals::collect();
     let interactive = signals.interactive;
     match launch::route(&args[1..], signals) {
-        launch::Route::Gui(path) => return launch::desktop(path),
+        launch::Route::Gui(path) => return launch::desktop(path, signals),
         launch::Route::Error(message) => {
             return cli::output("help", json, Err(Error::new(Code::Usage, message)));
         }
