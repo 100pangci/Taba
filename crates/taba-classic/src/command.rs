@@ -33,6 +33,7 @@ commands! {
     Info,"信息",1,"Alt+Enter",["alt-enter"];
     Locate,"定位所在目录",1,"",[];
     Actions,"操作菜单",1,"Shift+F10",["shift-f10","menu"];
+    Repair,"修复 RAR…",2,"",[];
     Tasks,"任务列表",2,"F8",["f8"];
     Select,"切换标记",2,"Space",["space"];
     All,"全选",2,"Ctrl+A",["ctrl-a"];
@@ -106,9 +107,10 @@ fn chord_label(chord: &str) -> String {
         "tab" => "Tab".to_owned(),
         "menu" => "Menu".to_owned(),
         other if other.len() == 1 => other.to_ascii_uppercase(),
-        other if other.len() > 1
-            && other.starts_with('f')
-            && other[1..].chars().all(|c| c.is_ascii_digit()) =>
+        other
+            if other.len() > 1
+                && other.starts_with('f')
+                && other[1..].chars().all(|c| c.is_ascii_digit()) =>
         {
             other.to_ascii_uppercase()
         }
@@ -161,8 +163,8 @@ impl Ui {
                 .filter(|&cmd| cmd.menu() == n && (self.terminal || cmd != Mouse))
                 .collect(),
             Menu::Context => vec![
-                Enter, Extract, Add, Test, Preview, Delete, Find, Info, Locate, Select, Anchor,
-                Range, All, Clear, Invert,
+                Enter, Extract, Add, Test, Repair, Preview, Delete, Find, Info, Locate, Select,
+                Anchor, Range, All, Clear, Invert,
             ],
             Menu::Blank => vec![Up, Refresh, Open, Find, Layout, Tasks, Settings, Help],
             Menu::More => TOOLBAR.to_vec(),
@@ -208,6 +210,15 @@ impl Ui {
             _ => name.into(),
         }
     }
+    pub(crate) fn repair_source(&self) -> Option<PathBuf> {
+        let b = &self.browser;
+        if b.archive().is_some() {
+            return None;
+        }
+        let row = b.package_row()?;
+        matches!(row.archive, Some(Format::Rar | Format::Rar5))
+            .then(|| b.place().source.join(&row.id))
+    }
     pub fn reason(&self, cmd: Cmd) -> Option<String> {
         use Cmd::*;
         let b = &self.browser;
@@ -220,10 +231,16 @@ impl Ui {
         {
             return Some(reason.clone());
         }
-        if self.job.is_some() && matches!(cmd, Add | Extract | Delete | Test | Preview | Info) {
+        if self.job.is_some()
+            && matches!(cmd, Add | Extract | Delete | Test | Repair | Preview | Info)
+        {
             return Some("请先处理进行中的任务".into());
         }
         match cmd {
+            Repair if self.repair_source().is_none() => Some("请在磁盘上选择一个 RAR 文件"),
+            Repair if !self.rar_probe.as_ref().is_some_and(|v| v["repair"] == true) => {
+                Some("当前 RAR 引擎未确认修复能力，请检查设置")
+            }
             Up if !b.can_up() => Some("已在磁盘根目录"),
             History if !b.has_history() => Some("尚未访问其他位置"),
             Back if b.back.is_empty() => Some("没有更早的位置"),

@@ -139,6 +139,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
     use Cmd::*;
     let root = sandbox();
     let dir = root.path();
+    fs::write(dir.join("受损.rar"), b"Rar!\x1a\x07\x01\0").unwrap();
     for terminal in [false, true] {
         for mouse in [false, true] {
             for &cmd in COMMANDS {
@@ -194,8 +195,14 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Open {
                     ui.prefs.last = ui.last_open.clone();
                 }
+                if cmd == Repair {
+                    focus(&mut ui, "受损.rar");
+                    assert!(ui.reason(Repair).is_some());
+                    ui.rar_probe = Some(serde_json::json!({"repair":true}));
+                }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    Repair => fields(&ui, &["output"]),
                     Open => fields(
                         &ui,
                         if terminal {

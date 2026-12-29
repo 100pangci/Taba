@@ -33,6 +33,7 @@ pub(super) enum Operation {
     PreviewDisk(PathBuf),
     PreviewEntry(Arc<Archive>, String),
     Read(PathBuf, Cmd),
+    Repair(PathBuf, PathBuf),
     Test(Arc<Archive>),
     Extract(Arc<Archive>, ExtractRequest),
     Batch(batch::BatchPlans),
@@ -40,6 +41,7 @@ pub(super) enum Operation {
 impl Operation {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Repair(..) => "修复 RAR",
             Self::Create(..) => "添加",
             Self::InspectDeletion(..) | Self::Delete(..) => "删除",
             Self::PreviewDisk(_) | Self::PreviewEntry(..) => "查看",
@@ -57,6 +59,7 @@ impl Operation {
             Self::PreviewDisk(p) => p.display().to_string(),
             Self::PreviewEntry(_, id) => id.clone(),
             Self::Read(p, _) => p.display().to_string(),
+            Self::Repair(src, dst) => format!("{} → {}", src.display(), dst.display()),
             Self::Test(a) => a.path.display().to_string(),
             Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
             Self::Batch(plans) => format!("{} 个压缩包", plans.infos().len()),
@@ -139,6 +142,7 @@ impl Operation {
     }
     fn run(&self, pass: Option<&str>, c: &Control, terminal: bool) -> Result<Outcome> {
         match self {
+            Self::Repair(src, dst) => Ok(Outcome::Written(rar::repair(src, dst, c)?)),
             Self::Create(p, sources, settings) => {
                 Ok(Outcome::Written(create(p, sources, settings, c)?))
             }
@@ -543,7 +547,7 @@ impl Ui {
             }
             Ok(Outcome::Summary(_, v)) => lines = v,
             Ok(Outcome::Written(r)) => {
-                if matches!(j.op.as_ref(), Operation::Create(..))
+                if matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
                     && let Some(path) = r.completed.first()
                 {
                     let path = PathBuf::from(path);

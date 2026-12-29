@@ -64,6 +64,12 @@ impl Ui {
         if self.menu.is_none() {
             self.return_focus = self.focus
         }
+        if matches!(menu, Menu::Context | Menu::Main(2))
+            && self.repair_source().is_some()
+            && self.rar_probe.is_none()
+        {
+            self.rar_probe = Some(rar::probe());
+        }
         self.menu = Some(menu);
         self.menu_item = 0;
         self.menu_at = (x, y);
@@ -256,6 +262,26 @@ impl Ui {
                         .push(Field::check("recursive", "在包内递归查找", cmd == Find))
                 }
                 self.push(d)
+            }
+            Repair => {
+                if let Some(source) = self.repair_source() {
+                    let target = source.with_extension("repaired.rar");
+                    let mut d = Dialog::new(
+                        Sheet::Repair(source.clone()),
+                        "修复 RAR",
+                        &[Button::Ok, Button::Close],
+                    );
+                    d.lines = vec![
+                        format!("来源：{}", source.display()),
+                        "仅支持单卷。验证通过后另存，不覆盖已有文件。".into(),
+                    ];
+                    d.fields = vec![Field::text(
+                        "output",
+                        "另存为",
+                        target.display().to_string(),
+                    )];
+                    self.push(d);
+                }
             }
             Extract | Test | Info => {
                 #[cfg(target_os = "linux")]
@@ -784,6 +810,12 @@ impl Ui {
                         self.pop();
                         self.picker(p, true);
                     }
+                }
+                Sheet::Repair(source) => {
+                    let source = source.clone();
+                    let target = normal(&resolve_input(&dir, d.get("output")))?;
+                    self.pop();
+                    self.run(Operation::Repair(source, target));
                 }
                 Sheet::Open => {
                     let value = expand_path_text(d.get("path"));

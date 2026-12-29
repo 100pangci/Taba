@@ -306,6 +306,7 @@ impl Field {
     }
 }
 pub enum Sheet {
+    Repair(PathBuf),
     Message,
     Help,
     Open,
