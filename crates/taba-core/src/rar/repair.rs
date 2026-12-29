@@ -25,6 +25,10 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     if file_identity(&input, &source)? != before.id || !input.metadata()?.is_file() {
         return Err(Error::new(Code::Changed, "修复来源已变化"));
     }
+    let mut header = vec![0; before.size.min(128) as usize];
+    input.read_exact(&mut header)?;
+    crate::rar_group::check_repair_header(&header)?;
+    std::io::Seek::rewind(&mut input)?;
     let dir = output
         .parent()
         .ok_or_else(|| Error::invalid("缺少目标目录"))?;
@@ -50,9 +54,6 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             let n = input.read(&mut buffer)?;
             if n == 0 {
                 break;
-            }
-            if copied == 0 && !buffer[..n].starts_with(b"Rar!\x1a\x07") {
-                return Err(Error::new(Code::Unsupported, "来源缺少 RAR 签名"));
             }
             copied += n as u64;
             if copied > before.size {

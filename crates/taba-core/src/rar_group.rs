@@ -58,6 +58,16 @@ fn header(b: &[u8]) -> Option<Header> {
     };
     Some(Header::Volume(Some(index)))
 }
+pub(crate) fn check_repair_header(bytes: &[u8]) -> Result<()> {
+    if !bytes.starts_with(b"Rar!\x1a\x07\x00") && !bytes.starts_with(b"Rar!\x1a\x07\x01\x00") {
+        return Err(Error::new(Code::Unsupported, "来源缺少完整的 RAR 签名"));
+    }
+    match header(bytes) {
+        Some(Header::Encrypted) => Err(Error::new(Code::Unsupported, "当前不支持加密头 RAR 修复")),
+        Some(Header::Volume(_)) => Err(Error::new(Code::Unsupported, "分卷不能作为单卷修复")),
+        _ => Ok(()),
+    }
+}
 fn inspect(path: &Path) -> Result<Header> {
     let m = fs::symlink_metadata(path).map_err(|e| Error::io(e, path))?;
     if !m.is_file() || reparse(&m) {
