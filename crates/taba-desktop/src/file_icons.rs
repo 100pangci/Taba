@@ -11,6 +11,8 @@ type Image = Arc<RenderImage>;
 const LIMIT: usize = 128;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
+    // The empty value is reserved for directories. Regular extensions are
+    // always non-empty, including for files whose names start with a dot.
     extension: String,
     dark: bool,
     side: u32,
@@ -62,7 +64,7 @@ impl FileIcons {
     pub fn stats(&self) -> (usize, usize) {
         (self.cache.len(), self.pending.len())
     }
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self, window: &mut gpui::Window) -> bool {
         let mut changed = false;
         while let Ok((key, value)) = self.replies.try_recv() {
             self.pending.remove(&key);
@@ -71,17 +73,22 @@ impl FileIcons {
             }
             if self.cache.len() >= LIMIT
                 && let Some(old) = self.cache.keys().next().cloned()
+                && let Some(Some(image)) = self.cache.remove(&old)
             {
-                self.cache.remove(&old);
+                let _ = window.drop_image(image);
             }
             self.cache.insert(key, value);
             changed = true;
         }
         changed
     }
-    fn key(&self, name: &str) -> Option<Key> {
+    fn key(&self, name: &str, glyph: Glyph) -> Option<Key> {
         Some(Key {
-            extension: extension(name)?,
+            extension: match glyph {
+                Glyph::Folder => String::new(),
+                Glyph::File | Glyph::Archive => extension(name)?,
+                Glyph::Locked | Glyph::Up => return None,
+            },
             dark: self.dark,
             side: self.side,
         })
@@ -90,10 +97,8 @@ impl FileIcons {
         self.dark = dark;
         self.side = (16. * scale).round().clamp(16., 64.) as u32;
         for tile in &scene.tiles {
-            if matches!(
-                tile.decoration,
-                Decoration::File(Glyph::File | Glyph::Archive)
-            ) && let Some(key) = self.key(&tile.text)
+            if let Decoration::File(glyph) = tile.decoration
+                && let Some(key) = self.key(&tile.text, glyph)
                 && !self.cache.contains_key(&key)
                 && !self.pending.contains(&key)
                 && self.request.try_send(key.clone()).is_ok()
@@ -102,9 +107,9 @@ impl FileIcons {
             }
         }
     }
-    pub fn get(&self, name: &str) -> Option<&Image> {
+    pub fn get(&self, name: &str, glyph: Glyph) -> Option<&Image> {
         // Recompute the type from the *current* row, never from an old row index.
-        self.cache.get(&self.key(name)?)?.as_ref()
+        self.cache.get(&self.key(name, glyph)?)?.as_ref()
     }
 }
 #[cfg(target_os = "linux")]
@@ -153,7 +158,11 @@ mod linux {
             Self { theme, types }
         }
         pub(super) fn icon(&self, key: &Key, renderer: &gpui::SvgRenderer) -> Option<Image> {
-            let mime = self.types.get(&key.extension)?;
+            let (context, mime) = if key.extension.is_empty() {
+                ("places", "folder")
+            } else {
+                ("mimetypes", self.types.get(&key.extension)?.as_str())
+            };
             let default = if key.dark { "breeze-dark" } else { "breeze" };
             for theme in [
                 self.theme.as_deref(),
@@ -167,9 +176,9 @@ mod linux {
                 let base = PathBuf::from("/usr/share/icons").join(theme);
                 let size = if key.side > 22 { 32 } else { 16 };
                 for folder in [
-                    format!("mimetypes/{size}"),
-                    format!("{size}x{size}/mimetypes"),
-                    "scalable/mimetypes".into(),
+                    format!("{context}/{size}"),
+                    format!("{size}x{size}/{context}"),
+                    format!("scalable/{context}"),
                 ] {
                     let path = base.join(folder).join(format!("{mime}.svg"));
                     let Ok(real) = fs::canonicalize(path) else {
@@ -185,7 +194,13 @@ mod linux {
                     if svg.contains("href=") || svg.contains("<image") || svg.contains("<!ENTITY") {
                         continue;
                     }
-                    let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
+                    let svg = svg.replace(
+                        "currentColor",
+                        &format!("#{:06x}", taba_classic::Palette::get(key.dark).icon),
+                    );
+                    let Ok(parsed) = renderer.parse_svg(svg.as_bytes()) else {
+                        continue;
+                    };
                     let side = gpui::DevicePixels(key.side as i32);
                     return renderer
                         .render_parsed(&parsed, gpui::SvgSize::Size(gpui::size(side, side)))
@@ -201,13 +216,20 @@ fn windows_icon(key: &Key) -> Option<Image> {
     use windows::{
         Win32::{
             Graphics::Gdi::*,
-            Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+            Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
             UI::{Shell::*, WindowsAndMessaging::*},
         },
         core::HSTRING,
     };
     let side = key.side as i32;
-    let name = HSTRING::from(format!("file.{}", key.extension));
+    let (name, attributes) = if key.extension.is_empty() {
+        (HSTRING::from("folder"), FILE_ATTRIBUTE_DIRECTORY)
+    } else {
+        (
+            HSTRING::from(format!("file.{}", key.extension)),
+            FILE_ATTRIBUTE_NORMAL,
+        )
+    };
     // SAFETY: USEFILEATTRIBUTES requests the registered type without opening
     // files. The top-down DIB stays selected until DrawIconEx has finished.
     unsafe {
@@ -221,7 +243,7 @@ fn windows_icon(key: &Key) -> Option<Image> {
             };
         if SHGetFileInfoW(
             &name,
-            FILE_ATTRIBUTE_NORMAL,
+            attributes,
             Some(&mut info),
             size_of::<SHFILEINFOW>() as u32,
             flags,

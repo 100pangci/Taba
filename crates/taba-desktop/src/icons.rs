@@ -116,6 +116,20 @@ pub struct Icons {
     pub active: HashMap<Cmd, Image>,
 }
 impl Icons {
+    /// GPUI keeps a separate atlas for images already painted in the window.
+    /// Discard the old scale once both frames have stopped using its sprites.
+    pub fn release(self, window: &mut gpui::Window) {
+        for image in self
+            .tools
+            .into_values()
+            .chain(self.files.into_values())
+            .chain(self.menu.into_values())
+            .chain(self.active.into_values())
+        {
+            let _ = window.drop_image(image);
+        }
+    }
+
     pub fn new(cx: &App, dark: bool, scale: f32) -> Self {
         let p = Palette::get(dark);
         let render = |svg: &str, side: f32, color: u32| {

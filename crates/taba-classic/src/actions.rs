@@ -1187,7 +1187,7 @@ impl Ui {
                     Some(normal(&raw)?)
                 };
                 let theme = ThemeChoice::ALL[d.index("theme")];
-                let language = crate::appearance::LANGUAGES[d.index("language")];
+                let language = Language::ALL[d.index("language")];
                 self.apply_appearance(theme, language).map_err(|e| {
                     let lang = language.current();
                     Error::new(

@@ -198,13 +198,7 @@ impl Desktop {
                     .child(
                         img(self
                             .file_icons
-                            .get(&t.text)
-                            .filter(|_| {
-                                matches!(
-                                    glyph,
-                                    taba_classic::Glyph::File | taba_classic::Glyph::Archive
-                                )
-                            })
+                            .get(&t.text, glyph)
                             .unwrap_or(&self.icons.files[&glyph])
                             .clone())
                         .flex_none()
@@ -412,7 +406,11 @@ impl Render for Desktop {
         let (w, h) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
         if w != self.scene.w || h != self.scene.h || self.scale != window.scale_factor() {
             if self.scale != window.scale_factor() {
-                self.icons = icons::Icons::new(cx, self.dark, window.scale_factor());
+                let next = icons::Icons::new(cx, self.dark, window.scale_factor());
+                std::mem::replace(&mut self.icons, next).release(window);
+                if let Some(other) = self.other_icons.take() {
+                    other.release(window);
+                }
             }
             self.scale = window.scale_factor();
             self.ui.capture = None;

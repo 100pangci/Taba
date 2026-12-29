@@ -19,6 +19,7 @@ struct Desktop {
     language: taba_classic::Language,
     focus: FocusHandle,
     icons: icons::Icons,
+    other_icons: Option<icons::Icons>,
     file_icons: file_icons::FileIcons,
     edit: Option<(u64, usize, Entity<InputState>)>,
     title: String,
@@ -42,6 +43,7 @@ impl Desktop {
             focus,
             file_icons: file_icons::FileIcons::new(cx),
             icons: icons::Icons::new(cx, false, window.scale_factor()),
+            other_icons: None,
             edit: None,
             title: String::new(),
             startup: None,
@@ -137,7 +139,7 @@ impl Desktop {
                         } else {
                             85
                         };
-                        if this.file_icons.poll() {
+                        if this.file_icons.poll(window) {
                             cx.notify();
                         }
                         if this.ui.poll() {
@@ -176,7 +178,11 @@ impl Desktop {
         let lang = self.ui.prefs.language.current();
         if self.dark != dark || self.language == taba_classic::Language::System {
             if self.dark != dark {
-                self.icons = icons::Icons::new(cx, dark, window.scale_factor());
+                let next = self
+                    .other_icons
+                    .take()
+                    .unwrap_or_else(|| icons::Icons::new(cx, dark, self.scale));
+                self.other_icons = Some(std::mem::replace(&mut self.icons, next));
             }
             self.dark = dark;
             Theme::change(
@@ -191,11 +197,7 @@ impl Desktop {
         }
         if self.language != lang {
             self.language = lang;
-            gpui_component::set_locale(if lang == taba_classic::Language::English {
-                "en"
-            } else {
-                "zh-CN"
-            });
+            gpui_component::set_locale(lang.tag());
         }
     }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {

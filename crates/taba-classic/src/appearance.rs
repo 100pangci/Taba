@@ -19,8 +19,6 @@ impl ThemeChoice {
         }
     }
 }
-pub(crate) const LANGUAGES: [Language; 3] =
-    [Language::System, Language::Chinese, Language::English];
 fn index<T: PartialEq>(values: &[T], value: T) -> usize {
     values.iter().position(|v| *v == value).unwrap_or(0)
 }
@@ -59,8 +57,8 @@ impl Preferences {
         Field::choice(
             "language",
             "语言 · F12",
-            ["跟随系统", "简体中文", "English"],
-            index(&LANGUAGES, self.language),
+            Language::ALL.iter().copied().map(Language::name),
+            index(Language::ALL, self.language),
         )
     }
 }
@@ -108,7 +106,7 @@ impl Ui {
             theme =
                 ThemeChoice::ALL[(index(&ThemeChoice::ALL, theme) + 1) % ThemeChoice::ALL.len()];
         } else {
-            language = LANGUAGES[(index(&LANGUAGES, language) + 1) % LANGUAGES.len()];
+            language = Language::ALL[(index(Language::ALL, language) + 1) % Language::ALL.len()];
         }
         if let Err(e) = self.apply_appearance(theme, language) {
             let lang = self.prefs.language.current();

@@ -2,22 +2,82 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::LazyLock};
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Language {
-    #[serde(rename = "zh-CN", alias = "zh-Hans")]
-    Chinese,
-    #[serde(rename = "en")]
-    English,
-    #[default]
-    #[serde(other)]
-    System,
-}
 type Catalog = HashMap<String, String>;
 static ZH: LazyLock<Catalog> =
     LazyLock::new(|| serde_json::from_str(include_str!("../resources/i18n/zh-CN.json")).unwrap());
-static EN: LazyLock<Catalog> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../resources/i18n/en.json")).unwrap());
+
+/// Keep serialized names, the settings list and the included assets together.
+/// The original catalog also supplies the fallback for partial translations.
+macro_rules! languages {
+    ($($variant:ident => ($tag:literal, $native:literal)),+ $(,)?) => {
+        #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Language {
+            #[serde(rename = "zh-CN", alias = "zh-Hans")]
+            Chinese,
+            $(#[serde(rename = $tag)] $variant,)+
+            #[default]
+            #[serde(other, rename = "system")]
+            System,
+        }
+        impl Language {
+            pub const ALL: &'static [Self] = &[Self::System, Self::Chinese, $(Self::$variant),+];
+            pub fn name(self) -> &'static str {
+                match self {
+                    Self::System => "跟随系统",
+                    Self::Chinese => "简体中文",
+                    $(Self::$variant => $native,)+
+                }
+            }
+            pub fn tag(self) -> &'static str {
+                match self {
+                    Self::System => self.current().tag(),
+                    Self::Chinese => "zh-CN",
+                    $(Self::$variant => $tag,)+
+                }
+            }
+            fn catalog(self) -> &'static Catalog {
+                match self {
+                    Self::System => self.current().catalog(),
+                    Self::Chinese => &ZH,
+                    $(Self::$variant => {
+                        static CATALOG: LazyLock<Catalog> = LazyLock::new(||
+                            serde_json::from_str(include_str!(concat!("../resources/i18n/", $tag, ".json"))).unwrap()
+                        );
+                        &CATALOG
+                    },)+
+                }
+            }
+        }
+    };
+}
+languages! {
+    English => ("en", "English"),
+}
+
+fn lookup<'a>(catalog: &'a Catalog, id: &'a str) -> &'a str {
+    catalog
+        .get(id)
+        .or_else(|| ZH.get(id))
+        .map_or(id, String::as_str)
+}
+
+#[cfg(windows)]
+fn platform_locale() -> String {
+    let mut name = [0u16; 85];
+    // SAFETY: the buffer contains the indicated number of UTF-16 units. The
+    // reported length includes the trailing NUL on success and is zero on error.
+    let n = unsafe {
+        windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+            name.as_mut_ptr(),
+            name.len() as i32,
+        )
+    };
+    String::from_utf16_lossy(&name[..(n as usize).saturating_sub(1)])
+}
+#[cfg(not(windows))]
+fn platform_locale() -> String {
+    String::new()
+}
 static LEGACY: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
     ZH.iter()
         .filter(|(id, text)| {
@@ -31,15 +91,23 @@ impl Language {
         if self != Self::System {
             return self;
         }
-        if locale
-            .split(['_', '-', '.', '@'])
+        let tag = locale
+            .split(['.', '@'])
             .next()
-            .is_some_and(|v| v.eq_ignore_ascii_case("en"))
-        {
-            Self::English
-        } else {
-            Self::Chinese
-        }
+            .unwrap_or_default()
+            .replace('_', "-");
+        let base = tag.split('-').next().unwrap_or_default();
+        let available = &Self::ALL[1..];
+        available
+            .iter()
+            .find(|lang| lang.tag().eq_ignore_ascii_case(&tag))
+            .or_else(|| {
+                available
+                    .iter()
+                    .find(|lang| lang.tag().eq_ignore_ascii_case(base))
+            })
+            .copied()
+            .unwrap_or(Self::Chinese)
     }
     pub fn current(self) -> Self {
         if self != Self::System {
@@ -48,7 +116,7 @@ impl Language {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
             .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()))
-            .unwrap_or_default();
+            .unwrap_or_else(platform_locale);
         self.resolve(&locale)
     }
     pub fn cli() -> Self {
@@ -58,15 +126,11 @@ impl Language {
             .current()
     }
     pub fn text(self, id: &str) -> &str {
-        let catalog = if self == Self::English { &*EN } else { &*ZH };
-        catalog
-            .get(id)
-            .or_else(|| ZH.get(id))
-            .map_or(id, String::as_str)
+        lookup(self.catalog(), id)
     }
     /// Bridge for existing static labels. Never apply to editable fields or paths.
     pub fn label(self, source: &str) -> &str {
-        if self == Self::English
+        if self != Self::Chinese
             && let Some(id) = LEGACY.get(source)
         {
             return self.text(id);
@@ -95,7 +159,7 @@ impl Language {
     /// Clap help contains only static documentation. User input and JSON
     /// diagnostics never pass through this adapter.
     pub fn help(self, mut text: String) -> String {
-        if self == Self::English {
+        if self != Self::Chinese {
             let mut entries = ZH
                 .iter()
                 .filter(|(id, _)| id.starts_with("cli."))
@@ -108,7 +172,7 @@ impl Language {
         text
     }
     pub fn diagnostic(self, e: &crate::Error) -> String {
-        if self != Self::English {
+        if self == Self::Chinese {
             return e.to_string();
         }
         let description = self.label(&e.message);
@@ -151,4 +215,22 @@ fn resolves_locales_and_preserves_parameters() {
         English.format("scope", &[("name", "{count}"), ("count", "2")]),
         "{count} (2)"
     );
+}
+
+#[test]
+fn registration_round_trips_and_partial_catalog_falls_back_per_message() {
+    for &lang in Language::ALL {
+        let saved = serde_json::to_string(&lang).unwrap();
+        assert_eq!(serde_json::from_str::<Language>(&saved).unwrap(), lang);
+        if lang != Language::System {
+            assert_eq!(Language::System.resolve(lang.tag()), lang);
+        }
+    }
+    let fixture: Catalog = serde_json::from_str(r#"{"cmd.Add":"Ajouter"}"#).unwrap();
+    assert_eq!(lookup(&fixture, "cmd.Add"), "Ajouter");
+    assert_eq!(
+        lookup(&fixture, "cmd.Test"),
+        Language::Chinese.text("cmd.Test")
+    );
+    assert_eq!(lookup(&fixture, "unknown.key"), "unknown.key");
 }

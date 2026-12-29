@@ -54,3 +54,15 @@ impl Palette {
         }
     }
 }
+
+#[test]
+fn additional_palette_uses_existing_semantic_roles() {
+    let mut json: serde_json::Value =
+        serde_json::from_str(include_str!("../resources/themes/light.json")).unwrap();
+    json["error"] = "8f0730".into();
+    json["selected"] = "2b2142".into();
+    let theme = Palette::parse(&json.to_string());
+    assert_eq!(theme.colors(Role::Error).0, 0x8f0730);
+    assert_eq!(theme.colors(Role::Selected).1, 0x2b2142);
+    assert_eq!(theme.colors(Role::Input), LIGHT.colors(Role::Input));
+}
