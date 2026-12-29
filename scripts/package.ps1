@@ -27,7 +27,7 @@ try {
   foreach($part in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt','README.md'){
     $inputs["engine/$part"]="engine/$part"
   }
-  foreach($part in 'cargo-licenses.tsv','cargo-notices.txt','TAFFY.txt','option-ext-0.2.0.crate','README.md'){
+  foreach($part in 'cargo-licenses.tsv','cargo-notices.txt','TAFFY.txt','FLUENT-ICONS.txt','option-ext-0.2.0.crate','README.md'){
     $inputs["third-party/$part"]="third-party/$part"
   }
   foreach($part in 'Apache-2.0.txt','BSD-2-Clause.txt','CC-BY-SA-4.0.txt','GCC-exception-3.1.txt','GPL-2.0-only.txt','GPL-3.0-or-later.txt','ISC.txt','LLVM-exception.txt','MIT.txt','NCSA.txt','OFL-1.1.txt','Unicode-3.0.txt','COPYRIGHT-library.html'){

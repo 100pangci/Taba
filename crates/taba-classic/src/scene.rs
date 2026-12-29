@@ -37,8 +37,8 @@ pub enum Role {
     Bar,
     Top,
     Menu,
-    Tool(usize),
-    ToolOff(usize),
+    Tool(Cmd),
+    ToolOff(Cmd),
     Button,
     Primary,
     Warn,
@@ -78,9 +78,11 @@ pub enum Decoration {
     File(Glyph),
     Choice,
     Check(bool),
-    Tool(usize, bool),
+    Tool(Cmd, bool),
+    MenuEntry(Cmd),
+    Number,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Glyph {
     Up,
     Folder,
@@ -351,15 +353,15 @@ impl Scene {
                 if hot {
                     Active
                 } else if disabled {
-                    ToolOff(i)
+                    ToolOff(cmd)
                 } else {
-                    Tool(i)
+                    Tool(cmd)
                 },
                 text,
                 Target::Command(cmd),
                 true,
             );
-            self.decorate(Decoration::Tool(i, disabled));
+            self.decorate(Decoration::Tool(cmd, disabled));
             x += toolw;
         }
         if t || x < 7 * toolw {
@@ -748,6 +750,9 @@ impl Scene {
                     Target::Row(pos),
                     false,
                 );
+                if !t && matches!(i, 1 | 4) {
+                    self.decorate(Decoration::Number);
+                }
                 if !t && i == 0 {
                     let glyph = match row {
                         None => Glyph::Up,
@@ -965,6 +970,7 @@ impl Scene {
                 Target::MenuItem(i),
                 false,
             );
+            self.decorate(Decoration::MenuEntry(*cmd));
         }
         // The footer of the popup states what the menu works on, so the scope
         // is never left to the label of a single entry.

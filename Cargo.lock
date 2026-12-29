@@ -7343,6 +7343,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit",
  "gpui_platform_windows",
+ "image",
  "raw-window-handle",
  "sha2",
  "taba-classic",

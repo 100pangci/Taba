@@ -28,7 +28,7 @@ python3 -I scripts/feature_gate.py target/release/taba --variant full
 # 完整包还要核对分派、脱敏与终端恢复。
 log launch-full python3 -I scripts/launch_linux.py target/release/taba
 mkdir "$work/notices"
-cp third-party/TAFFY.txt "$work/notices/"
+cp third-party/TAFFY.txt third-party/FLUENT-ICONS.txt "$work/notices/"
 log notices env TABA_LINUX_NOTICES="$work/notices" python3 -I scripts/notices.py
 package() {
     local kind=$1 src=$2 dist=$3 name dir

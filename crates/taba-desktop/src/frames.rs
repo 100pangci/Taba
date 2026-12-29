@@ -315,7 +315,7 @@ fn offscreen_windows_frames() {
                                         }
                                         if ink > 50 {
                                             count += 1;
-                                        } else {eprintln!("missing color in toolbar icon {index} ({ink} pixels)");}
+                                        } else {eprintln!("missing color in toolbar icon {index:?} ({ink} pixels)");}
                                     }
                                     checked.set(checked.get()+count);
                                     let scene = &view.read(cx).scene;

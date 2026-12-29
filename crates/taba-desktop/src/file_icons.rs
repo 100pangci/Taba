@@ -1,0 +1,273 @@
+//! Type-only lookup. No archive entry, user filename or absolute source path is
+//! passed to a system service. The UI always has a synchronous built-in fallback.
+use gpui::{App, RenderImage};
+use std::{
+    collections::HashMap,
+    sync::{Arc, mpsc},
+};
+use taba_classic::{Decoration, Glyph, Scene};
+
+type Image = Arc<RenderImage>;
+const LIMIT: usize = 128;
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    extension: String,
+    dark: bool,
+    side: u32,
+}
+
+fn extension(name: &str) -> Option<String> {
+    let (_, ext) = name.rsplit_once('.')?;
+    (!ext.is_empty() && ext.len() <= 16 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| ext.to_ascii_lowercase())
+}
+pub struct FileIcons {
+    request: mpsc::SyncSender<Key>,
+    replies: mpsc::Receiver<(Key, Option<Image>)>,
+    cache: HashMap<Key, Option<Image>>,
+    pending: std::collections::HashSet<Key>,
+    dark: bool,
+    side: u32,
+}
+impl FileIcons {
+    pub fn new(cx: &App) -> Self {
+        let (request, rx) = mpsc::sync_channel::<Key>(32);
+        let (tx, replies) = mpsc::channel();
+        #[cfg(target_os = "linux")]
+        let renderer = cx.svg_renderer();
+        #[cfg(windows)]
+        let _ = cx;
+        std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            let desktop = linux::Desktop::read();
+            for key in rx {
+                #[cfg(target_os = "linux")]
+                let icon = desktop.icon(&key, &renderer);
+                #[cfg(windows)]
+                let icon = windows_icon(&key);
+                if tx.send((key, icon)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            request,
+            replies,
+            cache: HashMap::new(),
+            pending: Default::default(),
+            dark: false,
+            side: 16,
+        }
+    }
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok((key, value)) = self.replies.try_recv() {
+            self.pending.remove(&key);
+            if key.dark != self.dark || key.side != self.side {
+                continue;
+            }
+            if self.cache.len() >= LIMIT
+                && let Some(old) = self.cache.keys().next().cloned()
+            {
+                self.cache.remove(&old);
+            }
+            self.cache.insert(key, value);
+            changed = true;
+        }
+        changed
+    }
+    fn key(&self, name: &str) -> Option<Key> {
+        Some(Key {
+            extension: extension(name)?,
+            dark: self.dark,
+            side: self.side,
+        })
+    }
+    pub fn prepare(&mut self, scene: &Scene, dark: bool, scale: f32) {
+        self.dark = dark;
+        self.side = (16. * scale).round().clamp(16., 64.) as u32;
+        for tile in &scene.tiles {
+            if matches!(
+                tile.decoration,
+                Decoration::File(Glyph::File | Glyph::Archive)
+            ) && let Some(key) = self.key(&tile.text)
+                && !self.cache.contains_key(&key)
+                && !self.pending.contains(&key)
+                && self.request.try_send(key.clone()).is_ok()
+            {
+                self.pending.insert(key);
+            }
+        }
+    }
+    pub fn get(&self, name: &str) -> Option<&Image> {
+        // Recompute the type from the *current* row, never from an old row index.
+        self.cache.get(&self.key(name)?)?.as_ref()
+    }
+}
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::{fs, path::PathBuf};
+    pub(super) struct Desktop {
+        theme: Option<String>,
+        types: HashMap<String, String>,
+    }
+    impl Desktop {
+        pub(super) fn read() -> Self {
+            let theme = taba_classic::xdg_config_home()
+                .and_then(|base| fs::read_to_string(base.join("kdeglobals")).ok())
+                .and_then(|s| {
+                    s.split("[Icons]")
+                        .nth(1)?
+                        .lines()
+                        .take_while(|l| !l.starts_with('['))
+                        .find_map(|l| l.strip_prefix("Theme=").map(str::to_owned))
+                })
+                .filter(|s| {
+                    !s.is_empty()
+                        && !s.starts_with('.')
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                });
+            let mut types = HashMap::new();
+            for line in fs::read_to_string("/usr/share/mime/globs2")
+                .unwrap_or_default()
+                .lines()
+            {
+                let mut parts = line.split(':');
+                if let (Some(_), Some(mime), Some(glob)) =
+                    (parts.next(), parts.next(), parts.next())
+                    && let Some(ext) = glob.strip_prefix("*.")
+                    && mime
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/+.-".contains(&b))
+                {
+                    types
+                        .entry(ext.to_ascii_lowercase())
+                        .or_insert_with(|| mime.replace('/', "-"));
+                }
+            }
+            Self { theme, types }
+        }
+        pub(super) fn icon(&self, key: &Key, renderer: &gpui::SvgRenderer) -> Option<Image> {
+            let mime = self.types.get(&key.extension)?;
+            let default = if key.dark { "breeze-dark" } else { "breeze" };
+            for theme in [
+                self.theme.as_deref(),
+                Some(default),
+                Some("Adwaita"),
+                Some("hicolor"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let base = PathBuf::from("/usr/share/icons").join(theme);
+                let size = if key.side > 22 { 32 } else { 16 };
+                for folder in [
+                    format!("mimetypes/{size}"),
+                    format!("{size}x{size}/mimetypes"),
+                    "scalable/mimetypes".into(),
+                ] {
+                    let path = base.join(folder).join(format!("{mime}.svg"));
+                    let Ok(real) = fs::canonicalize(path) else {
+                        continue;
+                    };
+                    if !real.starts_with("/usr/share/icons")
+                        || !real.is_file()
+                        || real.metadata().ok()?.len() > 131072
+                    {
+                        continue;
+                    }
+                    let svg = fs::read_to_string(real).ok()?;
+                    if svg.contains("href=") || svg.contains("<image") || svg.contains("<!ENTITY") {
+                        continue;
+                    }
+                    let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
+                    let side = gpui::DevicePixels(key.side as i32);
+                    return renderer
+                        .render_parsed(&parsed, gpui::SvgSize::Size(gpui::size(side, side)))
+                        .ok();
+                }
+            }
+            None
+        }
+    }
+}
+#[cfg(windows)]
+fn windows_icon(key: &Key) -> Option<Image> {
+    use windows::{
+        Win32::{
+            Graphics::Gdi::*,
+            Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+            UI::{Shell::*, WindowsAndMessaging::*},
+        },
+        core::HSTRING,
+    };
+    let side = key.side as i32;
+    let name = HSTRING::from(format!("file.{}", key.extension));
+    // SAFETY: USEFILEATTRIBUTES requests the registered type without opening
+    // files. The top-down DIB stays selected until DrawIconEx has finished.
+    unsafe {
+        let mut info = SHFILEINFOW::default();
+        let flags = SHGFI_ICON
+            | SHGFI_USEFILEATTRIBUTES
+            | if side == 16 {
+                SHGFI_SMALLICON
+            } else {
+                SHGFI_LARGEICON
+            };
+        if SHGetFileInfoW(
+            &name,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        ) == 0
+        {
+            return None;
+        }
+        let icon = info.hIcon;
+        let dc = CreateCompatibleDC(None);
+        let mut data = std::ptr::null_mut();
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = side;
+        bmi.bmiHeader.biHeight = -side;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        let mut pixels = None;
+        if !dc.is_invalid()
+            && let Ok(bitmap) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut data, None, 0)
+        {
+            let old = SelectObject(dc, bitmap.into());
+            if !data.is_null() && !old.is_invalid() {
+                let len = (side * side * 4) as usize;
+                std::ptr::write_bytes(data.cast::<u8>(), 0, len);
+                if DrawIconEx(dc, 0, 0, icon, side, side, 0, None, DI_NORMAL).is_ok() {
+                    let _ = GdiFlush();
+                    pixels = Some(std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec());
+                }
+                SelectObject(dc, old);
+            }
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(dc);
+        let _ = DestroyIcon(icon);
+        let buffer = image::RgbaImage::from_raw(key.side, key.side, pixels?)?;
+        Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    }
+}
+
+#[test]
+fn type_keys_never_include_paths() {
+    assert_eq!(extension("folder/文.TXT").as_deref(), Some("txt"));
+    for bad in [
+        "a.",
+        "a.x/../server",
+        "a.exe:stream",
+        "a.\\server",
+        "a.x?url",
+    ] {
+        assert!(extension(bad).is_none());
+    }
+}

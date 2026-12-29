@@ -1,11 +1,12 @@
 mod dialog;
+mod file_icons;
 mod icons;
 mod paint;
 #[cfg(test)]
 mod tests;
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, Ui};
 
 struct Desktop {
@@ -15,7 +16,8 @@ struct Desktop {
     dark: bool,
     language: taba_classic::Language,
     focus: FocusHandle,
-    icons: Vec<Arc<RenderImage>>,
+    icons: icons::Icons,
+    file_icons: file_icons::FileIcons,
     edit: Option<(u64, usize, Entity<InputState>)>,
     title: String,
     startup: Option<std::time::Instant>,
@@ -34,7 +36,8 @@ impl Desktop {
             dark: false,
             language: taba_classic::Language::System,
             focus,
-            icons: icons::icons(cx),
+            file_icons: file_icons::FileIcons::new(cx),
+            icons: icons::Icons::new(cx, false, window.scale_factor()),
             edit: None,
             title: String::new(),
             startup: None,
@@ -128,6 +131,9 @@ impl Desktop {
                         } else {
                             85
                         };
+                        if this.file_icons.poll() {
+                            cx.notify();
+                        }
                         if this.ui.poll() {
                             this.sync(window, cx);
                         }
@@ -163,6 +169,9 @@ impl Desktop {
             .dark(ThemeMode::from(window.appearance()).is_dark());
         let lang = self.ui.prefs.language.current();
         if self.dark != dark || self.language == taba_classic::Language::System {
+            if self.dark != dark {
+                self.icons = icons::Icons::new(cx, dark, window.scale_factor());
+            }
             self.dark = dark;
             Theme::change(
                 if dark {

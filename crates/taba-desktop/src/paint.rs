@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::{Sizable, input::Input as TextBox};
-use taba_classic::{Decoration, Role, Target, Tile};
+use taba_classic::{Cmd, Decoration, Role, Target, Tile};
 #[cfg(windows)]
 const UI_FONT: &str = "Microsoft YaHei UI";
 #[cfg(windows)]
@@ -70,7 +70,56 @@ impl Desktop {
                 .child(TextBox::new(edit).small())
                 .into_any_element();
         }
+        if let Target::Command(
+            cmd @ (Cmd::Back | Cmd::Next | Cmd::Up | Cmd::Refresh | Cmd::History),
+        ) = t.target
+        {
+            let name = cmd.localized(self.language);
+            let tip = format!("{}  {}", name, cmd.displayed_keys(false));
+            return node
+                .id(cmd.id())
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .active(|s| s.bg(rgb(p.pressed)))
+                .tooltip(move |w, c| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c))
+                .child(
+                    img(self.icons.menu[&cmd].clone())
+                        .size(px(16.))
+                        .opacity(if role == Off { 0.45 } else { 1. }),
+                )
+                .into_any_element();
+        }
         match t.decoration {
+            Decoration::Number => {
+                return node
+                    .pr(px(10.))
+                    .justify_end()
+                    .child(t.text.clone())
+                    .into_any_element();
+            }
+            Decoration::MenuEntry(cmd) => {
+                let (label, hint) = t.text.rsplit_once("  ").unwrap_or((&t.text, ""));
+                let images = if role == Active {
+                    &self.icons.active
+                } else {
+                    &self.icons.menu
+                };
+                let label = label.trim_start_matches(['›', '·', ' ']);
+                return node
+                    .cursor_pointer()
+                    .px(px(9.))
+                    .gap(px(8.))
+                    .child(
+                        img(images[&cmd].clone())
+                            .size(px(16.))
+                            .flex_none()
+                            .opacity(if role == Off { 0.5 } else { 1. }),
+                    )
+                    .child(div().min_w_0().flex_1().truncate().child(label.to_owned()))
+                    .child(div().text_size(px(12.)).truncate().child(hint.to_owned()))
+                    .into_any_element();
+            }
             Decoration::Mark {
                 selected,
                 partial,
@@ -102,9 +151,19 @@ impl Desktop {
                     .px(px(5.))
                     .gap(px(6.))
                     .child(
-                        img(self.icons[7 + glyph as usize].clone())
-                            .flex_none()
-                            .size(px(16.)),
+                        img(self
+                            .file_icons
+                            .get(&t.text)
+                            .filter(|_| {
+                                matches!(
+                                    glyph,
+                                    taba_classic::Glyph::File | taba_classic::Glyph::Archive
+                                )
+                            })
+                            .unwrap_or(&self.icons.files[&glyph])
+                            .clone())
+                        .flex_none()
+                        .size(px(16.)),
                     )
                     .child(div().min_w_0().truncate().child(t.text.clone()))
                     .into_any_element();
@@ -242,7 +301,7 @@ impl Desktop {
                 .border_r_1()
                 .border_color(rgb(p.divider))
                 .child(
-                    img(self.icons[i].clone())
+                    img(self.icons.tools[&i].clone())
                         .size(px(32.))
                         .opacity(if disabled { 0.47 } else { 1. }),
                 );
@@ -282,6 +341,9 @@ impl Render for Desktop {
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
         if w != self.scene.w || h != self.scene.h || self.scale != window.scale_factor() {
+            if self.scale != window.scale_factor() {
+                self.icons = icons::Icons::new(cx, self.dark, window.scale_factor());
+            }
             self.scale = window.scale_factor();
             self.ui.capture = None;
             self.ui.last_click = None;
@@ -295,6 +357,7 @@ impl Render for Desktop {
             self.title = title;
         }
         self.scene = Scene::build(&mut self.ui, w, h);
+        self.file_icons.prepare(&self.scene, self.dark, self.scale);
         if !self.ui.is_loading()
             && let Some(start) = self.startup.take()
         {

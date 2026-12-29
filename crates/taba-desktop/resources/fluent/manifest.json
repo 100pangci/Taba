@@ -1,0 +1,186 @@
+{
+  "source": "https://github.com/microsoft/fluentui-system-icons",
+  "commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+  "files": {
+    "third-party/FLUENT-ICONS.txt": {
+      "path": "LICENSE",
+      "sha256": "69bc45dc42b9acb96a69823adbc6ae538374e3c0bde169b855b32c48eaaef52f"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_folder_open_16_regular.svg": {
+      "path": "assets/Folder Open/SVG/ic_fluent_folder_open_16_regular.svg",
+      "sha256": "484d0a09af2d1beac370a342a7df91629f96c38ab547ee9e7b66675d3376b74f"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_open_16_regular.svg": {
+      "path": "assets/Open/SVG/ic_fluent_open_16_regular.svg",
+      "sha256": "5cf368df06b7f2b84899a6b68257770510bd218639d4f77faa9cb015a9551322"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_up_16_regular.svg": {
+      "path": "assets/Arrow Up/SVG/ic_fluent_arrow_up_16_regular.svg",
+      "sha256": "fee36dae4c0ca8fa31940deeacfcd0e93fbd5b40caf213c77ebed8d35c6dabf1"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_left_16_regular.svg": {
+      "path": "assets/Arrow Left/SVG/ic_fluent_arrow_left_16_regular.svg",
+      "sha256": "60d62363274c047c96ce1f4ff9057f84ace2bbd2911686092d8ba4244d1b82bb"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_right_16_regular.svg": {
+      "path": "assets/Arrow Right/SVG/ic_fluent_arrow_right_16_regular.svg",
+      "sha256": "742472cb8601bb1f555394011604c5494ea5601760901bf6d61c17728bd784f2"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_edit_16_regular.svg": {
+      "path": "assets/Edit/SVG/ic_fluent_edit_16_regular.svg",
+      "sha256": "3ffdb0cd6c612e23cd30b91e2d7c148f6b3703725006b876b7c6b1a6e2c8d98a"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_history_16_regular.svg": {
+      "path": "assets/History/SVG/ic_fluent_history_16_regular.svg",
+      "sha256": "02f3c81c36fe70efcff7079167fbc34087bf0b5b218fe0205766905fa6cc5c2e"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_clockwise_16_regular.svg": {
+      "path": "assets/Arrow Clockwise/SVG/ic_fluent_arrow_clockwise_16_regular.svg",
+      "sha256": "67adf8f5e2ac0081bd82e1117645a14de86105b9f07010c071c6ab4c090876f5"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_sign_out_24_regular.svg": {
+      "path": "assets/Sign Out/SVG/ic_fluent_sign_out_24_regular.svg",
+      "sha256": "afa068599e0225204efc23250e25886e26b5173120b62bde43a27d275e7f05fc"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_folder_add_16_regular.svg": {
+      "path": "assets/Folder Add/SVG/ic_fluent_folder_add_16_regular.svg",
+      "sha256": "06a9804d1e6828c74fa30160741223fd0f819abcbc0d22c1faa92fadcb062ae0"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_download_16_regular.svg": {
+      "path": "assets/Arrow Download/SVG/ic_fluent_arrow_download_16_regular.svg",
+      "sha256": "843a60ca44e0ab9e5eacefe8e21cde68a83f56ed3e088921d19ff93ac32d273c"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg": {
+      "path": "assets/Clipboard Checkmark/SVG/ic_fluent_clipboard_checkmark_16_regular.svg",
+      "sha256": "5f178ea86029e38d65ef2b467769de5c476ed34665d3181e045320814c6a5d76"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_eye_16_regular.svg": {
+      "path": "assets/Eye/SVG/ic_fluent_eye_16_regular.svg",
+      "sha256": "127a9466bb1ea78f05e0f8f2a2dba519ef689fc0ea0d08611e555b15f33247e1"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_delete_16_regular.svg": {
+      "path": "assets/Delete/SVG/ic_fluent_delete_16_regular.svg",
+      "sha256": "e125c6cdfbeac97db63733273f37fee408b22cd5d7012dd1fc516e380d64741c"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_search_16_regular.svg": {
+      "path": "assets/Search/SVG/ic_fluent_search_16_regular.svg",
+      "sha256": "ecd3bbdde12dc18e8672317582ac61d9fb4dd4f2755e4279511fd5fa31e60040"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_info_16_regular.svg": {
+      "path": "assets/Info/SVG/ic_fluent_info_16_regular.svg",
+      "sha256": "6eebab59437401c1a57f6232b0d8597d378d64e3ff7107e727054a94f99ada3d"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_folder_search_16_regular.svg": {
+      "path": "assets/Folder Search/SVG/ic_fluent_folder_search_16_regular.svg",
+      "sha256": "03032a0a1c4482c44a611e67b9c128c8d8d26aa4aa9526930a217a6f33793f35"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_more_horizontal_16_regular.svg": {
+      "path": "assets/More Horizontal/SVG/ic_fluent_more_horizontal_16_regular.svg",
+      "sha256": "81855d90e59ad24d898186ee7faf269c0fd2e84474b56194f91ff8300564b766"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_wrench_16_regular.svg": {
+      "path": "assets/Wrench/SVG/ic_fluent_wrench_16_regular.svg",
+      "sha256": "a2a870d6820b9315a7c1ead49d02a48ca30f80251229a67564e6336b5d6af5cc"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_document_bullet_list_16_regular.svg": {
+      "path": "assets/Document Bullet List/SVG/ic_fluent_document_bullet_list_16_regular.svg",
+      "sha256": "ebc9be0eae9685f6af1e70142471a7276948c5336117efbd927465e3abd4d58b"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_checkbox_checked_16_regular.svg": {
+      "path": "assets/Checkbox Checked/SVG/ic_fluent_checkbox_checked_16_regular.svg",
+      "sha256": "ffcecaa30aa30e5f155fdbd123cb3b191a09a97bd3dafb06a7eb1bac0f1d9bd8"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_select_all_on_16_regular.svg": {
+      "path": "assets/Select All On/SVG/ic_fluent_select_all_on_16_regular.svg",
+      "sha256": "7eb05eed3c2f2b2aa35efc5cfc1c9af61088cc1fea8105cb5b28db89ad03640e"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_select_all_off_16_regular.svg": {
+      "path": "assets/Select All Off/SVG/ic_fluent_select_all_off_16_regular.svg",
+      "sha256": "daf7ce36a17a4653b0f3a740ad304dae19056c8c5b8936e308ee9f91cb8d783d"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_checkbox_indeterminate_16_regular.svg": {
+      "path": "assets/Checkbox Indeterminate/SVG/ic_fluent_checkbox_indeterminate_16_regular.svg",
+      "sha256": "2674a5047f488153df746cf4d59695d6250b2a877c4bb23df929f45080e88eb8"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_flag_16_regular.svg": {
+      "path": "assets/Flag/SVG/ic_fluent_flag_16_regular.svg",
+      "sha256": "ba7f311fb33e2c54a643d474a9b8b5e91c9401e5b7807ff624075cefe31f4ada"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_select_object_16_regular.svg": {
+      "path": "assets/Select Object/SVG/ic_fluent_select_object_16_regular.svg",
+      "sha256": "15270655d247442322218451761e559a4f7c91fa44737ba3caf2a45f2633ba2e"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_filter_16_regular.svg": {
+      "path": "assets/Filter/SVG/ic_fluent_filter_16_regular.svg",
+      "sha256": "5be29292bdca3172d1e36aba80a47f00d46984f4b97231e742d4ef7174df8ec5"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_filter_dismiss_16_regular.svg": {
+      "path": "assets/Filter Dismiss/SVG/ic_fluent_filter_dismiss_16_regular.svg",
+      "sha256": "a58ab1928d01ad3e411bb2288cc063d60a92a319455f5615d6bd3500138e1822"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_settings_16_regular.svg": {
+      "path": "assets/Settings/SVG/ic_fluent_settings_16_regular.svg",
+      "sha256": "40ff3be0796d839fcfa2876c9ee4c585260e884bc864aa523c9159a0134c06ba"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_table_settings_16_regular.svg": {
+      "path": "assets/Table Settings/SVG/ic_fluent_table_settings_16_regular.svg",
+      "sha256": "88da33f060499b7a1dc3977b2ab0c567d25b14218ca09427adaf94ead0b228bc"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_reset_24_regular.svg": {
+      "path": "assets/Arrow Reset/SVG/ic_fluent_arrow_reset_24_regular.svg",
+      "sha256": "03ff2ad051f0b215f91b7fb1c9c0bb032dd7c8489ad37ab71f3aeedf73f8d470"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_cursor_16_regular.svg": {
+      "path": "assets/Cursor/SVG/ic_fluent_cursor_16_regular.svg",
+      "sha256": "57dd76bb7dd7fee3ac476c3cbce4cea6a56537b54b71dfe8f1a7e130bf6833d6"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_question_circle_16_regular.svg": {
+      "path": "assets/Question Circle/SVG/ic_fluent_question_circle_16_regular.svg",
+      "sha256": "a0d44ac8f8c012c5850ab0c7b8e23d816008760cd13ccfdee0cdc76cbc7cd9e9"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_folder_add_24_regular.svg": {
+      "path": "assets/Folder Add/SVG/ic_fluent_folder_add_24_regular.svg",
+      "sha256": "8b37f8eab928a9be22413cf96742021047887a72bfdd0e65bd49bd73acaa6d78"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_arrow_download_24_regular.svg": {
+      "path": "assets/Arrow Download/SVG/ic_fluent_arrow_download_24_regular.svg",
+      "sha256": "2749dfd0860188f7de7a573a634f3e37fe8ea4e99aa36fd1559e62d1a8243910"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_checkmark_circle_32_color.svg": {
+      "path": "assets/Checkmark Circle/SVG/ic_fluent_checkmark_circle_32_color.svg",
+      "sha256": "c5fbbabf84a7db3a5eab89aadcb7f6c009a935bf8e58d81b6aed6dc1c39852eb"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_document_text_32_color.svg": {
+      "path": "assets/Document Text/SVG/ic_fluent_document_text_32_color.svg",
+      "sha256": "64e3d2e0006b5789b896d0c04432414ec2a959916436740ea8667f81871722ac"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_delete_24_regular.svg": {
+      "path": "assets/Delete/SVG/ic_fluent_delete_24_regular.svg",
+      "sha256": "0f0769b54d5862f2390ea7e51aab825e5dc10d4fa36da34d1559acc55799be92"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_search_24_regular.svg": {
+      "path": "assets/Search/SVG/ic_fluent_search_24_regular.svg",
+      "sha256": "dc8ec761e8cdc52032b86e15c424716ded96d168970b5b611257253a41484b62"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_info_24_regular.svg": {
+      "path": "assets/Info/SVG/ic_fluent_info_24_regular.svg",
+      "sha256": "ec9891767b25630079faca1b06026cab94eee56129dc1264a40d256aa65911bb"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_folder_16_regular.svg": {
+      "path": "assets/Folder/SVG/ic_fluent_folder_16_regular.svg",
+      "sha256": "562b453e0c75c7172f110af0abec600097aff009cc1c43918ffdc14b16b6c1e2"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_document_24_color.svg": {
+      "path": "assets/Document/SVG/ic_fluent_document_24_color.svg",
+      "sha256": "3219a365c3b637a5ae5f695ee541189236e8780696507e78a811bd3684eee5ee"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_archive_16_regular.svg": {
+      "path": "assets/Archive/SVG/ic_fluent_archive_16_regular.svg",
+      "sha256": "61a1220840f1031e6cf9aef22611ce1ee684c08fc8caddcd0be0c3242831d50a"
+    },
+    "crates/taba-desktop/resources/fluent/ic_fluent_document_lock_24_color.svg": {
+      "path": "assets/Document Lock/SVG/ic_fluent_document_lock_24_color.svg",
+      "sha256": "f47bdc6aa2d5065b1e2851bf489ebe724f9f9b67ffe46f5f2726f81f004258c0"
+    }
+  }
+}
