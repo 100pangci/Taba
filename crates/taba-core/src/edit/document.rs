@@ -132,17 +132,63 @@ pub enum Editor {
 }
 
 #[derive(Debug)]
-pub struct Launch {
+struct Handler {
     program: PathBuf,
-    path: PathBuf,
-    expected: Stamp,
+    identity: Stamp,
+    kind: Document,
     terminal: bool,
 }
-impl Launch {
-    pub fn prepare(path: &Path, editor: &Editor, c: &Control) -> Result<Self> {
+
+impl Handler {
+    fn resolve(path: &Path, editor: &Editor, c: &Control) -> Result<Self> {
+        c.check()?;
+        let kind = Document::hint(path.to_str().ok_or_else(refused)?).ok_or_else(refused)?;
+        let terminal = matches!(editor, Editor::Terminal(_));
+        if terminal && kind != Document::Text {
+            return Err(refused());
+        }
+        let program = match editor {
+            Editor::Default => default_program(path, kind, c)?,
+            Editor::Desktop(p) | Editor::Terminal(p) => explicit_program(p, terminal, kind)?,
+        };
+        let identity = Self::identity(&program)?;
+        c.check()?;
+        Ok(Self {
+            program,
+            identity,
+            kind,
+            terminal,
+        })
+    }
+
+    fn identity(program: &Path) -> Result<Stamp> {
+        if !program.is_absolute() {
+            return Err(unknown());
+        }
+        // Preserve the canonical editor alias (vi vs vim) for argv, but
+        // compare the actual file behind any system-managed alternatives.
+        let actual = program.canonicalize().map_err(|_| unknown())?;
+        let (metadata, identity) = stamped_metadata(&actual).map_err(|_| unknown())?;
+        if !metadata.is_file() {
+            return Err(unknown());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return Err(unknown());
+            }
+        }
+        Ok(identity)
+    }
+
+    fn bind(self, path: &Path, c: &Control) -> Result<Launch> {
         c.check()?;
         let path = normal(path)?;
         let expected = stamp(&path)?;
+        if expected.id == self.identity.id {
+            return Err(refused());
+        }
         let file = open_snapshot(&path, &expected)?;
         #[cfg(target_os = "linux")]
         {
@@ -151,36 +197,69 @@ impl Launch {
                 return Err(refused());
             }
         }
-        let kind = Document::check(path.to_str().ok_or_else(refused)?, file)?;
-        let terminal = matches!(editor, Editor::Terminal(_));
-        if terminal && kind != Document::Text {
+        if Document::check(path.to_str().ok_or_else(refused)?, file)? != self.kind {
             return Err(refused());
         }
-        let program = match editor {
-            Editor::Default => default_program(&path, kind, c)?,
-            Editor::Desktop(p) | Editor::Terminal(p) => explicit_program(p, terminal, kind)?,
-        };
-        if !program.is_absolute() || !program.is_file() || program == path {
-            return Err(unknown());
-        }
         c.check()?;
-        Ok(Self {
-            program,
+        Ok(Launch {
+            handler: self,
             path,
             expected,
-            terminal,
         })
     }
+}
+
+impl Store {
+    /// Resolve a trusted association before creating any persistent plaintext.
+    /// Validation of the actual member bytes is still required before checkout
+    /// is published and once more on the file about to be opened.
+    pub fn prepare_member(
+        &self,
+        a: &Archive,
+        name: &str,
+        password: Option<&str>,
+        editor: &Editor,
+        c: &Control,
+    ) -> Result<(Copy, Launch)> {
+        let handler = Handler::resolve(Path::new(name), editor, c)?;
+        let copy = self.checkout(a, name, password, c)?;
+        let launch = handler
+            .bind(&copy.path(), c)
+            .map_err(|e| copy.launch_error(e))?;
+        Ok((copy, launch))
+    }
+}
+
+impl Copy {
+    pub fn launch_error(&self, error: Error) -> Error {
+        Error::msg(error.code, "edit.launch_failed")
+            .at(self.logical_name())
+            .caused_by(error)
+    }
+}
+
+#[derive(Debug)]
+pub struct Launch {
+    handler: Handler,
+    path: PathBuf,
+    expected: Stamp,
+}
+impl Launch {
+    pub fn prepare(path: &Path, editor: &Editor, c: &Control) -> Result<Self> {
+        Handler::resolve(path, editor, c)?.bind(path, c)
+    }
     pub fn terminal(&self) -> bool {
-        self.terminal
+        self.handler.terminal
     }
     fn command(&self) -> Result<Command> {
-        if stamp(&self.path)? != self.expected {
+        if stamp(&self.path)? != self.expected
+            || Handler::identity(&self.handler.program)? != self.handler.identity
+        {
             return Err(changed());
         }
-        let mut cmd = Command::new(&self.program);
-        let app = self
-            .program
+        let program = &self.handler.program;
+        let mut cmd = Command::new(program);
+        let app = program
             .file_stem()
             .and_then(|p| p.to_str())
             .unwrap_or_default()
@@ -205,14 +284,14 @@ impl Launch {
         }
         // Avoid archive-driven cwd, PATH lookup and editor startup files
         // adjacent to an untrusted document.
-        cmd.current_dir(self.program.parent().ok_or_else(unknown)?)
+        cmd.current_dir(program.parent().ok_or_else(unknown)?)
             .env_remove("VIMINIT")
             .env_remove("EXINIT")
             .arg(&self.path);
         Ok(cmd)
     }
     pub fn desktop(self) -> Result<()> {
-        if self.terminal {
+        if self.terminal() {
             return Err(unknown());
         }
         let mut cmd = self.command()?;
@@ -234,7 +313,7 @@ impl Launch {
     }
     /// Call only after the TUI has ceded input and restored cooked mode.
     pub fn run_terminal(self) -> Result<()> {
-        if !self.terminal {
+        if !self.terminal() {
             return Err(unknown());
         }
         let status = self.command()?.status().map_err(|_| unknown())?;
@@ -414,4 +493,47 @@ fn default_program(_path: &Path, _kind: Document, _c: &Control) -> Result<PathBu
 #[cfg(not(any(windows, target_os = "linux")))]
 fn explicit_program(_path: &Path, _terminal: bool, _kind: Document) -> Result<PathBuf> {
     Err(unknown())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn do_not_open_a_replaced_handler_or_document() {
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("test.txt");
+        let program = work.path().join("stub");
+        fs::write(&path, "doc").unwrap();
+        fs::write(&program, "fixture").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let prepare = || {
+            Handler {
+                program: program.clone(),
+                identity: Handler::identity(&program).unwrap(),
+                kind: Document::Text,
+                terminal: false,
+            }
+            .bind(&path, &Control::default())
+            .unwrap()
+        };
+        // Only inspect argv generation. No fixture is executed.
+        for p in [&path, &program] {
+            let launch = prepare();
+            assert_eq!(
+                launch.command().unwrap().get_args().next(),
+                Some(launch.path.as_os_str())
+            );
+            let current = p.with_extension("backup");
+            fs::rename(p, &current).unwrap();
+            fs::copy(&current, p).unwrap();
+            assert_eq!(launch.command().unwrap_err().code, Code::Changed);
+            fs::remove_file(p).unwrap();
+            fs::rename(current, p).unwrap();
+        }
+    }
 }

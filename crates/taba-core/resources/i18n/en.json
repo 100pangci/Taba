@@ -1162,7 +1162,7 @@
   "edit.extra": "This folder contains other files, possibly editor backups. Review them before discarding.",
   "edit.unsafe": "File type, content or executable permission prevents opening. Try F4 or extract.",
   "edit.handler": "No supported document handler. Use Open with, F4 or extract.",
-  "edit.editor_exit": "The editor exited unsuccessfully. The edit copy was kept.",
+  "edit.editor_exit": "The editor exited unsuccessfully.",
   "cli.edit": "Manage recoverable private edit copies",
   "cli.checkout": "Create a private plaintext copy until explicitly discarded",
   "cli.edit_member": "Full member path in the current archive",
@@ -1232,5 +1232,6 @@
   "task.file_info": "      {description}",
   "batch.issue": "Failed  {source}  ·  {reason}",
   "stage.instructions": "Taba · Temporary work area\r\n\r\nCheck that all Taba jobs have stopped. A running job may still need these files.\r\nAfter an interruption, keep the originals and this folder. Test the archive and verify its contents on a copy.\r\nNumbered files may contain partial data. Files starting with original, restore or saved may be originals or backups.\r\nThe contents may be unencrypted. Do not execute or share them, or add this folder to another archive.\r\nAfter a restart Taba only removes verified, unused browsing copies from its layer cache. Keep transaction backups and edited documents.\r\n",
-  "usage.arguments": "Invalid or missing arguments. Run taba {command} --help."
+  "usage.arguments": "Invalid or missing arguments. Run taba {command} --help.",
+  "edit.launch_failed": "Opening or editing failed. A private plaintext copy remains. Use Ctrl+E to review, save or discard it. {error}"
 }

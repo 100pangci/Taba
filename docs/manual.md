@@ -231,4 +231,6 @@ ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256
 
 用带 pyte 和 python-xlib 的 Python 运行 `scripts/verify_edit_ui.py 程序 输出目录 keyboard`（或 mouse）验证 Vim 和重启。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_editor_gui.py 程序 输出目录 wayland`（或 x11）验证 KWrite。Wayland 路线使用独立 KWin，只有合成器的虚拟显示器使用隔离 Xwayland 输入设备，两个被测应用均没有 DISPLAY。
 
+在独立 KWin 会话中启动 `scripts/verify_handler.py 程序 输出目录 wayland`（或 `x11`）。脚本只在一次性配置中设置不可用的文本关联。默认打开与手动指定不支持的程序均不得调用该关联、改变源包或留下明文编辑副本。如果在副本建立后启动失败，按 Ctrl+E 可另存或明确放弃。
+
 使用同一套隔离桌面执行 `scripts/verify_editor_recovery.py 程序 输出目录 wayland conflict` 和 `rar-export`，另一后端为 `x11`。前者在 KWrite 保存后只终止本次 Taba，在编辑器中再次保存，重启后核对同名同时间外部替换、拒绝覆盖、另存和只读层清理。后者以真实 RAR 包含 ZIP，核对不提供写回、可另存且输入未变。两者均另开 CLI 验证活动浏览层保持有效。

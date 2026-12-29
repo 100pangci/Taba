@@ -9,7 +9,8 @@ pub(super) struct Session {
     monitor: Option<Monitor>,
     pending: std::collections::VecDeque<Arc<edit::Snapshot>>,
     notice: Option<Message>,
-    terminal: Option<edit::Launch>,
+    terminal: Option<Box<edit::Launch>>,
+    terminal_copy: Option<Arc<edit::Copy>>,
 }
 
 #[derive(Clone)]
@@ -50,7 +51,7 @@ pub(super) enum Action {
     Commit(Arc<Archive>, Arc<UpdatePlan>),
 }
 pub(super) enum Event {
-    Launched(Option<Arc<edit::Copy>>, Option<edit::Launch>),
+    Launched(Option<Arc<edit::Copy>>, Option<Box<edit::Launch>>),
     Dialog(Box<Dialog>),
     Updated(Arc<edit::Copy>),
     Discarded(String),
@@ -87,32 +88,33 @@ impl Action {
     ) -> Result<Event> {
         match self {
             Self::Open(origin, editor) => {
-                let copy = match origin {
-                    Origin::Disk(_) => None,
-                    Origin::Member(a, path) => Some(Arc::new(
-                        edit::Store::system()?.checkout(a, path, password, c)?,
-                    )),
+                let (copy, launch) = match origin {
+                    Origin::Disk(path) => (None, edit::Launch::prepare(path, editor, c)?),
+                    Origin::Member(a, path) => {
+                        let (copy, launch) =
+                            edit::Store::system()?.prepare_member(a, path, password, editor, c)?;
+                        (Some(Arc::new(copy)), launch)
+                    }
                     Origin::Saved(item) => {
                         item.file_stamp()?;
-                        Some(item.clone())
+                        let launch = edit::Launch::prepare(&item.path(), editor, c)?;
+                        (Some(item.clone()), launch)
                     }
                 };
-                let path = match origin {
-                    Origin::Disk(p) => p.clone(),
-                    _ => copy
-                        .as_ref()
-                        .ok_or_else(|| Error::option("edit.invalid"))?
-                        .path(),
+                let start = || -> Result<_> {
+                    binding.verify(c)?;
+                    c.check()?;
+                    if launch.terminal() {
+                        Ok(Some(Box::new(launch)))
+                    } else {
+                        launch.desktop()?;
+                        Ok(None)
+                    }
                 };
-                let launch = edit::Launch::prepare(&path, editor, c)?;
-                binding.verify(c)?;
-                c.check()?;
-                let terminal = if launch.terminal() {
-                    Some(launch)
-                } else {
-                    launch.desktop()?;
-                    None
-                };
+                let terminal = start().map_err(|e| match &copy {
+                    Some(item) => item.launch_error(e),
+                    None => e,
+                })?;
                 Ok(Event::Launched(copy, terminal))
             }
             Self::Pending => {
@@ -289,12 +291,16 @@ impl Ui {
         }
     }
     pub fn take_terminal_editor(&mut self) -> Option<edit::Launch> {
-        self.edits.terminal.take()
+        self.edits.terminal.take().map(|launch| *launch)
     }
     pub fn editor_returned(&mut self, result: Result<()>) {
         self.invalidate_input();
+        let saved = self.edits.terminal_copy.take();
         if let Err(e) = result {
-            self.fail(e);
+            self.fail(match saved {
+                Some(item) => item.launch_error(e),
+                None => e,
+            });
         }
         self.dirty = true;
     }
@@ -314,6 +320,7 @@ impl Ui {
                 return;
             }
             Event::Launched(copy, editor) => {
+                self.edits.terminal_copy = editor.as_ref().and(copy.clone());
                 self.edits.terminal = editor;
                 if let Some(copy) = copy {
                     let writable = copy.writable();

@@ -951,6 +951,32 @@ fn durable_editor_replacement_reuse_reopen_rebase_conflict_and_explicit_discard(
     );
 }
 #[test]
+fn unknown_editors_leave_no_plaintext_or_incomplete_checkouts() {
+    let tmp = sandbox();
+    let source = tmp.path().join("sample.txt");
+    let archive = tmp.path().join("files.zip");
+    let c = Control::default();
+    fs::write(&source, "document").unwrap();
+    create(&archive, &[source], &CreateOptions::default(), &c).unwrap();
+    let before = fs::read(&archive).unwrap();
+    let a = list(&archive, None, &c).unwrap();
+    let store = edit::Store::open(&tmp.path().join("edits")).unwrap();
+    for editor in [
+        edit::Editor::Desktop("not-a-viewer".into()),
+        edit::Editor::Terminal("vim --help".into()),
+    ] {
+        let err = store
+            .prepare_member(&a, "sample.txt", None, &editor, &c)
+            .unwrap_err();
+        assert_eq!(err.code, Code::Unsupported);
+        let saved = store.inventory(&c).unwrap();
+        assert!(saved.copies.is_empty() && saved.damaged.is_empty());
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(), 0);
+    }
+    assert_eq!(fs::read(archive).unwrap(), before);
+}
+
+#[test]
 fn reject_executables_and_disguised_documents_before_launch_or_retention() {
     let root = sandbox();
     let dir = root.path();
