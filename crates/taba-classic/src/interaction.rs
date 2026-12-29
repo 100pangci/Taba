@@ -1108,7 +1108,9 @@ impl Ui {
             }
             return;
         }
-        if self.terminal && k == "f10" {
+        if self.terminal && k == "f10" && self.menu.is_none() && self.dialogs.is_empty() {
+            // F10 must not close the app while a menu is open or a form is
+            // waiting for an answer. The list shortcut "q" behaves the same.
             self.request_exit();
             return;
         }
@@ -1219,7 +1221,12 @@ impl Ui {
             }
             return;
         }
-        if let Some(command) = COMMANDS.iter().find(|cmd| cmd.keys().contains(&k)) {
+        // A chord the carrier cannot honor stays silent. The desktop has no
+        // mouse capture, so Ctrl+G must not answer with an error either.
+        if let Some(command) = COMMANDS
+            .iter()
+            .find(|cmd| cmd.keys().contains(&k) && !(**cmd == Cmd::Mouse && !self.terminal))
+        {
             self.execute(*command);
             return;
         }

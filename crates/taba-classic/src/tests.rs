@@ -830,6 +830,92 @@ fn basic_context_targets_a_single_item_but_toolbar_keeps_no_mark_default() {
     }
 }
 #[test]
+fn the_context_menu_states_its_scope_and_one_shortcut() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        ui.browser.toggle(1);
+        ui.browser.toggle(2);
+        ui.execute(Cmd::Actions);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(ui.context_scope().as_deref(), Some("已选 2 项"));
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Extract), "解压到（2 项）");
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Delete), "删除（2 项）");
+        // The main menu keeps its plain labels.
+        assert_eq!(ui.menu_label(Menu::Main(1), Cmd::Extract), "解压到");
+        // One chord is shown. The aliases stay bound.
+        assert_eq!(Cmd::Extract.displayed_keys(terminal), "F6");
+        assert!(Cmd::Extract.keys().contains(&"alt-e"));
+        let scene = frame(&mut ui);
+        let item = scene
+            .tiles
+            .iter()
+            .find(|t| t.target == Target::MenuItem(1))
+            .expect("the extract entry");
+        assert!(item.text.contains("解压到（2 项）"), "{}", item.text);
+        assert!(item.text.contains("F6"), "{}", item.text);
+        assert!(!item.text.contains("Alt+E"), "{}", item.text);
+        let status = scene
+            .tiles
+            .iter()
+            .find(|t| t.text.contains("关闭菜单"))
+            .expect("the popup footer");
+        assert!(status.text.contains("已选 2 项"), "{}", status.text);
+    }
+}
+#[test]
+fn an_unmarked_context_menu_names_the_row_under_the_cursor() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        ui.browser.cursor(1, false);
+        let name = ui.browser.row().unwrap().id.clone();
+        ui.execute(Cmd::Actions);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(ui.context_scope().as_deref(), Some(name.as_str()));
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Extract), "解压到（1 项）");
+    }
+}
+#[test]
+fn terminal_f10_never_leaves_an_open_menu_or_form() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    ui.browser.cursor(1, false);
+    ui.execute(Cmd::Actions);
+    assert!(ui.menu.is_some());
+    keys(&mut ui, "f10");
+    assert!(!ui.exit, "F10 closed the app with an open menu");
+    assert!(ui.menu.is_some(), "F10 closed the menu instead of the app");
+    keys(&mut ui, "escape");
+    ui.execute(Cmd::Add);
+    assert!(!ui.dialogs.is_empty());
+    keys(&mut ui, "f10");
+    assert!(!ui.exit, "F10 closed the app with an open form");
+    ui.close_dialog();
+    keys(&mut ui, "f10");
+    assert!(ui.exit);
+}
+#[test]
+fn a_chord_the_carrier_cannot_honor_stays_silent() {
+    let root = sandbox();
+    let mut ui = run(root.path(), false);
+    keys(&mut ui, "ctrl-g");
+    assert!(ui.menu.is_none());
+    assert!(ui.message.is_empty(), "{}", ui.message);
+    let mut ui = run(root.path(), true);
+    keys(&mut ui, "ctrl-g");
+    assert!(!ui.message.is_empty());
+}
+#[test]
+fn the_context_menu_closes_with_the_window() {
+    let root = sandbox();
+    let mut ui = x64(root.path(), false);
+    ui.execute(Cmd::Actions);
+    assert!(ui.menu.is_some());
+    ui.focus_lost();
+    assert!(ui.menu.is_none());
+}
+#[test]
 fn submitted_paths_are_bound_to_the_open_form() {
     let tmp = sandbox();
     for terminal in [false, true] {
@@ -1237,14 +1323,14 @@ fn footer_keys_are_bound_clickable_and_explain_disabled_commands() {
         frame(&mut desktop)
             .tiles
             .iter()
-            .any(|t| t.role == Role::Hint && t.text.contains("Alt+A 添加"))
+            .any(|t| t.role == Role::Hint && t.text.contains("F2 添加"))
     );
     focus(&mut desktop, "打印机驱动.zip");
     assert!(
         frame(&mut desktop)
             .tiles
             .iter()
-            .any(|t| t.role == Role::Hint && t.text.contains("Alt+E 解压到"))
+            .any(|t| t.role == Role::Hint && t.text.contains("F6 解压到"))
     );
 }
 

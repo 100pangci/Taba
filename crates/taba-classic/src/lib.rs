@@ -515,6 +515,9 @@ impl Ui {
     pub fn focus_lost(&mut self) {
         self.capture = None;
         self.last_click = None;
+        // An open menu belongs to the window that lost the focus. Keeping it
+        // on screen would leave a stale overlay above the next window.
+        self.close_menu();
         self.conceal();
     }
     pub(crate) fn conceal(&mut self) {

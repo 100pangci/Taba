@@ -202,13 +202,7 @@ impl Harness<'_> {
         self.settle();
     }
     fn context(&mut self, target: Target, cmd: Cmd) {
-        self.note_pointer();
-        let p = self.at(target);
-        self.cx
-            .simulate_mouse_down(p, MouseButton::Right, Modifiers::default());
-        self.cx
-            .simulate_mouse_up(p, MouseButton::Right, Modifiers::default());
-        self.tick();
+        self.open_context(target);
         let index = self.inspect(|v| {
             assert_eq!(v.ui.menu, Some(Menu::Context));
             v.ui.commands(Menu::Context)
@@ -217,6 +211,15 @@ impl Harness<'_> {
                 .unwrap()
         });
         self.click(Target::MenuItem(index));
+    }
+    fn open_context(&mut self, target: Target) {
+        self.note_pointer();
+        let p = self.at(target);
+        self.cx
+            .simulate_mouse_down(p, MouseButton::Right, Modifiers::default());
+        self.cx
+            .simulate_mouse_up(p, MouseButton::Right, Modifiers::default());
+        self.tick();
     }
     fn folder(&mut self) {
         self.choose_output(std::path::absolute(self.temp.path().join("输出")).unwrap())
@@ -1059,6 +1062,81 @@ fn pointer_menus_and_recovery(cx: &mut TestAppContext) {
 #[gpui::test]
 fn keyboard_menus_and_recovery(cx: &mut TestAppContext) {
     menu_and_edit(cx, false)
+}
+
+#[gpui::test]
+fn desktop_context_menu_states_its_scope(cx: &mut TestAppContext) {
+    let mut h = harness(cx, 1000., 660.);
+    h.single_route(true, "context_scope");
+    for path in ["打印机驱动.zip", "Drivers", "Drivers/x64"] {
+        h.enter(true, path);
+    }
+    let row = h
+        .inspect(|v| v.ui.browser.view.pos("Drivers/x64/打印机.cat"))
+        .unwrap();
+    h.mark(true, "Drivers/x64/打印机.cat");
+    h.mark(true, "Drivers/x64/说明.txt");
+    // A marked row keeps the selection of the menu.
+    h.open_context(Target::Row(row));
+    assert_eq!(h.inspect(|v| v.ui.menu), Some(Menu::Context));
+    assert_eq!(
+        h.inspect(|v| v.ui.context_scope()),
+        Some("已选 2 项".to_owned())
+    );
+    let tiles = h.inspect(|v| {
+        v.scene
+            .tiles
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        tiles.iter().any(|t| t.contains("解压到（2 项）")),
+        "{tiles:?}"
+    );
+    assert!(tiles.iter().any(|t| t.contains("已选 2 项")), "{tiles:?}");
+    assert!(tiles.iter().any(|t| t.contains("F6")), "{tiles:?}");
+    // The extract entry shows one chord. (Alt+Enter of Info is another item.)
+    assert!(
+        tiles
+            .iter()
+            .all(|t| !t.contains("解压到（2 项）  F6  Alt+E")),
+        "{tiles:?}"
+    );
+    // The entry still runs from the menu.
+    let index = h.inspect(|v| {
+        v.ui
+            .commands(Menu::Context)
+            .iter()
+            .position(|&c| c == Cmd::Extract)
+            .unwrap()
+    });
+    h.click(Target::MenuItem(index));
+    h.title("解压到");
+}
+
+#[gpui::test]
+fn desktop_context_menu_runs_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut h = harness(cx, 1000., 660.);
+    h.single_route(false, "context_keys");
+    for path in ["打印机驱动.zip", "Drivers", "Drivers/x64"] {
+        h.enter(false, path);
+    }
+    h.key("down shift-f10");
+    assert_eq!(h.inspect(|v| v.ui.menu), Some(Menu::Context));
+    let tiles = h.inspect(|v| {
+        v.scene
+            .tiles
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        tiles.iter().any(|t| t.contains("解压到（1 项）")),
+        "{tiles:?}"
+    );
+    h.key("down enter");
+    h.title("解压到");
 }
 
 fn overwrite_dialog(cx: &mut TestAppContext, mouse: bool) {

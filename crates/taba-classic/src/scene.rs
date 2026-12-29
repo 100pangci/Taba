@@ -803,9 +803,9 @@ impl Scene {
                 .unwrap_or(Cmd::Help);
             format!(
                 "双击打开    Space 标记    右击操作    {} {}    {} 上一级",
-                action.hint().split(" / ").next().unwrap_or(""),
+                action.displayed_keys(self.terminal),
                 action.label(),
-                Cmd::Up.hint()
+                Cmd::Up.displayed_keys(self.terminal)
             )
         };
         self.put(
@@ -871,11 +871,10 @@ impl Scene {
         let x = x.clamp(0, (self.w - w).max(0));
         let y = y.clamp(0, (self.h - h).max(0));
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
-        let batch = ui.batch_targets();
-        let scan = batch.as_ref().is_some_and(|p| p.len() == 1);
         for (i, cmd) in commands.iter().enumerate() {
             let why = ui.reason(*cmd);
             let hot = i == ui.menu_item;
+            let hint = cmd.displayed_keys(self.terminal);
             let label = format!(
                 "{} {}  {}",
                 match (hot, *cmd == Cmd::Mouse && ui.mouse, why.is_some()) {
@@ -886,14 +885,8 @@ impl Scene {
                     (_, _, true) => "·",
                     _ => " ",
                 },
-                match cmd {
-                    Cmd::Extract if scan => "扫描目录中的压缩包并解压",
-                    Cmd::Test if scan => "扫描目录中的压缩包并测试",
-                    Cmd::Extract if batch.is_some() => "批量解压到",
-                    Cmd::Test if batch.is_some() => "批量测试",
-                    _ => cmd.label(),
-                },
-                why.as_deref().unwrap_or(cmd.displayed_keys(self.terminal))
+                ui.menu_label(menu, *cmd),
+                why.as_deref().unwrap_or(&hint)
             );
             self.put(
                 x,
@@ -912,16 +905,16 @@ impl Scene {
                 false,
             );
         }
-        self.put(
-            x,
-            y + h - r,
-            w,
-            r,
-            Role::Status,
-            " 关闭菜单",
-            Target::Popup,
-            true,
-        );
+        // The footer of the popup states what the menu works on, so the scope
+        // is never left to the label of a single entry.
+        let status = match menu {
+            Menu::Context => match ui.context_scope() {
+                Some(scope) => format!(" 关闭菜单 · {scope}"),
+                None => " 关闭菜单".into(),
+            },
+            _ => " 关闭菜单".into(),
+        };
+        self.put(x, y + h - r, w, r, Role::Status, status, Target::Popup, true);
     }
     fn dialog(&mut self, ui: &mut Ui) {
         let progress = match ui.dialogs.last().map(|d| &d.sheet) {

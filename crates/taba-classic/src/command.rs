@@ -32,7 +32,7 @@ commands! {
     Find,"查找",1,"Ctrl+F / F3",["ctrl-f","f3"];
     Info,"信息",1,"Alt+Enter",["alt-enter"];
     Locate,"定位所在目录",1,"",[];
-    Actions,"操作菜单",1,"Shift+F10",["shift-f10","menu","contextmenu"];
+    Actions,"操作菜单",1,"Shift+F10",["shift-f10","menu"];
     Tasks,"任务列表",2,"F8",["f8"];
     Select,"切换标记",2,"Space",["space"];
     All,"全选",2,"Ctrl+A",["ctrl-a"];
@@ -50,11 +50,21 @@ commands! {
     About,"关于 Taba",4,"",[];
 }
 impl Cmd {
-    pub fn displayed_keys(self, terminal: bool) -> &'static str {
+    /// The chord the interface shows. A function key wins because it works on
+    /// every carrier. The other aliases stay bound, but repeating them in the
+    /// menus, the footer and the help list only adds noise.
+    pub fn primary_key(self) -> Option<&'static str> {
+        let keys = self.keys();
+        keys.iter()
+            .copied()
+            .find(|k| k.len() == 2 && k.starts_with('f'))
+            .or_else(|| keys.first().copied())
+    }
+    pub fn displayed_keys(self, terminal: bool) -> String {
         match (self, terminal) {
-            (Self::Exit, true) => "F10 / q",
-            (Self::Exit, false) => "Alt+F4",
-            _ => self.hint(),
+            (Self::Exit, true) => "F10 / q".into(),
+            (Self::Exit, false) => "Alt+F4".into(),
+            _ => self.primary_key().map(chord_label).unwrap_or_default(),
         }
     }
     pub fn footer(self) -> String {
@@ -63,12 +73,56 @@ impl Cmd {
             Self::Tasks => "任务",
             _ => self.label(),
         };
-        let key = self
-            .displayed_keys(true)
-            .split(" / ")
-            .find(|k| k.starts_with('F'))
-            .unwrap_or("");
+        let keys = self.displayed_keys(true);
+        let key = keys.split(" / ").find(|k| k.starts_with('F')).unwrap_or("");
         format!("{key} {label}")
+    }
+}
+
+/// Turn a stored chord into the label the user reads.
+fn chord_label(chord: &str) -> String {
+    let mut label = String::new();
+    let mut key = chord;
+    while let Some((modifier, rest)) = key.split_once('-') {
+        let text = match modifier {
+            "ctrl" => "Ctrl+",
+            "alt" => "Alt+",
+            "shift" => "Shift+",
+            _ => break,
+        };
+        label.push_str(text);
+        key = rest;
+    }
+    label.push_str(&match key {
+        "left" => "←".to_owned(),
+        "right" => "→".to_owned(),
+        "up" => "↑".to_owned(),
+        "down" => "↓".to_owned(),
+        "space" => "Space".to_owned(),
+        "enter" => "Enter".to_owned(),
+        "delete" => "Delete".to_owned(),
+        "backspace" => "Backspace".to_owned(),
+        "escape" => "Esc".to_owned(),
+        "tab" => "Tab".to_owned(),
+        "menu" => "Menu".to_owned(),
+        other if other.len() == 1 => other.to_ascii_uppercase(),
+        other if other.len() > 1
+            && other.starts_with('f')
+            && other[1..].chars().all(|c| c.is_ascii_digit()) =>
+        {
+            other.to_ascii_uppercase()
+        }
+        other => other.to_owned(),
+    });
+    label
+}
+
+/// Add the scope of a selection based command to its label.
+fn scoped(name: &'static str, count: usize, unit: &str) -> String {
+    if count == 0 {
+        name.into()
+    } else {
+        format!("{name}（{count} {unit}）")
     }
 }
 pub const FOOTER: [Cmd; 8] = [
@@ -112,6 +166,46 @@ impl Ui {
             ],
             Menu::Blank => vec![Up, Refresh, Open, Find, Layout, Tasks, Settings, Help],
             Menu::More => TOOLBAR.to_vec(),
+        }
+    }
+    /// A short description of what an open context menu acts on.
+    pub fn context_scope(&self) -> Option<String> {
+        let b = &self.browser;
+        match b.pos.marked.len() {
+            0 => b.row().map(|r| r.id.clone()),
+            1 => b.pos.marked.iter().next().cloned(),
+            n => Some(format!("已选 {n} 项")),
+        }
+    }
+    /// The label of a menu entry. The context menu states the scope of the
+    /// selection based commands, so a click never touches more entries than
+    /// the label admits.
+    pub fn menu_label(&self, menu: Menu, cmd: Cmd) -> String {
+        let b = &self.browser;
+        let batch = self.batch_targets();
+        let scan = batch.as_ref().is_some_and(|p| p.len() == 1);
+        let name = match cmd {
+            Cmd::Extract if scan => "扫描目录中的压缩包并解压",
+            Cmd::Test if scan => "扫描目录中的压缩包并测试",
+            Cmd::Extract if batch.is_some() => "批量解压到",
+            Cmd::Test if batch.is_some() => "批量测试",
+            _ => cmd.label(),
+        };
+        if menu != Menu::Context {
+            return name.into();
+        }
+        // The context menu works on the marked entries. A single marked row
+        // counts as one, an unmarked cursor row is the fallback scope.
+        let n = if b.pos.marked.is_empty() {
+            usize::from(b.row().is_some())
+        } else {
+            b.pos.marked.len()
+        };
+        match cmd {
+            Cmd::Extract | Cmd::Delete if b.archive().is_some() => scoped(name, n, "项"),
+            Cmd::Add => scoped(name, n, "个来源"),
+            Cmd::Extract | Cmd::Test if n > 1 => scoped(name, n, "个压缩包"),
+            _ => name.into(),
         }
     }
     pub fn reason(&self, cmd: Cmd) -> Option<String> {
