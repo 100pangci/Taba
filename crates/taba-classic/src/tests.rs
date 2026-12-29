@@ -1005,6 +1005,40 @@ fn context_menu_hides_commands_that_cannot_run_for_its_target() {
     }
 }
 #[test]
+fn archive_write_actions_follow_the_listing_snapshot_and_refresh() {
+    let root = sandbox();
+    let source = root.path().join("打印机驱动.zip");
+    for terminal in [true, false] {
+        let mut ui = run(&source, terminal);
+        ui.enable_file_transfers();
+        ui.execute(Cmd::All);
+        assert!(ui.reason(Cmd::Append).is_none());
+        let alias = root.path().join("alias.zip");
+        fs::hard_link(&source, &alias).unwrap();
+        // No new filesystem calls merely to expand a menu.
+        assert!(ui.reason(Cmd::Append).is_none());
+        ui.execute(Cmd::Refresh);
+        settle(&mut ui);
+        ui.execute(Cmd::All);
+        assert_eq!(
+            ui.browser.view.catalog.update_block,
+            Some("update.permissions")
+        );
+        for cmd in [Cmd::Append, Cmd::Delete, Cmd::PasteFiles] {
+            assert!(ui.reason(cmd).is_some(), "{cmd:?}");
+            assert!(!ui.commands(Menu::Context).contains(&cmd));
+        }
+        assert!(!ui.can_receive_files(DropZone::Append));
+        assert!(ui.commands(Menu::Context).contains(&Cmd::Extract));
+        fs::remove_file(&alias).unwrap();
+        ui.execute(Cmd::Refresh);
+        settle(&mut ui);
+        assert!(ui.can_receive_files(DropZone::Append));
+        assert!(ui.commands(Menu::Context).contains(&Cmd::Append));
+    }
+}
+
+#[test]
 fn an_unmarked_context_menu_names_the_row_under_the_cursor() {
     let root = sandbox();
     for terminal in [false, true] {

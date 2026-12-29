@@ -1,5 +1,24 @@
 use super::*;
 
+#[cfg(windows)]
+pub(crate) fn permissions(file: &File, path: &Path) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the caller pins this regular file and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(Error::io(std::io::Error::last_os_error(), path));
+    }
+    if info.nNumberOfLinks != 1
+        || info.dwFileAttributes
+            & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ENCRYPTED)
+            != 0
+    {
+        return Err(Error::msg(Code::ReadOnly, "update.permissions").at(path));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn permissions(file: &File, path: &Path) -> Result<()> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};

@@ -245,8 +245,8 @@ impl Store {
             return Err(Error::msg(Code::Unsupported, "edit.unsafe").at(path));
         }
         let len = e.size.filter(|n| *n <= LIMIT).ok_or_else(limit)?;
-        // The inexpensive catalog flag is only a hint. Before offering
-        // write-back, check record layout, source access, and every ancestor.
+        // The catalog flag is a snapshot. Before offering write-back,
+        // check record layout, source access, and every ancestor again.
         // Loss of this source identity must also stop read-only checkout.
         let read_only = match a.writable(c) {
             Ok(()) => false,

@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 mod verify;
+#[cfg(windows)]
+pub(crate) use verify::permissions;
 #[cfg(target_os = "linux")]
 pub(crate) use verify::{check_permissions, preserve_mode};
 mod zip;
@@ -81,25 +83,76 @@ impl Archive {
         }
     }
 
-    pub(crate) fn writable(&self, c: &Control) -> Result<()> {
-        if let Some(reason) = self.update_block() {
-            return Err(Error::msg(Code::ReadOnly, reason).at(self.logical_name()));
-        }
-        self.check_source_with(c)?;
-        let mut layer = Some(self);
-        while let Some(a) = layer {
-            extract::check_index(a, Some(c))?;
+    /// The leaf index has already been checked by the catalog or caller.
+    /// Both nested edits and entry removal must understand the old layout.
+    pub(crate) fn check_layout(&self, c: &Control) -> Result<()> {
+        let mut a = self;
+        loop {
+            c.check()?;
             if !engine_support().can_create(a.format) {
                 return Err(Error::msg(Code::ReadOnly, "update.format").at(a.logical_name()));
             }
             if a.format == Format::Zip {
                 zip::check(a, c).map_err(|e| e.at(a.logical_name()))?;
             }
-            layer = a.parent.as_deref();
+            let Some(parent) = a.parent.as_deref() else {
+                return Ok(());
+            };
+            extract::check_index(parent, Some(c))?;
+            a = parent;
         }
+    }
+
+    /// Only the listing worker calls this. Do not open for write, take
+    /// leases or create a test file just because someone is browsing.
+    pub(crate) fn catalog_restriction(&self, c: &Control) -> Result<Option<&'static str>> {
+        let inspect = || -> Result<()> {
+            self.check_source_with(c)?;
+            let _guard = self.checked_directory()?;
+            let file = open_snapshot(&self.path, &self.stamps[0])?;
+            #[cfg(any(target_os = "linux", windows))]
+            verify::permissions(&file, &self.path)?;
+            drop(file);
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::fd::AsRawFd;
+                // SAFETY: the directory is pinned and the path is a C literal.
+                if unsafe {
+                    libc::faccessat(
+                        _guard.leaf().as_raw_fd(),
+                        c".".as_ptr(),
+                        libc::W_OK | libc::X_OK,
+                        libc::AT_EACCESS,
+                    )
+                } != 0
+                {
+                    return Err(Error::msg(Code::ReadOnly, "update.permissions"));
+                }
+            }
+            self.check_layout(c)?;
+            self.check_source_with(c)
+        };
+        match inspect() {
+            Ok(()) => Ok(None),
+            Err(err) => match err.code {
+                Code::Cancelled | Code::Changed => Err(err),
+                Code::Ambiguous | Code::UnsafePath => Ok(Some("extract.ambiguity")),
+                Code::ReadOnly => Ok(Some(err.diagnostic.map_or("model.readonly", |d| d.id))),
+                _ => Ok(Some("model.readonly")),
+            },
+        }
+    }
+
+    pub(crate) fn writable(&self, c: &Control) -> Result<()> {
+        if let Some(reason) = self.update_block() {
+            return Err(Error::msg(Code::ReadOnly, reason).at(self.logical_name()));
+        }
+        self.check_source_with(c)?;
+        extract::check_index(self, Some(c))?;
+        self.check_layout(c)?;
         self.checked_directory()?;
         let original = read_for_replacement(&self.path, &self.stamps[0])?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         verify::permissions(&original, &self.path)?;
         drop(original);
         Ok(())
@@ -373,6 +426,8 @@ impl UpdatePlan {
             c.begin("stage.original", None)?;
             let wanted = hash_open(&tmp.open_owned(&candidate, false)?, c)?;
             let original = read_for_replacement(source, &self.stamp)?;
+            #[cfg(windows)]
+            verify::permissions(&original, source)?;
             if hash_open(&original, c)? != self.digest {
                 return Err(changed(source));
             }

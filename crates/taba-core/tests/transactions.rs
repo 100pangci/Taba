@@ -332,6 +332,115 @@ fn remove_first(a: &Archive) -> DeleteRequest {
     .unwrap()
 }
 
+fn unknown_extra() -> Vec<u8> {
+    // Insert a legal vendor field on the last central header only.
+    let mut bytes = include_bytes!("data/打印机驱动.zip").to_vec();
+    let eocd = bytes.len() - 22;
+    assert_eq!(&bytes[eocd..eocd + 4], b"PK\x05\x06");
+    let last = bytes.windows(4).rposition(|n| n == b"PK\x01\x02").unwrap();
+    assert_eq!(&bytes[last + 30..last + 34], &[0; 4]);
+    let old = u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap());
+    let field = b"\x37\x13\x02\x00ab";
+    bytes[last + 30..last + 32].copy_from_slice(&(field.len() as u16).to_le_bytes());
+    bytes[eocd + 12..eocd + 16].copy_from_slice(&(old + field.len() as u32).to_le_bytes());
+    bytes.splice(eocd..eocd, field.iter().copied());
+    bytes
+}
+
+#[test]
+fn catalog_blocks_edits_for_unpreservable_zip_metadata_before_activation() {
+    let dir = sandbox();
+    let path = dir.path().join("opaque.zip");
+    let before = unknown_extra();
+    fs::write(&path, &before).unwrap();
+    let c = Control::default();
+    let cat = Catalog::read(&path, None, &c).unwrap();
+    let archive = cat.archive.as_ref().unwrap();
+    test(archive, None, &c).unwrap();
+    assert_eq!(cat.update_block, Some("update.zip"));
+    assert_eq!(cat.delete_block, Some("update.zip"));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn a_hidden_block_on_a_renamed_outer_zip_blocks_even_a_writable_inner_zip() {
+    let dir = sandbox();
+    let leaf = dir.path().join("inner.zip");
+    fs::copy("tests/data/打印机驱动.zip", &leaf).unwrap();
+    let outer = dir.path().join("outer.zip");
+    create(
+        &outer,
+        &[leaf],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let mut place = Place::disk(&outer);
+    place.chain.push("inner.zip".into());
+    let open = || Catalog::navigate(&place, None, None, &Control::default()).unwrap();
+    assert!(open().update_block.is_none());
+    // Inert stand-in for an opaque record between data and the directory.
+    // The decoder still opens the outer ZIP and its contents independently.
+    let mut bytes = fs::read(&outer).unwrap();
+    let end = bytes.len() - 22;
+    assert_eq!(&bytes[end..end + 4], b"PK\x05\x06");
+    let start = u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap());
+    let gap = b"unrecognized block";
+    bytes[end + 16..end + 20].copy_from_slice(&(start + gap.len() as u32).to_le_bytes());
+    bytes.splice(start as usize..start as usize, gap.iter().copied());
+    fs::write(&outer, &bytes).unwrap();
+    let cat = open();
+    assert!(cat.update_block.is_some());
+    assert!(cat.delete_block.is_some());
+    test(cat.archive.as_ref().unwrap(), None, &Control::default()).unwrap();
+    assert_eq!(fs::read(outer).unwrap(), bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_readable_zip_under_a_non_writable_directory_only_offers_read_operations() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = sandbox();
+    let path = dir.path().join("readable.zip");
+    fs::copy("tests/data/打印机驱动.zip", &path).unwrap();
+    let mode = dir.path().metadata().unwrap().permissions();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    // Root can still write here, so compare the actual effective permissions.
+    let denied = File::create_new(dir.path().join("probe")).is_err();
+    let read = Catalog::read(&path, None, &Control::default());
+    fs::set_permissions(dir.path(), mode).unwrap();
+    let cat = read.unwrap();
+    assert_eq!(cat.update_block.is_some(), denied);
+    assert_eq!(cat.delete_block.is_some(), denied);
+    assert!(!cat.rows.is_empty());
+}
+
+#[test]
+fn deletion_never_silently_discards_unknown_zip_metadata() {
+    let dir = sandbox();
+    let path = dir.path().join("opaque.zip");
+    let before = unknown_extra();
+    fs::write(&path, &before).unwrap();
+    let c = Control::default();
+    let a = list(&path, None, &c).unwrap();
+    let result = DeleteRequest::prepare_with_control(
+        &a,
+        Selection {
+            base: String::new(),
+            entries: vec![a.entries[0].path.clone()],
+        },
+        &c,
+    )
+    .and_then(|request| delete(&a, &request, &c));
+    let after = fs::read(path).unwrap();
+    assert!(
+        after.windows(6).any(|n| n == b"\x37\x13\x02\x00ab"),
+        "lost vendor field"
+    );
+    assert_eq!(result.unwrap_err().code, Code::ReadOnly);
+    assert_eq!(after, before);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn deletion_preserves_archive_permissions_and_refuses_aliases() {

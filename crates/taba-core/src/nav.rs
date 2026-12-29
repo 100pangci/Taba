@@ -378,6 +378,13 @@ impl Catalog {
         }
         cat.delete_block = a.delete_block();
         cat.update_block = a.update_block();
+        if cat.unsafe_reason.is_none()
+            && (cat.update_block.is_none() || cat.delete_block.is_none())
+            && let Some(reason) = a.catalog_restriction(c)?
+        {
+            cat.update_block.get_or_insert(reason);
+            cat.delete_block.get_or_insert(reason);
+        }
         cat.archive = Some(a);
         cat.finish(c)
     }

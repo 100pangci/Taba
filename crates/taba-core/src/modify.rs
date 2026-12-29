@@ -29,6 +29,7 @@ impl DeleteRequest {
             return Err(Error::option("modify.selection"));
         }
         extract::check_index(a, Some(c))?;
+        a.check_layout(c)?;
         let mut indices = Vec::new();
         extract::visit_selection(a, &selection, Some(c), |index, _| indices.push(index))?;
         if indices.is_empty() || indices.len() >= a.entries.len() {
@@ -199,6 +200,8 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         // Keep the verified object open through publication. On Linux the
         // exchange rechecks bytes and writers on the displaced inode.
         let original = read_for_replacement(source, stamps)?;
+        #[cfg(windows)]
+        update::permissions(&original, source)?;
         if hash_open(&original, c)? != digest {
             return Err(Error::msg(Code::Changed, "modify.checksum").at(source));
         }
