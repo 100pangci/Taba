@@ -430,7 +430,9 @@ pub(crate) fn list_parts(
         entries: index.entries,
         header_encrypted: index.headers,
         warnings: index.warnings,
-        metadata_lock: index.metadata_lock || index.comments || index.solid,
+        // Retaining members of a solid 7z remains supported by the SDK.
+        // Replacing or appending in a solid block has separate constraints.
+        metadata_lock: index.metadata_lock || index.comments,
         protected: index.metadata_lock || (index.comments && format != Format::Zip),
         solid: index.solid,
         directory_id,
