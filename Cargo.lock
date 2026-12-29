@@ -7346,13 +7346,17 @@ dependencies = [
  "gpui-kit",
  "gpui_platform_windows",
  "image",
+ "libc",
  "raw-window-handle",
  "roxmltree",
  "sha2",
  "taba-classic",
  "taba-core",
  "tempfile",
+ "wayland-client",
  "windows 0.101.0",
+ "windows-core 0.101.0",
+ "x11rb",
 ]
 
 [[package]]

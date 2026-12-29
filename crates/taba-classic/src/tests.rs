@@ -602,7 +602,16 @@ fn modal_refresh_does_not_lose_click_or_allow_click_through() {
         let s = frame(&mut v);
         let (x, y) = point(&s, &Target::Button(Button::Ok));
         v.pointer(&s, x, y, Pointer::Left, Mods::default());
-        settle(&mut v);
+        let started = Instant::now();
+        while v.is_loading() {
+            v.dirty = false;
+            let redraw = v.poll();
+            if !v.is_loading() {
+                assert!(redraw, "finished listing under modal must redraw");
+            }
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
         let s = frame(&mut v);
         v.pointer(&s, x, y, Pointer::Up, Mods::default());
         assert!(v.dialogs.is_empty());
@@ -3792,6 +3801,8 @@ fn file_commands_preserve_text_input_and_reject_late_or_replaced_sources() {
         keys(&mut ui, "ctrl-l ctrl-a ctrl-c ctrl-v");
         assert_eq!(ui.focus, Focus::Address);
         assert!(!ui.has_session_files() && !ui.busy());
+        keys(&mut ui, "end ctrl-c");
+        assert!(!ui.exit && ui.dialogs.is_empty() && !ui.has_session_files());
         keys(&mut ui, "escape ctrl-c");
         settle(&mut ui);
         assert!(ui.has_session_files());

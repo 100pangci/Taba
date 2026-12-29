@@ -171,6 +171,8 @@ struct Pin {
 /// Immutable set for a file-list selection or copy-only native drag.
 /// The system gets only the selected relative roots, never the parent cache.
 pub struct FileSet {
+    #[cfg(target_os = "linux")]
+    uris: Arc<[u8]>,
     paths: Vec<PathBuf>,
     pin: Option<Pin>,
 }
@@ -178,12 +180,18 @@ impl FileSet {
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths
     }
+    #[cfg(target_os = "linux")]
+    pub fn uris(&self) -> Arc<[u8]> {
+        self.uris.clone()
+    }
     pub fn staged(&self) -> bool {
         self.pin.is_some()
     }
     pub fn local(paths: Vec<PathBuf>, c: &Control) -> Result<Self> {
         let input = Incoming::read(paths, c)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            uris: Arc::from(write_uris(&input.paths)?.into_bytes()),
             paths: input.paths,
             pin: None,
         })
@@ -293,7 +301,7 @@ impl FileSet {
         record.tree = Some(fingerprint(&data, c)?);
         let paths = roots.into_iter().map(|s| data.join(s)).collect::<Vec<_>>();
         #[cfg(target_os = "linux")]
-        write_uris(&paths)?;
+        let uris = Arc::from(write_uris(&paths)?.into_bytes());
         a.check_source_with(c)?;
         save(&path, &record, Some(&revision))?;
         file.set_modified(SystemTime::now())?;
@@ -301,6 +309,8 @@ impl FileSet {
         let _ = temp.keep();
         Ok(Self {
             paths,
+            #[cfg(target_os = "linux")]
+            uris,
             pin: Some(Pin {
                 file,
                 _budget: budget,

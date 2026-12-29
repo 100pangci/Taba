@@ -1329,7 +1329,7 @@ impl Ui {
                 self.cancel_job();
                 return;
             }
-            if k == "escape" && self.cancel_paste() {
+            if k == "escape" && (self.cancel_paste() || self.stop_file_drag()) {
                 return;
             }
             if !self.busy() && !self.is_loading() {
@@ -1383,7 +1383,9 @@ impl Ui {
                 } else if self.nav.is_some() {
                     self.stop_navigation(true);
                     self.message = self.language().text("nav.stop_read").into();
-                } else {
+                } else if self.editor().is_none() {
+                    // An empty text selection is a no-op. Preserve Ctrl+C as
+                    // interrupt for active tasks and password continuations.
                     self.request_exit()
                 }
             }

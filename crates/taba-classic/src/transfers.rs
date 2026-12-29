@@ -19,6 +19,7 @@ pub enum SendKind {
 }
 
 pub enum FileRequest {
+    CancelDrag,
     Begin(u64, SendKind),
     Publish(u64, SendKind, Arc<FileSet>),
     Read(u64),
@@ -275,6 +276,11 @@ impl Ui {
     pub fn files_read(&mut self, serial: u64, paths: Result<Vec<PathBuf>>) {
         if self.transfers.read.is_some_and(|(id, _, _)| id == serial) {
             let (_, generation, zone) = self.transfers.read.take().unwrap();
+            if self.focus != Focus::List {
+                self.message = self.language().text("error.context").into();
+                self.dirty = true;
+                return;
+            }
             self.receive_files(zone, generation, paths);
         }
     }
@@ -343,6 +349,13 @@ impl Ui {
         }
         self.copy_files(SendKind::Drag);
         true
+    }
+    pub(super) fn stop_file_drag(&mut self) -> bool {
+        if self.transfers.drag.is_some() {
+            self.transfers.outgoing.push_back(FileRequest::CancelDrag);
+            return true;
+        }
+        false
     }
     pub fn cancel_file_drag(&mut self) {
         if self.transferring(Some(SendKind::Drag)) {

@@ -546,7 +546,7 @@ impl Render for Desktop {
                 }).detach();
             });
         }
-        div()
+        let surface = div()
             .relative()
             .size_full()
             .overflow_hidden()
@@ -603,12 +603,92 @@ impl Render for Desktop {
                         c,
                     )
                 }
-            }))
+            }));
+        // GPUI's Windows drop target receives CF_HDROP using DROPEFFECT_COPY.
+        // On Linux the native adapters enforce complete, bounded URI lists.
+        #[cfg(windows)]
+        let surface = surface
+            .on_drag_move(cx.listener(
+                |this, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, _| {
+                    if let Some(files) = &this.files {
+                        files.shell_hover(e.event.position.x.into(), e.event.position.y.into());
+                    }
+                },
+            ))
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    if let Some(files) = &this.files {
+                        let pos = window.mouse_position();
+                        files.shell_hover(pos.x.into(), pos.y.into());
+                        files.shell_drop(paths.paths().to_vec());
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_file_drop_exit(cx.listener(|this, _: &gpui::FileDropEvent, _, _| {
+                if let Some(files) = &this.files {
+                    files.shell_exit();
+                }
+            }));
+        surface
             .children(
                 self.scene
                     .tiles
                     .iter()
                     .map(|tile| self.tile(tile, window.is_window_active())),
+            )
+            .when_some(
+                self.files.as_ref().and_then(files::Bridge::zone),
+                |root, zone| {
+                    use taba_classic::DropZone;
+                    let p = self.theme.palette(false);
+                    let allow = self.ui.can_receive_files(zone);
+                    let target = match zone {
+                        DropZone::Open => "transfer.open",
+                        DropZone::Create => "transfer.create",
+                        DropZone::Append => "transfer.append",
+                        DropZone::Disk => "transfer.auto",
+                    };
+                    let message = if allow {
+                        self.ui.language().text(target).to_owned()
+                    } else if zone == DropZone::Append {
+                        self.ui
+                            .reason(Cmd::Append)
+                            .unwrap_or_else(|| self.ui.language().text("error.busy").into())
+                    } else {
+                        self.ui.language().text("error.busy").to_owned()
+                    };
+                    let accent = if allow { p.accent } else { p.error };
+                    let offset = self.scene.list.y as f32;
+                    let (top, height) = if matches!(zone, DropZone::Open | DropZone::Create) {
+                        (2., offset - 4.)
+                    } else {
+                        (offset, h as f32 - offset - 3.)
+                    };
+                    root.child(
+                        div()
+                            .absolute()
+                            .top(px(top))
+                            .left(px(3.))
+                            .right(px(3.))
+                            .h(px(height.max(1.)))
+                            .border_2()
+                            .border_color(rgb(accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .shadow_lg()
+                                    .bg(rgb(accent))
+                                    .text_color(rgb(p.on_accent))
+                                    .child(message),
+                            ),
+                    )
+                },
             )
     }
 }

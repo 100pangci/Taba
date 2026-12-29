@@ -81,9 +81,17 @@ impl Incoming {
                 return Err(invalid());
             }
             #[cfg(windows)]
-            if !matches!(raw.components().next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)))
             {
-                return Err(invalid());
+                // canonicalize() and shell clients can use the extended
+                // spelling of a drive path. Reject UNC and device namespaces
+                // before performing any file I/O.
+                use std::path::Prefix;
+                let Some(Component::Prefix(prefix)) = raw.components().next() else {
+                    return Err(invalid());
+                };
+                if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                    return Err(invalid());
+                }
             }
             let p = normal(&raw)?;
             sizes.charge(p.as_os_str().len())?;

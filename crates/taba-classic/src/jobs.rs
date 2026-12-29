@@ -1051,6 +1051,9 @@ impl Ui {
             };
             if let Some(result) = result {
                 let n = self.nav.take().unwrap();
+                // A fast listing can finish before the 90 ms progress tick.
+                // Repaint behind a modal without clearing its pointer capture.
+                self.dirty = true;
                 let details = self.close_reader(n.control.snapshot().id);
                 // A completed background refresh can replace list rows, but the
                 // topmost sheet owns an independent press/release and edit state.

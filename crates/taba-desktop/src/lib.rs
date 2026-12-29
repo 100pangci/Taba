@@ -1,5 +1,6 @@
 mod dialog;
 mod file_icons;
+mod files;
 mod icons;
 mod paint;
 #[cfg(test)]
@@ -21,6 +22,7 @@ struct Desktop {
     icons: icons::Icons,
     other_icons: Option<(ThemeChoice, icons::Icons)>,
     file_icons: file_icons::FileIcons,
+    files: Option<files::Bridge>,
     edit: Option<(u64, usize, Entity<InputState>)>,
     title: String,
     startup: Option<std::time::Instant>,
@@ -32,7 +34,9 @@ impl Desktop {
         focus.focus(window, cx);
         let mut ui = ui;
         let scene = Scene::build(&mut ui, 1000, 660);
+        let files = files::Bridge::attach(window, &mut ui);
         let mut view = Self {
+            files,
             ui,
             scene,
             scale: window.scale_factor(),
@@ -132,7 +136,13 @@ impl Desktop {
                     .await;
                 if this
                     .update_in(cx, |this, window, cx| {
-                        delay = if this.ui.busy() {
+                        let events = this
+                            .files
+                            .as_mut()
+                            .is_some_and(|f| f.poll(window, &mut this.ui, &this.scene));
+                        delay = if this.files.as_ref().is_some_and(files::Bridge::fast) {
+                            12
+                        } else if this.ui.busy() {
                             50
                         } else if this.ui.is_loading() || this.ui.mapping_pending() {
                             12
@@ -142,7 +152,7 @@ impl Desktop {
                         if this.file_icons.poll(window) {
                             cx.notify();
                         }
-                        if this.ui.poll() {
+                        if this.ui.poll() || events {
                             this.sync(window, cx);
                         }
                     })
@@ -208,6 +218,9 @@ impl Desktop {
         if self.ui.exit {
             window.remove_window();
             return;
+        }
+        if let Some(files) = self.files.as_mut() {
+            files.send(&mut self.ui);
         }
         if let Some(text) = self.ui.clipboard.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -351,6 +364,14 @@ impl Desktop {
             self.pull(cx);
         }
         let (x, y) = (f32::from(position.x) as i32, f32::from(position.y) as i32);
+        if self
+            .files
+            .as_mut()
+            .is_some_and(|files| files.drag_start(&mut self.ui, x, y, e))
+        {
+            self.sync(window, cx);
+            return;
+        }
         let row = match (e, self.scene.hit(x, y)) {
             (Pointer::Move, taba_classic::Target::Row(i) | taba_classic::Target::Mark(i)) => {
                 Some(i)

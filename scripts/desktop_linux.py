@@ -67,6 +67,10 @@ class Desktop:
         (self.home / 'config/dolphinrc').write_text(
             '[General]\nShowFullPathInTitlebar=false\nVersion=220\n'
             '[KFileDialog Settings]\nShow hidden files=false\n')
+        (self.home / 'config/kwinrulesrc').write_text(
+            '[General]\ncount=2\nrules=taba,dolphin\n'
+            '[taba]\nDescription=Taba\nwmclass=taba\nwmclassmatch=2\nposition=0,0\npositionrule=3\nsize=990,760\nsizerule=3\n'
+            '[dolphin]\nDescription=Dolphin\nwmclass=dolphin\nwmclassmatch=2\nposition=1000,0\npositionrule=3\nsize=760,890\nsizerule=3\n')
         (self.home / 'config/kwinrc').write_text(
             '[Compositing]\nAnimationSpeed=0\n[Windows]\nFocusStealingPreventionLevel=0\n'
             '[Plugins]\noverviewEnabled=false\n')
@@ -151,12 +155,21 @@ class Desktop:
         for action in actions:
             codes = [self.d.keysym_to_keycode(XK.string_to_keysym(s)) for s in action.split('+')]
             assert all(codes), action
+            # Preserve an actual modifier interval across the XTEST → KWin
+            # → wl_keyboard boundary. Zero-duration chords can be reordered
+            # by the nested input backend.
             for code in codes:
                 xtest.fake_input(self.d, X.KeyPress, code)
+                if len(codes) > 1 and self.wayland:
+                    self.d.sync()
+                    time.sleep(.05)
             for code in reversed(codes):
                 xtest.fake_input(self.d, X.KeyRelease, code)
+                if len(codes) > 1 and self.wayland:
+                    self.d.sync()
+                    time.sleep(.035)
             self.d.sync()
-            time.sleep(.17)
+            time.sleep(.17 if len(action) > 1 else .045)
 
     def move(self, x, y):
         if self.wayland:
@@ -233,32 +246,37 @@ class Desktop:
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
 
-    def kwin(self, snippet):
-        assert self.wayland
-        tag = 'lab' + secrets.token_hex(6)
-        script = self.home / (tag + '.js')
-        script.write_text(snippet.replace('REPORT', tag))
-        def call(path, *args):
-            return self.run('qdbus-qt6', 'org.kde.KWin', path, *args).strip().decode()
-        offset = self.server_log.stat().st_size
-        number = call('/Scripting', 'org.kde.kwin.Scripting.loadScript', str(script), tag)
-        assert number.isdigit(), number
-        try:
-            call('/Scripting/Script' + number, 'org.kde.kwin.Script.run')
-            time.sleep(.28)
-            data = self.server_log.read_bytes()[offset:].decode(errors='replace')
-            return [line.split(tag + ':', 1)[1] for line in data.splitlines() if tag + ':' in line]
-        finally:
-            call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', tag)
-
-    def kwin_windows(self):
-        return self.kwin("""
-        for (const w of workspace.windowList()) {
-            if (!w.normalWindow) continue;
-            const g = w.clientGeometry;
-            console.warn("REPORT:" + [w.resourceClass, w.active, g.x, g.y, g.width, g.height].join(','));
-        }""")
-
     def quit(self):
         self.key('F9', *(['Down'] * 8), 'Return')
         assert self.app.wait(timeout=8) == 0
+
+    def offers(self, action, offset=0, timeout=8):
+        def events():
+            lines = self.trace.read_bytes()[offset:].decode(errors='replace').splitlines()
+            return [s for s in lines if s.startswith('TABA_UI files ')]
+        try:
+            wait(lambda: any(s.startswith('TABA_UI files ' + action + ' ') for s in events()), action, timeout)
+        except AssertionError:
+            print('transfer events', events()[-12:], self.latest(), self.latest('layout'), flush=True)
+            raise
+
+    def dolphin(self, path):
+        self.manager = self.spawn(['dolphin', '--new-window', str(path)])
+        time.sleep(1.6)
+        if self.wayland:
+            self.frame("viewport=990x", kind="layout")
+        else:
+            self.dwin = wait(lambda: next((w for w in self.windows() if w.get_wm_class() and
+                         'dolphin' in str(w.get_wm_class()).lower()), None), 'Dolphin')
+            self.win.configure(x=0, y=0, width=990, height=760)
+            self.dwin.configure(x=1000, y=0, width=760, height=890)
+            self.d.sync()
+            time.sleep(.4)
+
+    def focus(self, app):
+        if not self.wayland:
+            self.activate(self.win if app == 'taba' else self.dwin)
+        else:
+            self.click(300 if app=='taba' else 1350, 22)
+        self.frame('active=' + ('true' if app == 'taba' else 'false'))
+        time.sleep(.25)
