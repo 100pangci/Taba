@@ -60,6 +60,7 @@ pub enum Pointer {
 }
 impl Ui {
     pub fn select_menu(&mut self, menu: Menu, x: i32, y: i32) {
+        self.stop_preflight();
         self.invalidate_input();
         if self.menu.is_none() {
             self.return_focus = self.focus
@@ -75,13 +76,7 @@ impl Ui {
             .iter()
             .map(|cmd| self.reason(*cmd))
             .collect();
-        self.menu_repair =
-            if self.menu_snapshot.contains(&Cmd::Repair) && self.reason(Cmd::Repair).is_none() {
-                self.repair_source()
-                    .map(|source| RepairContext::capture(source, self))
-            } else {
-                None
-            };
+        self.menu_engine = self.rar_identity.clone();
         if self.menu_snapshot.is_empty() {
             self.close_menu();
             return;
@@ -105,27 +100,6 @@ impl Ui {
         }
         false
     }
-    fn menu_sources_current(&self, cmd: Cmd) -> bool {
-        use Cmd::*;
-        if !matches!(
-            cmd,
-            Add | Extract | Test | Delete | Info | Enter | Preview | Locate | Repair
-        ) {
-            return true;
-        }
-        let b = &self.browser;
-        if let Some(archive) = b.archive() {
-            return archive.check_source().is_ok();
-        }
-        if matches!(cmd, Enter | Preview | Locate) || b.pos.marked.is_empty() {
-            return b.row().is_none() || b.view.disk_row_unchanged(b.pos.cursor);
-        }
-        b.pos.marked.iter().all(|id| {
-            b.view
-                .pos(id)
-                .is_some_and(|pos| b.view.disk_row_unchanged(pos))
-        })
-    }
     fn activate_menu(&mut self, i: usize) {
         if self.menu_changed() {
             return;
@@ -137,27 +111,34 @@ impl Ui {
             self.close_menu();
             self.message = reason;
             self.dirty = true;
-        } else if cmd == Cmd::Repair
-            && !self
-                .menu_repair
-                .as_ref()
-                .is_some_and(|context| context.current(self.rar_identity.as_ref()))
-        {
+        } else if cmd == Cmd::Repair && self.menu_engine != self.rar_identity {
             self.close_menu();
-            self.reset_rar();
-            self.message = "修复来源或 RAR 引擎已变化，请重新检测".into();
-            self.dirty = true;
-        } else if !self.menu_sources_current(cmd) {
-            self.close_menu();
-            self.message = Language::Chinese.text("error.menu_source").into();
-            self.dirty = true;
+            self.message = self.language().text("source.engine").into();
+        } else if matches!(
+            cmd,
+            Cmd::Add
+                | Cmd::Extract
+                | Cmd::Test
+                | Cmd::Delete
+                | Cmd::Info
+                | Cmd::Enter
+                | Cmd::Preview
+                | Cmd::Locate
+                | Cmd::Repair
+        ) {
+            self.prepare(
+                cmd,
+                (cmd == Cmd::Repair)
+                    .then(|| self.menu_engine.clone())
+                    .flatten(),
+            );
         } else {
             self.execute(cmd);
         }
     }
     pub fn close_menu(&mut self) {
         self.menu_reasons.clear();
-        self.menu_repair = None;
+        self.menu_engine = None;
         self.menu_snapshot.clear();
         if self.menu.take().is_some() {
             self.focus = self.return_focus;
@@ -204,6 +185,23 @@ impl Ui {
         }
     }
     pub fn execute(&mut self, cmd: Cmd) {
+        if !matches!(cmd, Cmd::CycleTheme | Cmd::CycleLanguage) {
+            self.stop_preflight();
+        }
+        // Small forms are built entirely from memory. Resolve large path lists
+        // on the same worker as menu activation, even for toolbar/keyboard input.
+        if self.browser.pos.marked.len() >= 128
+            && self.reason(cmd).is_none()
+            && (cmd == Cmd::Add
+                || matches!(cmd, Cmd::Extract | Cmd::Test) && self.batch_count().is_some())
+        {
+            self.prepare(cmd, None);
+        } else {
+            self.dispatch(cmd, None);
+        }
+    }
+
+    pub(super) fn dispatch(&mut self, cmd: Cmd, mut prepared: Option<(Vec<PathBuf>, bool)>) {
         self.close_menu();
         self.dirty = true;
         if let Some(reason) = self.reason(cmd) {
@@ -223,7 +221,7 @@ impl Ui {
         // A disk level batch selection is resolved before the view is
         // borrowed mutably by the command match below.
         let batch_paths = if matches!(cmd, Cmd::Extract | Cmd::Test) {
-            self.batch_targets()
+            prepared.take().or_else(|| self.batch_targets())
         } else {
             None
         };
@@ -364,7 +362,10 @@ impl Ui {
                         }
                         .into(),
                     ];
-                    d.repair = Some(RepairContext::capture(source.clone(), self));
+                    d.binding = Binding {
+                        source: self.browser.snapshot(false),
+                        engine: self.rar_identity.clone(),
+                    };
                     #[cfg(target_os = "linux")]
                     if rev {
                         let control = Control::default();
@@ -406,14 +407,15 @@ impl Ui {
                     ];
                     d.fields = vec![Field::check("background", "后台提交（F8 管理）", false)];
                     d.focus_button(Button::Ok);
+                    d.binding.source = b.snapshot(false);
                     self.push(d);
                     return;
                 }
                 if let Some(a) = b.archive() {
                     let a = a.clone();
                     self.archive_action(a, cmd);
-                } else if let Some(paths) = batch_paths {
-                    self.batch_form(paths, cmd == Cmd::Test);
+                } else if let Some((paths, directories)) = batch_paths {
+                    self.batch_form(paths, cmd == Cmd::Test, directories);
                 } else if let Some(r) = b.package_row() {
                     let p = b.place().source.join(&r.id);
                     self.run(Operation::Read(p, cmd));
@@ -437,15 +439,7 @@ impl Ui {
                 lines.extend([
                     "F11 切换外观，F12 切换语言，表单和任务中也可使用。".into(),
                     "右键没反应时点“操作”，快捷键受限时在列表按 m。".into(),
-                    format!(
-                        "随包 7-Zip 26.06  {}  {}",
-                        if backend_path().is_file() {
-                            "已找到"
-                        } else {
-                            "缺失"
-                        },
-                        backend_path().display()
-                    ),
+                    format!("随包 7-Zip 26.06  {}", backend_path().display()),
                     "双击或 Enter 进入目录。勾选列或 Space 标记，移动光标保留标记。".into(),
                     "Tab 轮转区域，F9 或 m 打开菜单，方向键选择，Esc 返回。".into(),
                     "F6 按选区解压。无标记时先确认范围。删除仅作用于明确勾选的包内条目。".into(),
@@ -497,7 +491,7 @@ impl Ui {
                 self.horizontal = 0;
                 self.navigate(self.browser.view.location.clone(), Travel::Refresh, None);
             }
-            Add | Preview | Delete | Settings | Layout => self.extended(cmd),
+            Add | Preview | Delete | Settings | Layout => self.extended(cmd, prepared),
         }
     }
     /// 仅 Linux 的显式目录选择和多选进入批量预览；普通包沿用单包流程。
@@ -508,15 +502,22 @@ impl Ui {
             None
         }
     }
-    pub(super) fn batch_targets(&self) -> Option<Vec<PathBuf>> {
+    pub(super) fn batch_targets(&self) -> Option<(Vec<PathBuf>, bool)> {
         self.batch_count()?;
         let b = &self.browser;
-        Some(
-            b.current_ids(true)
-                .into_iter()
+        let ids = b.current_ids(true);
+        let directories = ids.iter().any(|id| {
+            b.view
+                .pos(id)
+                .and_then(|i| b.view.at(i))
+                .is_some_and(|r| r.dir)
+        });
+        Some((
+            ids.into_iter()
                 .map(|id| b.place().source.join(id))
                 .collect(),
-        )
+            directories,
+        ))
     }
     pub(super) fn archive_action(&mut self, arc: Arc<Archive>, cmd: Cmd) {
         match cmd {
@@ -663,6 +664,7 @@ impl Ui {
         }
     }
     pub fn request_exit(&mut self) {
+        self.stop_preflight();
         if self.pending_exit {
             return;
         }
@@ -923,34 +925,29 @@ impl Ui {
                         ..
                     }) = self.dialogs.iter().rev().nth(1)
                     {
-                        let p = new_folder(dir, &name)?;
+                        let parent = dir.clone();
                         self.pop();
-                        self.picker(p, true);
+                        self.picker_at(parent, true, Some(name));
                     }
                 }
                 Sheet::Repair(source) => {
-                    if !d
-                        .repair
-                        .as_ref()
-                        .is_some_and(|context| context.current(self.rar_identity.as_ref()))
-                    {
-                        self.reset_rar();
-                        return Err(Error::new(
-                            Code::Changed,
-                            "修复来源或 RAR 引擎已变化，请重新检测",
-                        ));
+                    if d.binding.engine != self.rar_identity {
+                        return Err(preflight::engine_changed());
                     }
                     if d.get("output").trim().is_empty() {
                         return Err(Error::invalid("请填写缺少的数据卷原名"));
                     }
                     let source = source.clone();
                     let target = normal(&resolve_input(&dir, d.get("output")))?;
-                    // Retain the destination for correction. The core repeats
-                    // both checks immediately before processing the request.
                     d.invalid_field = Some("output");
-                    rar::check_repair_target(&target)?;
-                    self.pop();
-                    self.run(Operation::Repair(source, target));
+                    let form = self.pop().unwrap();
+                    self.start_bound(
+                        Operation::Repair(source, target),
+                        Control::default(),
+                        None,
+                        form.binding.clone(),
+                    );
+                    self.job.as_mut().unwrap().retry_form = Some(form);
                 }
                 Sheet::Open => {
                     let value = expand_path_text(d.get("path"));
@@ -1235,6 +1232,14 @@ impl Ui {
             } else {
                 self.execute(cmd);
             }
+            return;
+        }
+        if matches!(k, "escape" | "ctrl-c")
+            && self.preflight.is_some()
+            && self.menu.is_none()
+            && self.dialogs.is_empty()
+        {
+            self.stop_preflight();
             return;
         }
         // A keyboard action between two clicks starts a new interaction.
@@ -1613,7 +1618,7 @@ impl Ui {
                     .row()
                     .is_some_and(|r| self.browser.pos.marked.contains(&r.id))
                 {
-                    self.browser.pos.marked.clear();
+                    self.browser.pos.marked = Arc::default();
                     self.browser.toggle(pos)
                 }
                 self.focus = Focus::List;
@@ -1711,7 +1716,7 @@ impl Ui {
                 } else if mods.ctrl && !mods.shift {
                     b.toggle(pos)
                 } else if simple {
-                    b.pos.marked.clear();
+                    b.pos.marked = Arc::default();
                     b.toggle(pos);
                     if pos == 0 {
                         b.clear_marks()

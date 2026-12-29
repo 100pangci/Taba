@@ -855,6 +855,16 @@ impl Scene {
             t && ui.focus == Focus::Address && ui.dialogs.is_empty() && ui.menu.is_none();
         let message = if address_edit {
             "Enter 转到   Esc 还原   Ctrl+V 内部粘贴".into()
+        } else if let Some(check) = &ui.preflight {
+            let p = check.control.snapshot();
+            if let Some(total) = p.total {
+                lang.format(
+                    "source.status",
+                    &[("done", &p.done.to_string()), ("total", &total.to_string())],
+                )
+            } else {
+                lang.text("source.pending").into()
+            }
         } else if ui.busy() {
             "任务进行中，点击查看进度".into()
         } else if let Some(n) = &ui.nav {

@@ -97,6 +97,7 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
         if stamp(&source)? != before {
             return Err(Error::new(Code::Changed, "修复期间源文件发生变化"));
         }
+        engine.unchanged()?;
         c.commit()?;
         stage.publish_to(candidate, &output, Some(&guard))?;
         Ok(Report {
@@ -278,6 +279,7 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
                 return Err(Error::new(Code::Changed, "重建期间来源已变化"));
             }
         }
+        engine.unchanged()?;
         c.commit()?;
         stage.publish_to(&candidate, output, Some(&guard))?;
         Ok(Report {

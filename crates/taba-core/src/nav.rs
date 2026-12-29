@@ -347,11 +347,100 @@ impl From<Place> for Location {
         }
     }
 }
+/// A cheap immutable reference to the listing and the exact set of rows
+/// selected at dispatch. No filesystem operation or per-row copy on capture.
+#[derive(Clone)]
+pub struct SourceSnapshot {
+    catalog: Arc<Catalog>,
+    selection: SourceRows,
+}
+
+#[derive(Clone)]
+enum SourceRows {
+    Archive,
+    Row(usize),
+    Marked(Arc<Vec<usize>>, Arc<HashSet<String>>),
+}
+
+impl SourceSnapshot {
+    pub fn verify(&self, control: &Control) -> Result<()> {
+        self.visit(control, |_, _| {})
+    }
+
+    pub fn paths(&self, control: &Control) -> Result<(Vec<PathBuf>, bool)> {
+        let mut paths = vec![];
+        let mut directories = false;
+        self.visit(control, |path, dir| {
+            directories |= dir;
+            paths.push(path);
+        })?;
+        Ok((paths, directories))
+    }
+
+    fn visit(&self, c: &Control, mut found: impl FnMut(PathBuf, bool)) -> Result<()> {
+        let cat = &self.catalog;
+        c.check()?;
+        if let Some(a) = &cat.archive {
+            return a.check_source_with(c);
+        }
+        let total = match &self.selection {
+            SourceRows::Marked(_, set) => set.len(),
+            SourceRows::Row(_) => 1,
+            SourceRows::Archive => return Err(Error::invalid("请选择来源")),
+        };
+        c.stage("核对来源", Some(total as u64))?;
+        let mut done = 0;
+        let mut check = |index: usize| -> Result<()> {
+            c.check()?;
+            let row = &cat.rows[index];
+            let path = cat.source.join(&row.id);
+            let changed =
+                || Error::new(Code::Changed, Language::Chinese.text("error.menu_source")).at(&path);
+            let now = fs::symlink_metadata(&path).map_err(|_| changed())?;
+            if reparse(&now)
+                || !(now.is_dir() && row.dir || now.is_file() && row.size == Some(now.len()))
+                || modified(&now) != row.modified
+                || cat.disk_identities.get(index).and_then(Option::as_ref)
+                    != Some(&DiskIdentity::from(&now))
+            {
+                return Err(changed());
+            }
+            found(path, row.dir);
+            done += 1;
+            if done % 128 == 0 || done == total {
+                c.update(|p| p.done = done as u64)?;
+            }
+            Ok(())
+        };
+        match &self.selection {
+            SourceRows::Row(index) => check(*index)?,
+            SourceRows::Marked(order, set) => {
+                for (i, &index) in order.iter().enumerate() {
+                    if i % 256 == 0 {
+                        c.check()?;
+                    }
+                    if set.contains(&cat.rows[index].id) {
+                        check(index)?;
+                    }
+                }
+            }
+            SourceRows::Archive => unreachable!(),
+        }
+        if done != total {
+            return Err(Error::new(
+                Code::Changed,
+                Language::Chinese.text("error.menu_source"),
+            ));
+        }
+        c.check()
+    }
+}
+
 #[derive(Default)]
 pub struct View {
     pub location: Location,
     pub catalog: Arc<Catalog>,
-    pub order: Vec<usize>,
+    pub order: Arc<Vec<usize>>,
     pub sort: Sort,
     pub files: usize,
     pub dirs: usize,
@@ -360,25 +449,6 @@ pub struct View {
     positions: HashMap<String, usize>,
 }
 impl View {
-    pub fn disk_row_unchanged(&self, pos: usize) -> bool {
-        let Some(&index) = pos.checked_sub(1).and_then(|i| self.order.get(i)) else {
-            return false;
-        };
-        let row = &self.catalog.rows[index];
-        let path = self.catalog.source.join(&row.id);
-        let Ok(now) = fs::symlink_metadata(path) else {
-            return false;
-        };
-        !reparse(&now)
-            && (now.is_dir() && row.dir || now.is_file() && row.size == Some(now.len()))
-            && modified(&now) == row.modified
-            && self
-                .catalog
-                .disk_identities
-                .get(index)
-                .and_then(Option::as_ref)
-                == Some(&DiskIdentity::from(&now))
-    }
     pub fn read(cat: Arc<Catalog>, mut loc: Location, sort: Sort, c: &Control) -> Result<Self> {
         loc.place.source = cat.source.clone();
         let dir = &loc.place.base;
@@ -449,7 +519,7 @@ impl View {
             catalog: cat,
             sort,
             files: order.len() - dirs,
-            order,
+            order: Arc::new(order),
             dirs,
             bytes,
             unknown_sizes,
@@ -479,7 +549,7 @@ impl View {
 #[derive(Default, Clone)]
 pub struct Position {
     pub cursor: usize,
-    pub marked: HashSet<String>,
+    pub marked: Arc<HashSet<String>>,
     pub anchor: Option<String>,
     pub top: usize,
     current: Option<String>,
@@ -506,6 +576,24 @@ pub enum Travel {
     Refresh,
 }
 impl Browser {
+    pub fn snapshot(&self, cursor_only: bool) -> Option<SourceSnapshot> {
+        let selection = if self.archive().is_some() {
+            SourceRows::Archive
+        } else if cursor_only || self.pos.marked.len() <= 1 {
+            let pos = if !cursor_only && let Some(id) = self.pos.marked.iter().next() {
+                self.view.pos(id)?
+            } else {
+                self.pos.cursor
+            };
+            SourceRows::Row(*self.view.order.get(pos.checked_sub(1)?)?)
+        } else {
+            SourceRows::Marked(self.view.order.clone(), self.pos.marked.clone())
+        };
+        Some(SourceSnapshot {
+            catalog: self.view.catalog.clone(),
+            selection,
+        })
+    }
     pub fn place(&self) -> &Place {
         &self.view.location.place
     }
@@ -634,9 +722,7 @@ impl Browser {
             .unwrap_or(self.pos.cursor.min(self.count()));
         self.pos.top = self.pos.top.min(self.count());
         if !self.pos.marked.is_empty() {
-            self.pos
-                .marked
-                .retain(|k| self.view.positions.contains_key(k));
+            Arc::make_mut(&mut self.pos.marked).retain(|k| self.view.positions.contains_key(k));
             self.recount();
         }
         if self
@@ -729,7 +815,7 @@ impl Browser {
     }
     pub fn clear_marks(&mut self) {
         self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.pos.marked.clear();
+        self.pos.marked = Arc::default();
         self.pos.anchor = None;
         self.pos.anchor_pinned = false;
         self.pos.marked_bytes = Some(0);
@@ -742,7 +828,7 @@ impl Browser {
         if let Some(start) = self.pos.anchor.as_ref().and_then(|id| self.view.pos(id)) {
             for i in start.min(self.pos.cursor)..=start.max(self.pos.cursor) {
                 if let Some(r) = self.view.at(i) {
-                    self.pos.marked.insert(r.id.clone());
+                    Arc::make_mut(&mut self.pos.marked).insert(r.id.clone());
                 }
             }
             self.recount();
@@ -750,8 +836,8 @@ impl Browser {
     }
     pub fn toggle(&mut self, pos: usize) {
         if let Some(r) = self.view.at(pos) {
-            if !self.pos.marked.remove(&r.id) {
-                self.pos.marked.insert(r.id.clone());
+            if !Arc::make_mut(&mut self.pos.marked).remove(&r.id) {
+                Arc::make_mut(&mut self.pos.marked).insert(r.id.clone());
             }
             if !self.pos.anchor_pinned {
                 self.pos.anchor = Some(r.id.clone())
@@ -767,7 +853,8 @@ impl Browser {
             .map(|&i| &self.view.catalog.rows[i].id)
             .filter(|s| !invert || !self.pos.marked.contains(*s))
             .cloned()
-            .collect();
+            .collect::<HashSet<_>>()
+            .into();
         self.recount();
     }
     pub fn current_ids(&self, fallback: bool) -> Vec<String> {

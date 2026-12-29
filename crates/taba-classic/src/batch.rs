@@ -380,57 +380,6 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
     }
 }
 
-pub(crate) fn submit_plans(
-    plans: &BatchPlans,
-    key: Option<String>,
-    password: Option<&str>,
-) -> Result<serde_json::Value> {
-    #[cfg(target_os = "linux")]
-    {
-        taba_core::queue::submit(plans.plans.clone(), key, password)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (plans, key, password);
-        Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
-    }
-}
-
-pub(crate) fn submit_create(
-    output: PathBuf,
-    sources: Vec<PathBuf>,
-    options: &CreateOptions,
-    password: Option<&str>,
-) -> Result<serde_json::Value> {
-    #[cfg(target_os = "linux")]
-    {
-        let plan = taba_core::queue::Plan::create(output, sources, options)?;
-        taba_core::queue::submit(vec![plan], None, password)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (output, sources, options, password);
-        Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
-    }
-}
-
-pub(crate) fn submit_read(
-    path: PathBuf,
-    request: &ExtractRequest,
-    password: Option<&str>,
-) -> Result<serde_json::Value> {
-    #[cfg(target_os = "linux")]
-    {
-        let plan = taba_core::queue::Plan::read(path, Some(request))?;
-        taba_core::queue::submit(vec![plan], None, password)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (path, request, password);
-        Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
-    }
-}
-
 pub(crate) fn run_plans(plans: &BatchPlans, password: Option<&str>, c: &Control) -> Result<Report> {
     #[cfg(target_os = "linux")]
     {
@@ -499,6 +448,7 @@ pub(crate) fn run_plans(plans: &BatchPlans, password: Option<&str>, c: &Control)
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn job_id(value: &serde_json::Value) -> Option<String> {
     value
         .get("job_id")
@@ -509,12 +459,9 @@ pub(crate) fn job_id(value: &serde_json::Value) -> Option<String> {
 }
 
 impl Ui {
-    pub(super) fn batch_form(&mut self, paths: Vec<PathBuf>, test: bool) {
+    pub(super) fn batch_form(&mut self, paths: Vec<PathBuf>, test: bool, directories: bool) {
         let mut d = Dialog::named(
-            Sheet::Batch {
-                test,
-                paths: paths.clone(),
-            },
+            Sheet::Batch { test, paths },
             if test { "menu.tests" } else { "menu.batch" },
             &[Button::Ok, Button::Details, Button::Close],
         );
@@ -534,9 +481,10 @@ impl Ui {
             d.fields
                 .retain(|f| !matches!(f.id, "path" | "browse" | "layout" | "conflict"));
         }
-        if !paths.iter().any(|p| p.is_dir()) {
+        if !directories {
             d.fields.retain(|f| !matches!(f.id, "scan" | "recursive"));
         }
+        d.binding.source = self.browser.snapshot(false);
         self.batch = Some(BatchState::new());
         self.push(d);
         self.refresh_batch();

@@ -30,6 +30,7 @@ impl Navigation {
     }
 }
 pub(super) enum Operation {
+    Enqueue(Box<Operation>),
     Create(PathBuf, Vec<PathBuf>, CreateOptions),
     InspectDeletion(Arc<Archive>, Selection),
     Delete(Arc<Archive>, DeleteRequest),
@@ -44,6 +45,7 @@ pub(super) enum Operation {
 impl Operation {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Enqueue(op) => op.label(),
             Self::Repair(..) => "修复 RAR",
             Self::Create(..) => "添加",
             Self::InspectDeletion(..) | Self::Delete(..) => "删除",
@@ -60,6 +62,7 @@ impl Operation {
     }
     fn localized_object(&self, lang: Language) -> String {
         match self {
+            Self::Enqueue(op) => op.localized_object(lang),
             Self::Create(p, s, _) => lang.format(
                 "task.create",
                 &[
@@ -81,6 +84,7 @@ impl Operation {
         let number = |id: &str, n: usize| lang.format(id, &[("count", &n.to_string())]);
         let mut lines = Vec::new();
         match self {
+            Self::Enqueue(op) => return op.details(lang),
             Self::Create(_, sources, options) => {
                 lines.push(format!(
                     "{} · {} · {}",
@@ -157,12 +161,52 @@ impl Operation {
         }
         lines
     }
-    fn run(&self, pass: Option<&str>, c: &Control, terminal: bool) -> Result<Outcome> {
+    fn run(
+        &self,
+        pass: Option<&str>,
+        c: &Control,
+        terminal: bool,
+        binding: &Binding,
+    ) -> Result<Outcome> {
         match self {
-            Self::Repair(src, dst) => Ok(Outcome::Written(rar::repair(src, dst, c)?)),
-            Self::Create(p, sources, settings) => {
-                Ok(Outcome::Written(create(p, sources, settings, c)?))
+            #[cfg(target_os = "linux")]
+            Self::Enqueue(op) => {
+                let (plans, secret) = match op.as_ref() {
+                    Self::Read(source, Cmd::Test) => {
+                        (vec![queue::Plan::read_with(source.clone(), None, c)?], None)
+                    }
+                    Self::Batch(plans) => (plans.plans.clone(), pass),
+                    Self::Create(output, sources, options) => (
+                        vec![queue::Plan::create_with(
+                            output.clone(),
+                            sources.clone(),
+                            options,
+                            c,
+                        )?],
+                        options.password.as_ref().map(|p| p.as_str()),
+                    ),
+                    Self::Extract(a, req) => {
+                        let plan = queue::Plan::read_with(a.path.clone(), Some(req), c)?;
+                        a.check_source_with(c)?;
+                        (vec![plan], pass)
+                    }
+                    _ => return Err(Error::invalid("该操作不支持后台提交")),
+                };
+                binding.verify(c)?;
+                c.commit()?;
+                Ok(Outcome::Submitted(queue::submit(plans, None, secret)?))
             }
+            #[cfg(not(target_os = "linux"))]
+            Self::Enqueue(_) => Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux")),
+            Self::Repair(src, dst) => Ok(Outcome::Written(rar::repair(src, dst, c)?)),
+            Self::Create(p, sources, settings) => Ok(Outcome::Written(create_guarded(
+                p,
+                sources,
+                settings,
+                c,
+                binding.engine.as_ref().map(rar::ProbeIdentity::path),
+                |control| binding.verify(control),
+            )?)),
             Self::InspectDeletion(a, s) => {
                 let req = DeleteRequest::prepare_with_control(a, s.clone(), c)?;
                 Ok(Outcome::Plan(Box::new(crate::actions::delete_plan(
@@ -181,7 +225,7 @@ impl Operation {
                     validate_index_with_control(&archive, c)?
                 }
                 if *cmd == Cmd::Test {
-                    Self::Test(archive).run(pass, c, terminal)
+                    Self::Test(archive).run(pass, c, terminal, binding)
                 } else {
                     Ok(Outcome::Archive(
                         archive,
@@ -211,6 +255,8 @@ impl Operation {
     }
 }
 enum Outcome {
+    #[cfg(target_os = "linux")]
+    Submitted(serde_json::Value),
     Plan(Box<Dialog>),
     Text(Preview),
     Archive(Arc<Archive>, Cmd, Option<Secret>),
@@ -228,6 +274,7 @@ fn result_phase(res: &Result<Outcome>) -> Phase {
     }
 }
 pub(super) struct Job {
+    binding: Binding,
     pub control: Control,
     pub(super) op: Arc<Operation>,
     /// Held only until completion, for editable retry if no volume was delivered.
@@ -393,6 +440,7 @@ impl Ui {
         secret: Option<Secret>,
         fresh: bool,
     ) {
+        self.stop_preflight();
         let retry = secret.is_some();
         let reuse = if retry {
             self.nav.take().map(|n| n.control)
@@ -408,6 +456,18 @@ impl Ui {
         }
         let cat = (!fresh && self.browser.place().source == loc.place.source)
             .then(|| self.browser.view.catalog.clone());
+        let binding = if travel == Travel::Visit
+            && !fresh
+            && self.browser.archive().is_none()
+            && self
+                .browser
+                .row()
+                .is_some_and(|r| self.browser.place().source.join(&r.id) == loc.place.source)
+        {
+            self.browser.snapshot(true)
+        } else {
+            None
+        };
         let sort = self.prefs.sort;
         self.message = "正在读取…".into();
         self.nav = Some(Navigation {
@@ -421,7 +481,14 @@ impl Ui {
         });
         self.readers.push(std::thread::spawn(move || {
             let result = (|| {
+                if let Some(source) = binding {
+                    source.verify(&control)?;
+                }
                 let cat = match cat {
+                    Some(c) if c.archive.is_some() => {
+                        c.archive.as_ref().unwrap().check_source_with(&control)?;
+                        c
+                    }
                     Some(c) => c,
                     None => Catalog::read(
                         &loc.place.source,
@@ -438,14 +505,53 @@ impl Ui {
             let _ = tx.send(result);
         }));
     }
+    pub(super) fn enqueue(&mut self, op: Operation, pass: Option<Secret>) {
+        let sheet = self.pop().unwrap();
+        let mut binding = sheet.binding.clone();
+        if matches!(&op, Operation::Create(_, _, opts) if opts.format == Format::Rar) {
+            binding.engine = self.rar_identity.clone();
+        }
+        if matches!(sheet.sheet, Sheet::Batch { .. }) {
+            self.stop_batch();
+        }
+        self.start_bound(
+            Operation::Enqueue(Box::new(op)),
+            Control::default(),
+            pass,
+            binding,
+        );
+        self.job.as_mut().unwrap().retry_form = Some(sheet);
+    }
     pub(super) fn run(&mut self, op: Operation) {
-        self.start(op, Control::default(), None);
+        let source = match op {
+            Operation::PreviewDisk(_) => self.browser.snapshot(true),
+            Operation::Read(_, _) => self.browser.snapshot(false),
+            _ => None,
+        };
+        self.start_bound(
+            op,
+            Control::default(),
+            None,
+            Binding {
+                source,
+                engine: None,
+            },
+        );
     }
     pub(super) fn start(
         &mut self,
         op: impl Into<Arc<Operation>>,
         control: Control,
         password: Option<Secret>,
+    ) {
+        self.start_bound(op, control, password, Binding::default())
+    }
+    pub(super) fn start_bound(
+        &mut self,
+        op: impl Into<Arc<Operation>>,
+        control: Control,
+        password: Option<Secret>,
+        binding: Binding,
     ) {
         // Share immutable requests with the worker and any password retry.
         // A large explicit selection and its secret must not be duplicated here.
@@ -454,11 +560,15 @@ impl Ui {
         let work = op.clone();
         let terminal = self.terminal;
         let c = control.clone();
+        let check = binding.clone();
         let thread = std::thread::spawn(move || {
-            let result = work.run(password.as_ref().map(|p| p.as_str()), &c, terminal);
+            let result = check.verify(&c).and_then(|_| {
+                work.run(password.as_ref().map(|p| p.as_str()), &c, terminal, &check)
+            });
             let _ = tx.send(result);
         });
         self.job = Some(Job {
+            binding,
             control,
             op,
             retry_form: None,
@@ -497,7 +607,7 @@ impl Ui {
         if job {
             if let Some(j) = self.job.take() {
                 j.control.resume();
-                self.start(j.op, j.control, Some(pass));
+                self.start_bound(j.op, j.control, Some(pass), j.binding);
             }
         } else if let Some(n) = self.nav.as_ref() {
             self.load(n.loc.clone(), n.travel, n.locate.clone(), Some(pass), true);
@@ -537,6 +647,15 @@ impl Ui {
         }
         let mut lines = vec![j.op.object()];
         match res {
+            #[cfg(target_os = "linux")]
+            Ok(Outcome::Submitted(value)) => {
+                j.control.finish(phase);
+                if let Some((control, _)) = j.retry_form.take().and_then(|d| d.continuation) {
+                    control.finish(Phase::Completed);
+                }
+                self.show_submitted(&value);
+                return;
+            }
             Ok(Outcome::Plan(mut d)) => {
                 j.control.waiting_form();
                 d.continuation = Some((j.control, None));
@@ -603,6 +722,24 @@ impl Ui {
                 return;
             }
             Err(e) => {
+                if matches!(j.op.as_ref(), Operation::Repair(..) | Operation::Enqueue(_))
+                    && e.code != Code::Cancelled
+                    && e.exit_code() != 4
+                    && let Some(mut form) = j.retry_form.take()
+                {
+                    j.control.finish(phase);
+                    form.error = self.language().diagnostic(&e);
+                    if e.code == Code::Changed {
+                        self.reset_rar();
+                    }
+                    self.record(&j.control, j.op.label(), std::slice::from_ref(&form.error));
+                    let batch = matches!(form.sheet, Sheet::Batch { .. });
+                    self.push(form);
+                    if batch {
+                        self.refresh_batch();
+                    }
+                    return;
+                }
                 if e.code == Code::Conflict
                     && e.exit_code() == 3
                     && let Some(mut d) = j.retry_form.take()
@@ -654,6 +791,7 @@ impl Ui {
     }
     pub fn poll(&mut self) -> bool {
         self.poll_rar();
+        self.poll_preflight();
         if let Some(d) = self.dialogs.last_mut()
             && let Some(pending) = &d.suggestion
         {

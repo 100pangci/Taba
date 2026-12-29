@@ -240,6 +240,19 @@ pub(crate) fn create_checked(
     c: &Control,
     expected_rar: Option<&Path>,
 ) -> Result<Report> {
+    create_guarded(output, sources, opts, c, expected_rar, |_| Ok(()))
+}
+
+/// Recheck the listing that authorized the operation after enumeration
+/// and again at publication. The encoder also pins every descendant.
+pub fn create_guarded(
+    output: &Path,
+    sources: &[PathBuf],
+    opts: &CreateOptions,
+    c: &Control,
+    expected_rar: Option<&Path>,
+    verify: impl Fn(&Control) -> Result<()>,
+) -> Result<Report> {
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = expected_rar;
     let mut out = normal(output)?;
@@ -265,6 +278,7 @@ pub(crate) fn create_checked(
     }
     c.stage("检查建包来源", None)?;
     let files = gather(sources, &out, c)?;
+    verify(c)?;
     let total = files.iter().map(|v| v.size).fold(0u64, u64::saturating_add);
     if total == 0 && opts.password.is_some() && !opts.encrypt_names {
         return Err(Error::invalid(
@@ -355,6 +369,7 @@ pub(crate) fn create_checked(
             }),
             ..Report::default()
         };
+        verify(c)?;
         c.stage("交付压缩包", Some(parts.len() as u64))?;
         // Existing destination directories can be large. Keep the final
         // sibling scan cancellable there. For a new directory its creation

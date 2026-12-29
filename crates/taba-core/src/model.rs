@@ -582,8 +582,12 @@ impl Archive {
         self.header_encrypted || self.entries.iter().any(|v| v.encrypted)
     }
     pub fn check_source(&self) -> Result<()> {
+        self.check_source_with(&crate::Control::default())
+    }
+    pub fn check_source_with(&self, control: &crate::Control) -> Result<()> {
         self.check_backing()?;
         for (path, before) in self.parts.iter().zip(&self.stamps) {
+            control.check()?;
             if &crate::stamp(path)? != before {
                 return Err(Error::new(Code::Changed, "压缩包已被修改，请刷新后重试").at(path));
             }

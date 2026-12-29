@@ -215,6 +215,8 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
         // v1 旧 worker 不带错误码，保留原有冲突响应；写满不能误报为可覆盖冲突。
         let code = if v["code"] == "space" {
             Code::Space
+        } else if v["code"] == "changed" {
+            Code::Changed
         } else {
             Code::Conflict
         };
@@ -235,7 +237,23 @@ pub fn submit(plans: Vec<Plan>, key: Option<String>, password: Option<&str>) -> 
         password,
     )
 }
+// Preserve the v1 CLI error contract. The interactive controller also
+// needs the structured reason to ask for renewed permission on retry.
 pub fn jobs(
+    action: &str,
+    id: &str,
+    request: &str,
+    answer: &str,
+    password: Option<&str>,
+) -> Result<Value> {
+    jobs_interactive(action, id, request, answer, password).map_err(|mut e| {
+        if e.code == Code::Changed {
+            e.code = Code::Conflict;
+        }
+        e
+    })
+}
+pub fn jobs_interactive(
     action: &str,
     id: &str,
     request: &str,

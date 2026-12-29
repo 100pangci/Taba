@@ -331,27 +331,43 @@ fn clip(text: &str, cells: usize) -> String {
     out
 }
 
+pub(super) struct QueueRead {
+    token: u64,
+    retry: Option<(String, String)>,
+    rx: mpsc::Receiver<Result<Vec<QueueJob>>>,
+}
+
 impl Ui {
-    pub(super) fn queue_reconnect(&mut self) {
-        if !cfg!(target_os = "linux") || (!self.queue_started && !state_has_jobs()) {
-            self.queue_jobs.clear();
-            self.queue_error = None;
-            return;
-        }
-        self.queue_started = true;
-        self.queue_fetch();
+    fn queue_token(&self) -> Option<u64> {
+        self.dialogs
+            .iter()
+            .rev()
+            .find(|d| matches!(d.sheet, Sheet::Tasks))
+            .map(|d| d.token)
     }
 
     pub(super) fn queue_fetch(&mut self) {
-        match list_jobs() {
-            Ok(jobs) => {
-                self.queue_jobs = jobs;
-                self.queue_error = None;
-            }
-            Err(e) => {
-                self.queue_error = Some(e.to_string());
-            }
+        if !cfg!(target_os = "linux") || self.queue_read.is_some() || self.queue_write.is_some() {
+            return;
         }
+        let Some(token) = self.queue_token() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let started = self.queue_started;
+        self.queue_read = Some(QueueRead {
+            token,
+            rx,
+            retry: None,
+        });
+        self.readers.push(std::thread::spawn(move || {
+            let result = if started || state_has_jobs() {
+                list_jobs()
+            } else {
+                Ok(vec![])
+            };
+            let _ = tx.send(result);
+        }));
     }
 
     pub(super) fn queue_do(
@@ -364,25 +380,110 @@ impl Ui {
     ) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
-            self.queue_started = true;
-            let v = taba_core::queue::jobs(action, id, request, answer, password)?;
-            self.queue_error = None;
-            if let Some(job) = QueueJob::from_json(&v) {
-                if let Some(old) = self.queue_jobs.iter_mut().find(|j| j.job_id == job.job_id) {
-                    *old = job;
-                } else {
-                    self.queue_jobs.insert(0, job);
-                }
-            } else {
-                self.queue_fetch();
+            if self.queue_write.is_some() {
+                return Err(Error::invalid("请先处理进行中的任务"));
             }
-            self.queue_sync_dialog();
+            let token = self
+                .queue_token()
+                .ok_or_else(|| Error::invalid("任务已不在当前列表"))?;
+            let (tx, rx) = mpsc::channel();
+            let retry = (action == "retry" && request.is_empty())
+                .then(|| (id.to_owned(), answer.to_owned()));
+            let (action, id, request, answer) = (
+                action.to_owned(),
+                id.to_owned(),
+                request.to_owned(),
+                answer.to_owned(),
+            );
+            let password = password.map(|s| Secret::new(s.to_owned()));
+            self.queue_started = true;
+            self.queue_write = Some(QueueRead { token, retry, rx });
+            self.readers.push(std::thread::spawn(move || {
+                let result = queue::jobs_interactive(
+                    &action,
+                    &id,
+                    &request,
+                    &answer,
+                    password.as_ref().map(|p| p.as_str()),
+                )
+                .and_then(|_| list_jobs());
+                let _ = tx.send(result);
+            }));
             Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (action, id, request, answer, password);
             Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
+        }
+    }
+
+    fn receive_queue(&mut self) {
+        let writing = self.queue_write.is_some();
+        let Some(job) = self.queue_write.as_ref().or(self.queue_read.as_ref()) else {
+            return;
+        };
+        let result = match job.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err(Error::new(Code::Internal, "工作线程意外退出，请刷新后重试")),
+        };
+        let token = job.token;
+        let retry = job.retry.clone();
+        if writing {
+            self.queue_write = None;
+            // An older poll must never undo a just-completed action.
+            self.queue_read = None;
+        } else {
+            self.queue_read = None;
+        }
+        if self.queue_token() != Some(token) {
+            if self.queue_token().is_some() {
+                self.queue_fetch();
+            }
+            if writing && let Err(e) = result {
+                self.message = self.language().diagnostic(&e);
+                self.dirty = true;
+            }
+            return;
+        }
+        match result {
+            Ok(jobs) => {
+                self.queue_started |= !jobs.is_empty();
+                self.queue_jobs = jobs;
+                self.queue_error = None;
+            }
+            Err(e) => {
+                self.queue_error = Some(self.language().diagnostic(&e));
+                if e.code == Code::Changed
+                    && let Some((job, child)) = retry
+                    && self.dialogs.last().is_some_and(|d| d.token == token)
+                {
+                    let mut d = Dialog::named(
+                        Sheet::QueueRetry {
+                            job: job.clone(),
+                            child,
+                        },
+                        "queue.retry",
+                        &[Button::Close, Button::Confirm],
+                    );
+                    d.lines = vec![
+                        e.message,
+                        format!("任务 {job}"),
+                        "来源或分卷在提交后已变化。确认后将按当前文件重新执行。".into(),
+                    ];
+                    self.push(d);
+                }
+            }
+        }
+        if !self.queue_manager_open
+            && (!self.queue_jobs.is_empty() || self.queue_error.is_some())
+            && self.dialogs.last().is_some_and(|d| d.token == token)
+        {
+            self.pop();
+            self.queue_show_tasks();
+        } else {
+            self.queue_sync_dialog();
         }
     }
 
@@ -442,7 +543,11 @@ impl Ui {
     }
 
     pub(super) fn queue_open_tasks(&mut self) {
-        self.queue_reconnect();
+        self.queue_show_tasks();
+        self.queue_fetch();
+    }
+
+    fn queue_show_tasks(&mut self) {
         if self.queue_jobs.is_empty() && self.queue_error.is_none() {
             // Preserve the historical F8 history dialog when the background
             // service has never been used.
@@ -497,6 +602,7 @@ impl Ui {
     }
 
     pub(super) fn poll_queue(&mut self) {
+        self.receive_queue();
         if !self.queue_manager_open {
             return;
         }
@@ -581,28 +687,8 @@ impl Ui {
                     return Err(Error::invalid("所选任务当前不可重试"));
                 }
                 let answer = row.child_id.as_deref().unwrap_or("");
-                match self.queue_do("retry", &row.job_id, "", answer, None) {
-                    Ok(()) => Ok(true),
-                    Err(e) if e.message.contains("来源变化") || e.message.contains("confirm") =>
-                    {
-                        let mut d = Dialog::named(
-                            Sheet::QueueRetry {
-                                job: row.job_id.clone(),
-                                child: row.child_id.clone().unwrap_or_default(),
-                            },
-                            "queue.retry",
-                            &[Button::Close, Button::Confirm],
-                        );
-                        d.lines = vec![
-                            e.message.clone(),
-                            format!("任务 {}", row.job_id),
-                            "来源或分卷在提交后已变化。确认后将按当前文件重新执行。".into(),
-                        ];
-                        self.push(d);
-                        Ok(true)
-                    }
-                    Err(e) => Err(e),
-                }
+                self.queue_do("retry", &row.job_id, "", answer, None)?;
+                Ok(true)
             }
             B::Password => {
                 if row.status != "password" {

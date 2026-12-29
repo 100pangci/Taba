@@ -103,6 +103,9 @@ pub struct ProbeIdentity {
 }
 
 impl ProbeIdentity {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
     /// Validate the selected installation and its permissions, without
     /// executing it. Only used on activation and form submission.
     pub fn current(&self) -> bool {
@@ -122,7 +125,13 @@ impl ProbeIdentity {
 impl Engine {
     /// 引擎程序在探测之后被替换时立即停止，不再执行。
     pub(super) fn unchanged(&self) -> Result<()> {
-        if identity(&self.file)? != self.identity {
+        let expected = ProbeIdentity {
+            path: self.path.clone(),
+            requested: self.requested.clone(),
+            source: self.source,
+            identity: self.identity.clone(),
+        };
+        if identity(&self.file)? != self.identity || !expected.current() {
             return Err(
                 Error::new(Code::Changed, "RAR 程序在探测之后发生变化，已停止执行").at(&self.path),
             );

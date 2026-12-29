@@ -1045,5 +1045,11 @@
   "batch.limit_targets": "批次输出映射超过 {limit} 项，请分批处理",
   "cmd.CycleTheme": "切换主题",
   "cmd.CycleLanguage": "切换语言",
-  "picker.music": "音乐"
+  "picker.music": "音乐",
+  "source.pending": "正在核对来源…  Esc 取消",
+  "source.status": "核对来源  {done}/{total}  ·  Esc 取消",
+  "source.changed": "位置或选择已变化，请重新打开菜单",
+  "source.busy": "上次读取仍在等待文件系统响应，请稍后重试",
+  "source.engine": "修复来源或 RAR 引擎已变化，请重新检测",
+  "source.stage": "核对来源"
 }

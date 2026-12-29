@@ -19,6 +19,8 @@ mod form;
 mod interaction;
 mod jobs;
 mod picker;
+mod preflight;
+use preflight::Binding;
 mod range;
 mod scene;
 mod stats;
@@ -463,7 +465,11 @@ pub struct Ui {
     menu_snapshot: Vec<Cmd>,
     menu_reasons: Vec<Option<String>>,
     menu_context: (u64, u64, usize),
-    menu_repair: Option<RepairContext>,
+    menu_engine: Option<rar::ProbeIdentity>,
+    preflight: Option<preflight::Pending>,
+    source_readers: Vec<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    source_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     pub dialogs: Vec<Dialog>,
     pub message: String,
     pub page: usize,
@@ -494,6 +500,8 @@ pub struct Ui {
     pub(crate) queue_rows: Vec<queue_ui::QueueRow>,
     pub(crate) queue_error: Option<String>,
     pub(crate) queue_started: bool,
+    queue_read: Option<queue_ui::QueueRead>,
+    queue_write: Option<queue_ui::QueueRead>,
     pub(crate) queue_manager_open: bool,
     pub(crate) queue_tick: Option<Instant>,
     pub(crate) batch: Option<batch::BatchState>,
@@ -515,7 +523,11 @@ impl Ui {
             menu_snapshot: Vec::new(),
             menu_reasons: vec![],
             menu_context: (0, 0, 0),
-            menu_repair: None,
+            menu_engine: None,
+            preflight: None,
+            source_readers: vec![],
+            #[cfg(test)]
+            source_gate: None,
             dialogs: vec![],
             message: String::new(),
             page: 12,
@@ -546,6 +558,8 @@ impl Ui {
             queue_rows: Vec::new(),
             queue_error: None,
             queue_started: false,
+            queue_read: None,
+            queue_write: None,
             queue_manager_open: false,
             queue_tick: None,
             batch: None,
@@ -555,6 +569,7 @@ impl Ui {
     }
     pub fn is_loading(&self) -> bool {
         self.nav.is_some()
+            || self.preflight.is_some()
             || self.picker_job.is_some()
             || self.batch.as_ref().is_some_and(|b| b.pending)
     }
@@ -566,6 +581,7 @@ impl Ui {
             .as_ref()
             .map(|j| j.control.snapshot())
             .or_else(|| self.nav.as_ref().map(|n| n.control.snapshot()))
+            .or_else(|| self.preflight.as_ref().map(|p| p.control.snapshot()))
     }
     pub fn editor(&mut self) -> Option<&mut Editor> {
         if self.menu.is_some() {
@@ -674,6 +690,7 @@ impl Ui {
 }
 impl Drop for Ui {
     fn drop(&mut self) {
+        self.stop_preflight();
         self.reset_rar();
         self.stats.stop();
         self.stop_picker();

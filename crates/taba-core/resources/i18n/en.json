@@ -1045,5 +1045,11 @@
   "batch.limit_targets": "More than {limit} output paths. Use smaller batches.",
   "cmd.CycleTheme": "Cycle theme",
   "cmd.CycleLanguage": "Switch language",
-  "picker.music": "Music"
+  "picker.music": "Music",
+  "source.pending": "Checking sources…  Esc to cancel",
+  "source.status": "Checking sources  {done}/{total}  ·  Esc to cancel",
+  "source.changed": "Location or selection changed. Reopen the menu.",
+  "source.busy": "Still waiting for the file system. Try again shortly.",
+  "source.engine": "The source or RAR installation changed. Check again.",
+  "source.stage": "Checking sources"
 }

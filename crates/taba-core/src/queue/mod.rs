@@ -9,7 +9,7 @@ use std::{
 };
 pub(crate) mod journal;
 mod service;
-pub use service::{jobs, submit, worker};
+pub use service::{jobs, jobs_interactive, submit, worker};
 
 // 不把已解密的目录名保存在任务库中。重开同一来源后，从有界索引恢复选择。
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -127,11 +127,22 @@ fn identity(p: &Path) -> Result<String> {
 }
 impl Plan {
     pub fn create(output: PathBuf, sources: Vec<PathBuf>, o: &CreateOptions) -> Result<Self> {
+        Self::create_with(output, sources, o, &Control::default())
+    }
+    pub fn create_with(
+        output: PathBuf,
+        sources: Vec<PathBuf>,
+        o: &CreateOptions,
+        c: &Control,
+    ) -> Result<Self> {
         let output = normal(&output)?;
         o.validate(&output)?;
         let sources = sources
             .iter()
-            .map(|p| normal(p))
+            .map(|p| {
+                c.check()?;
+                normal(p)
+            })
             .collect::<Result<Vec<_>>>()?;
         let source = sources
             .first()
@@ -161,16 +172,20 @@ impl Plan {
                 cache_dir: o.cache_dir.as_deref().map(normal).transpose()?,
             },
         };
-        plan.refresh()?;
+        plan.refresh_with(c)?;
         Ok(plan)
     }
     pub fn read(path: PathBuf, req: Option<&ExtractRequest>) -> Result<Self> {
+        Self::read_with(path, req, &Control::default())
+    }
+    pub fn read_with(path: PathBuf, req: Option<&ExtractRequest>, c: &Control) -> Result<Self> {
         let source = normal(&path)?;
         if let Some(r) = req {
             if !r.selection.base.is_empty() {
                 relative(&r.selection.base)?;
             }
             for n in &r.selection.entries {
+                c.check()?;
                 relative(n)?;
             }
         }
@@ -187,12 +202,16 @@ impl Plan {
                 conflict: r.conflict,
             }),
         };
-        if let Err(e) = plan.refresh() {
+        if let Err(e) = plan.refresh_with(c) {
+            c.check()?;
             plan.diagnostic = Some(e.message)
         }
         Ok(plan)
     }
     fn refresh(&mut self) -> Result<()> {
+        self.refresh_with(&Control::default())
+    }
+    fn refresh_with(&mut self, c: &Control) -> Result<()> {
         if !matches!(self.op, Operation::Create { .. }) {
             if !self
                 .source
@@ -205,7 +224,7 @@ impl Plan {
                     "来源不是普通文件，禁止跟随链接",
                 ));
             }
-            self.members = crate::paths::volumes(&self.source, &Control::default())?;
+            self.members = crate::paths::volumes(&self.source, c)?;
             self.source = self
                 .members
                 .first()
@@ -215,9 +234,13 @@ impl Plan {
         self.identities = self
             .members
             .iter()
-            .map(|p| identity(p))
+            .map(|p| {
+                c.check()?;
+                identity(p)
+            })
             .collect::<Result<_>>()?;
         self.bytes = self.members.iter().try_fold(0u64, |sum, p| {
+            c.check().ok()?;
             let m = p.metadata().ok()?;
             if m.is_file() {
                 sum.checked_add(m.len())
@@ -225,6 +248,7 @@ impl Plan {
                 None
             }
         });
+        c.check()?;
         self.diagnostic = None;
         Ok(())
     }
@@ -232,7 +256,7 @@ impl Plan {
 pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
     c.check()?;
     let mut current = plan.clone();
-    current.refresh()?;
+    current.refresh_with(c)?;
     if plan.identities != current.identities || plan.members != current.members {
         return Err(Error::new(Code::Changed, "来源或分卷已变化，请重新确认"));
     }

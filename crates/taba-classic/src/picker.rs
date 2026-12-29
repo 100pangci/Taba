@@ -71,6 +71,9 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
 }
 impl Ui {
     pub(super) fn picker(&mut self, path: PathBuf, replace: bool) {
+        self.picker_at(path, replace, None)
+    }
+    pub(super) fn picker_at(&mut self, path: PathBuf, replace: bool, create: Option<String>) {
         self.stop_picker();
         if replace {
             self.pop();
@@ -105,7 +108,15 @@ impl Ui {
             rx,
         });
         self.readers.push(std::thread::spawn(move || {
-            let result = list_choices(path, open, !replace, &control);
+            let result = (|| {
+                let path = if let Some(name) = create {
+                    control.check()?;
+                    new_folder(&path, &name)?
+                } else {
+                    path
+                };
+                list_choices(path, open, !replace, &control)
+            })();
             let _ = tx.send(result);
         }));
     }

@@ -426,18 +426,21 @@ pub(super) fn options_text(opts: &CreateOptions) -> String {
     s
 }
 impl Ui {
-    pub(crate) fn extended(&mut self, cmd: Cmd) {
+    pub(crate) fn extended(&mut self, cmd: Cmd, prepared: Option<(Vec<PathBuf>, bool)>) {
         let b = &self.browser;
         match cmd {
             Cmd::Add => {
                 let dir = self.current_dir();
-                let ids = b.current_ids(true);
-                let single_directory = ids.len() == 1
-                    && b.view
-                        .pos(&ids[0])
-                        .and_then(|i| b.view.at(i))
-                        .is_some_and(|r| r.dir);
-                let sources = ids.into_iter().map(|s| dir.join(s)).collect::<Vec<_>>();
+                let (sources, directories) = prepared.unwrap_or_else(|| {
+                    let ids = b.current_ids(true);
+                    let dir_selected = ids.len() == 1
+                        && b.view
+                            .pos(&ids[0])
+                            .and_then(|i| b.view.at(i))
+                            .is_some_and(|r| r.dir);
+                    (ids.into_iter().map(|s| dir.join(s)).collect(), dir_selected)
+                });
+                let single_directory = sources.len() == 1 && directories;
                 let name = suggested_name(&sources, single_directory, self.prefs.format);
                 let mut d = Dialog::named(
                     Sheet::Add { sources },
@@ -456,6 +459,7 @@ impl Ui {
                     #[cfg(target_os = "linux")]
                     Field::check("background", "后台提交（F8 管理）", false),
                 ];
+                d.binding.source = b.snapshot(false);
                 d.advanced = advanced_from_prefs(&self.prefs);
                 self.push(d);
                 self.changed();
@@ -989,17 +993,15 @@ impl Ui {
             (Sheet::Test { source }, Button::Ok) => {
                 let source = source.clone();
                 if d.index("background") == 1 {
-                    let plan = queue::Plan::read(source, None)?;
-                    let v = queue::submit(vec![plan], None, None)?;
-                    self.pop();
-                    self.show_submitted(&v);
+                    self.enqueue(Operation::Read(source, Cmd::Test), None);
                 } else {
-                    self.pop();
-                    if let Some(arc) = self.browser.archive().cloned() {
-                        self.run(Operation::Test(arc))
-                    } else {
-                        self.run(Operation::Read(source, Cmd::Test))
-                    }
+                    let sheet = self.pop().unwrap();
+                    self.start_bound(
+                        Operation::Read(source, Cmd::Test),
+                        Control::default(),
+                        None,
+                        sheet.binding,
+                    );
                 }
                 return Ok(true);
             }
@@ -1053,15 +1055,16 @@ impl Ui {
                 };
                 let background = d.index("background") == 1;
                 if background {
-                    let value =
-                        batch::submit_plans(&plans, None, pass.as_ref().map(|p| p.as_str()))?;
-                    self.pop();
-                    self.stop_batch();
-                    self.show_submitted(&value);
+                    self.enqueue(Operation::Batch(plans), pass);
                 } else {
-                    self.pop();
+                    let sheet = self.pop().unwrap();
                     self.stop_batch();
-                    self.start(Operation::Batch(plans), Control::default(), pass);
+                    self.start_bound(
+                        Operation::Batch(plans),
+                        Control::default(),
+                        pass,
+                        sheet.binding,
+                    );
                 }
                 return Ok(true);
             }
@@ -1116,30 +1119,16 @@ impl Ui {
                     self.pop();
                 }
                 if background {
-                    let value = match &op {
-                        Operation::Create(output, sources, options) => batch::submit_create(
-                            output.clone(),
-                            sources.clone(),
-                            options,
-                            options.password.as_ref().map(|p| p.as_str()),
-                        )?,
-                        Operation::Extract(archive, request) => batch::submit_read(
-                            archive.path.clone(),
-                            request,
-                            extract_pass.as_ref().map(|p| p.as_str()),
-                        )?,
-                        _ => return Err(Error::invalid("该操作不支持后台提交")),
-                    };
-                    let sheet = self.pop().unwrap();
-                    if let Some((control, _)) = sheet.continuation {
-                        control.finish(Phase::Completed);
-                    }
-                    self.show_submitted(&value);
+                    self.enqueue(op, extract_pass);
                     return Ok(true);
                 }
                 let sheet = self.pop().unwrap();
                 if matches!(sheet.sheet, Sheet::Add { .. }) {
-                    self.run(op);
+                    let mut binding = sheet.binding.clone();
+                    if matches!(&op, Operation::Create(_, _, opts) if opts.format == Format::Rar) {
+                        binding.engine = self.rar_identity.clone();
+                    }
+                    self.start_bound(op, Control::default(), None, binding);
                     if let Some(j) = self.job.as_mut() {
                         j.retry_form = Some(sheet);
                     }
@@ -1301,7 +1290,8 @@ impl Ui {
 }
 
 impl Ui {
-    fn show_submitted(&mut self, value: &serde_json::Value) {
+    #[cfg(target_os = "linux")]
+    pub(super) fn show_submitted(&mut self, value: &serde_json::Value) {
         let id = batch::job_id(value).unwrap_or_default();
         self.queue_started = true;
         self.queue_open_tasks();
