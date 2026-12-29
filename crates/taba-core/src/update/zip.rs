@@ -28,6 +28,43 @@ fn read_at(f: &mut File, start: u64, len: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+// ZIP alternates between two independent regions on one pinned handle.
+// Keep a bounded window per region. Cloning File into two BufReaders
+// would share the seek position. Never read past the region being checked.
+struct Window {
+    start: u64,
+    limit: u64,
+    ahead: usize,
+    bytes: Vec<u8>,
+}
+
+impl Window {
+    fn new(limit: u64, ahead: usize) -> Self {
+        Self {
+            start: 0,
+            limit,
+            ahead,
+            bytes: Vec::new(),
+        }
+    }
+
+    fn get(&mut self, f: &mut File, at: u64, len: usize) -> Result<&[u8]> {
+        let left = self.limit.checked_sub(at).ok_or_else(unsupported)?;
+        if len as u64 > left {
+            return Err(unsupported());
+        }
+        if at < self.start || at + len as u64 > self.start + self.bytes.len() as u64 {
+            let size = len.max(left.min(self.ahead as u64) as usize);
+            f.seek(SeekFrom::Start(at))?;
+            self.bytes.resize(size, 0);
+            f.read_exact(&mut self.bytes)?;
+            self.start = at;
+        }
+        let begin = (at - self.start) as usize;
+        Ok(&self.bytes[begin..begin + len])
+    }
+}
+
 struct Record {
     central: Vec<u8>,
     local: Vec<u8>,
@@ -58,6 +95,10 @@ fn extras(mut b: &[u8]) -> Result<()> {
 
 impl Directory {
     fn read(f: &mut File, a: &Archive, c: &Control) -> Result<Self> {
+        Self::parse(f, a, c, true)
+    }
+
+    fn parse(f: &mut File, a: &Archive, c: &Control, keep: bool) -> Result<Self> {
         let size = f.metadata()?.len();
         offset(size)?;
         if size < 22 {
@@ -84,77 +125,89 @@ impl Directory {
         {
             return Err(unsupported());
         }
-        let mut records = Vec::with_capacity(a.entries.len());
+        // Avoid speculative reads deep into large compressed members.
+        let ahead = if start <= u64::from(count) * 4096 {
+            32 * 1024
+        } else {
+            256
+        };
+        let mut locals = Window::new(start, ahead);
+        let mut directory = Window::new(start + len, 64 * 1024);
+        let mut spans = Vec::with_capacity(a.entries.len());
+        let mut records = Vec::with_capacity(if keep { a.entries.len() } else { 0 });
         let mut pos = start;
         let mut budget = 128 * 1024 * 1024usize;
-        for e in &a.entries {
+        for (index, e) in a.entries.iter().enumerate() {
             c.check()?;
-            let fixed = read_at(f, pos, 46)?;
-            let flags = u16_at(&fixed, 8);
-            let name = usize::from(u16_at(&fixed, 28));
-            let extra = usize::from(u16_at(&fixed, 30));
-            let length = 46 + name + extra + usize::from(u16_at(&fixed, 32));
-            let packed = u32_at(&fixed, 20);
-            let unpacked = u32_at(&fixed, 24);
+            let fixed = directory.get(f, pos, 46)?;
+            let flags = u16_at(fixed, 8);
+            let name = usize::from(u16_at(fixed, 28));
+            let extra = usize::from(u16_at(fixed, 30));
+            let length = 46 + name + extra + usize::from(u16_at(fixed, 32));
+            let packed = u32_at(fixed, 20);
+            let unpacked = u32_at(fixed, 24);
             if &fixed[..4] != b"PK\x01\x02"
                 || flags & !0x80e != 0
                 || name == 0
-                || u16_at(&fixed, 34) != 0
+                || u16_at(fixed, 34) != 0
                 || packed == u32::MAX
                 || unpacked == u32::MAX
-                || e.index as usize != records.len()
+                || e.index as usize != index
                 || u64::from(unpacked) != e.size.unwrap_or_default()
                 || e.packed_size.is_some_and(|n| n != u64::from(packed))
                 || e.crc
                     .as_ref()
-                    .is_some_and(|s| *s != format!("{:08X}", u32_at(&fixed, 16)))
+                    .is_some_and(|s| *s != format!("{:08X}", u32_at(fixed, 16)))
             {
                 return Err(unsupported());
             }
-            let central = read_at(f, pos, length)?;
+            let central = directory.get(f, pos, length)?;
             pos += length as u64;
             extras(&central[46 + name..46 + name + extra])?;
-            let local_start = u64::from(u32_at(&central, 42));
-            let head = read_at(f, local_start, 30)?;
-            let local_size = 30 + name + usize::from(u16_at(&head, 28));
+            let local_start = u64::from(u32_at(central, 42));
+            let head = locals.get(f, local_start, 30)?;
+            let local_size = 30 + name + usize::from(u16_at(head, 28));
             budget = budget
                 .checked_sub(length + local_size)
                 .ok_or_else(unsupported)?;
             if &head[..4] != b"PK\x03\x04"
-                || usize::from(u16_at(&head, 26)) != name
+                || usize::from(u16_at(head, 26)) != name
                 || head[6..10] != central[8..12]
                 || (flags & 8 == 0 && head[14..26] != central[16..28])
             {
                 return Err(unsupported());
             }
-            let local = read_at(f, local_start, local_size)?;
+            let local = locals.get(f, local_start, local_size)?;
             if local[30..30 + name] != central[46..46 + name] {
                 return Err(unsupported());
             }
             extras(&local[30 + name..])?;
+            let saved = keep.then(|| local.to_vec());
             let mut end = local_start + local_size as u64 + u64::from(packed);
             if flags & 8 != 0 {
-                let descriptor = read_at(f, end, 16)?;
+                let descriptor = locals.get(f, end, 12)?;
                 let skip = if descriptor.starts_with(b"PK\x07\x08") {
                     4
                 } else {
                     0
                 };
-                if descriptor[skip..skip + 12] != central[16..28] {
+                if locals.get(f, end, skip + 12)?[skip..] != central[16..28] {
                     return Err(unsupported());
                 }
                 end += (skip + 12) as u64;
             }
-            records.push(Record {
-                central,
-                local,
-                start: local_start,
-                end,
-            });
+            spans.push((local_start, end));
+            if let Some(local) = saved {
+                records.push(Record {
+                    central: central.to_vec(),
+                    local,
+                    start: local_start,
+                    end,
+                });
+            }
         }
         // Reject hidden prefixes, overlaps, signatures (including an APK
         // signing block), gaps, trailing records and unsupported ZIP64.
-        let mut spans = records.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>();
         spans.sort_unstable();
         let mut end = 0;
         for (begin, next) in spans {
@@ -171,7 +224,7 @@ impl Directory {
 }
 pub(super) fn check(a: &Archive, c: &Control) -> Result<()> {
     let (parts, stamps) = a.sdk_parts();
-    Directory::read(&mut open_snapshot(&parts[0], &stamps[0])?, a, c).map(drop)
+    Directory::parse(&mut open_snapshot(&parts[0], &stamps[0])?, a, c, false).map(drop)
 }
 
 fn copy(

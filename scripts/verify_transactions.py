@@ -62,6 +62,46 @@ def changed(copy, data):
     return saved
 
 
+def streamed():
+    # No seek on the creation stream makes zipfile write data descriptors.
+    class Stream(io.BytesIO):
+        def seek(self, *args):
+            raise io.UnsupportedOperation
+
+    buf = Stream()
+    items = {f'file-{i:04}.txt': i.to_bytes(4, 'little') for i in range(1200)}
+    with zipfile.ZipFile(buf, 'w') as z:
+        for name, data in items.items():
+            info = zipfile.ZipInfo(name)
+            if name == 'file-0567.txt':
+                info.comment = b'c' * 65535  # larger than the central read window
+            z.writestr(info, data)
+    data = buf.getvalue()
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        offset = z.start_dir
+        assert all(i.flag_bits & 8 for i in z.infolist())
+    assert data[offset-16:offset-12] == b'PK\x07\x08'
+    path = root/'streamed.zip'
+    new = root/'addition.txt'
+    new.write_bytes(b'after')
+    # Both 16-byte and 12-byte descriptors are legal, including at the
+    # precise boundary where the central directory starts.
+    unsigned = data[:offset-16] + data[offset-12:-6] + (offset-4).to_bytes(4, 'little') + data[-2:]
+    for source, start in [(data, offset), (unsigned, offset-4)]:
+        corrupt = source[:start-1] + b'\xff' + source[start:]
+        path.write_bytes(corrupt)
+        run('update', path, new, '--plan', error='read_only')
+        assert path.read_bytes() == corrupt
+        path.write_bytes(source)
+        run('update', path, new)
+        assert path.read_bytes()[:start] == source[:start]
+        with zipfile.ZipFile(path) as z:
+            assert z.getinfo('file-0567.txt').comment == b'c' * 65535
+            assert len(z.infolist()) == len(items) + 1
+            assert {i.filename: z.read(i) for i in z.infolist()} == {**items, new.name: b'after'}
+    print('ZIP header boundaries, long comments and signed/unsigned data descriptors OK')
+
+
 def edits():
     args = ['edit', 'checkout', archive, *layer, '--entry', entry]
     first, other = run(*args), run(*args)
@@ -153,3 +193,4 @@ with tempfile.TemporaryDirectory(prefix='taba-accept-') as folder:
     layer = ['--inner', 'a/inside.zip']
     edits()
     updates()
+    streamed()
