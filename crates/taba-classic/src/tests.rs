@@ -3893,6 +3893,39 @@ fn nested_navigation_tracks_full_names_and_restores_every_parent() {
 }
 
 #[test]
+fn clipboard_send_failure_keeps_the_offer_and_ignores_late_results() {
+    let sandbox = sandbox();
+    let mut ui = x64(sandbox.path(), false);
+    let archive = ui.browser.archive().unwrap().clone();
+    let offer = |serial| transfers::Event::Ready {
+        archive: archive.clone(),
+        scope: Arc::new(Selection {
+            base: "Drivers/x64".into(),
+            entries: vec!["说明.txt".into()],
+        }),
+        host: None,
+        kind: SendKind::Clipboard,
+        serial,
+        data: None,
+    };
+    let (first, second) = (41, 42);
+    ui.transfer_event(offer(first));
+    assert!(ui.has_session_files());
+    ui.transfer_event(offer(second));
+    let status = ui.message.clone();
+    ui.offer_send_failed(first, Error::option("transfer.pipe"));
+    assert_eq!(ui.message, status);
+    ui.offer_send_failed(second, Error::option("transfer.pipe"));
+    assert_eq!(ui.message, Language::Chinese.text("transfer.pipe"));
+    assert!(ui.has_session_files());
+    ui.offer_ended(second, false);
+    let released = ui.message.clone();
+    ui.offer_send_failed(second, Error::option("transfer.pipe"));
+    assert_eq!(ui.message, released);
+    assert!(!ui.has_session_files());
+}
+
+#[test]
 fn file_commands_preserve_text_input_and_reject_late_or_replaced_sources() {
     for terminal in [true, false] {
         let sandbox = sandbox();

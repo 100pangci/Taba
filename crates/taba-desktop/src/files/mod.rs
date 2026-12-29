@@ -30,6 +30,8 @@ enum Event {
     Read(u64, Result<Vec<PathBuf>>),
     Published(u64, SendKind, Result<()>),
     Lost(u64, bool),
+    #[cfg(target_os = "linux")]
+    SendFailed(u64, Error),
     Hover(u64, f32, f32),
     Leave(u64),
     Drop(u64, Result<Vec<PathBuf>>),
@@ -175,6 +177,11 @@ impl Bridge {
                 Event::Lost(id, ok) => {
                     ui.offer_ended(id, ok);
                     if ok { "finished" } else { "released" }
+                }
+                #[cfg(target_os = "linux")]
+                Event::SendFailed(id, error) => {
+                    ui.offer_send_failed(id, error);
+                    "send-failed"
                 }
                 Event::Hover(id, x, y) => {
                     // ID 0 is reserved for logical GPUI coordinates.

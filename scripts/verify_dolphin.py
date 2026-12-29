@@ -58,7 +58,7 @@ def read_selection(*args):
 
 
 def take_over():
-    if case == 'clipboard-large':
+    if case in ('clipboard-large', 'clipboard-ack'):
         # KDirLister may still be filling the view in batches after the
         # paths exist. Refresh before selecting and verify the actual offer.
         t.key('F5')
@@ -69,7 +69,7 @@ def take_over():
         # enters Xwayland. Require ownership loss before Taba asks to paste.
         t.focus('taba')
     t.offers('released', offset)
-    if case == 'clipboard-large' and t.backend in ('xwayland', 'native-xwayland', 'x11'):
+    if case in ('clipboard-large', 'clipboard-ack') and t.backend in ('xwayland', 'native-xwayland', 'x11'):
         # Ctrl+C can return while Dolphin is still preparing its URI list.
         # Until SelectionClear, an X request can read Taba's previous offer.
         read_selection('--dolphin')
@@ -93,7 +93,11 @@ def long_clipboard():
     lab.wait(lambda: len(list(recipient.iterdir())) >= len(wanted),
              'all clipboard files arrived', timeout=45)
     lab.wait(lambda: files(recipient) == wanted, 'long clipboard hashes')
-    if t.backend in ('xwayland', 'native-xwayland', 'x11'):
+    if case == 'clipboard-ack':
+        assert t.backend == 'native-xwayland'
+        read_selection('--delayed')
+        print('delayed property acknowledgements verified', flush=True)
+    elif t.backend in ('xwayland', 'native-xwayland', 'x11'):
         read_selection()
     take_over()
     offset = press('Control_L+v')
@@ -597,7 +601,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         with zipfile.ZipFile(recipient / 'open.zip', 'w') as z:
             z.writestr('first', b'data')
             z.writestr('second', b'data')
-    if case in ('clipboard-incr', 'clipboard-large'):
+    if case in ('clipboard-incr', 'clipboard-large', 'clipboard-ack'):
         source = t.work/'outer.zip'
         with zipfile.ZipFile(source, 'w') as z:
             for n in range(1024 if case == 'clipboard-incr' else 8500):
@@ -623,7 +627,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         driver_delivery()
     elif case in ('many', 'incr'):
         many()
-    elif case in ('clipboard-incr', 'clipboard-large'):
+    elif case in ('clipboard-incr', 'clipboard-large', 'clipboard-ack'):
         long_clipboard()
     elif case == 'clipboard':
         copy_out()

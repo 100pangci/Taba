@@ -1200,6 +1200,8 @@
   "update.input": "Disk source",
   "update.scope": "Items to write  {count}  ·  Replacements  {replace}. Confirm to update the outermost archive.",
   "transfer.limit": "Transfer limit reached. Select fewer files or extract directly.",
+  "transfer.pipe": "The pipe cannot safely carry the file list. Nothing sent. Copy again, select fewer files or press F6 to extract.",
+  "transfer.send_failed": "File list transfer interrupted. Check the destination, retry or press F6 to extract.",
   "transfer.invalid": "Only complete local file lists are accepted. Remote URIs, links and special files are refused.",
   "transfer.empty": "No local files on the clipboard",
   "transfer.overlap": "Sources overlap or have indistinguishable names. Add them separately.",

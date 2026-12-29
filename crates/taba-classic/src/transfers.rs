@@ -41,6 +41,7 @@ pub(super) struct Session {
     prepared: Option<(u64, SendKind, Clip)>,
     clipboard: Option<(u64, Clip)>,
     drag: Option<u64>,
+    drag_error: Option<Error>,
 }
 pub(super) enum Action {
     Send {
@@ -82,6 +83,7 @@ fn local_machine() -> String {
     let host = std::env::var("COMPUTERNAME").unwrap_or_default();
     safe_text(host.trim()).chars().take(128).collect()
 }
+
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
@@ -190,6 +192,7 @@ impl Ui {
                         self.transfers.clipboard = Some((serial, clip));
                     } else {
                         self.transfers.drag = Some(serial);
+                        self.transfers.drag_error = None;
                     }
                     self.message = self
                         .language()
@@ -205,6 +208,25 @@ impl Ui {
             self.dirty = true;
         }
     }
+    /// An application can request an offer long after publication. A failed
+    /// request doesn't transfer clipboard ownership or retire other offers.
+    pub fn offer_send_failed(&mut self, serial: u64, error: Error) {
+        let drag = self.transfers.drag == Some(serial);
+        if !drag
+            && self
+                .transfers
+                .clipboard
+                .as_ref()
+                .is_none_or(|(id, _)| *id != serial)
+        {
+            return;
+        }
+        self.message = self.language().diagnostic(&error);
+        if drag {
+            self.transfers.drag_error = Some(error);
+        }
+        self.dirty = true;
+    }
     pub fn offer_ended(&mut self, serial: u64, success: bool) {
         if self
             .transfers
@@ -217,14 +239,17 @@ impl Ui {
         }
         if self.transfers.drag == Some(serial) {
             self.transfers.drag = None;
-            self.message = self
-                .language()
-                .text(if success {
-                    "transfer.dropped"
-                } else {
-                    "transfer.interrupted"
-                })
-                .into();
+            self.message = if let Some(error) = self.transfers.drag_error.take() {
+                self.language().diagnostic(&error)
+            } else {
+                self.language()
+                    .text(if success {
+                        "transfer.dropped"
+                    } else {
+                        "transfer.interrupted"
+                    })
+                    .into()
+            };
         }
         self.dirty = true;
     }
@@ -556,4 +581,22 @@ impl Ui {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn declined_drag_cannot_be_reported_as_a_success_after_a_send_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Ui::new(
+        dir.path(),
+        false,
+        Preferences {
+            language: Language::English,
+            ..Default::default()
+        },
+    );
+    ui.transfers.drag = Some(7);
+    ui.offer_send_failed(7, Error::option("transfer.pipe"));
+    ui.offer_ended(7, true);
+    assert_eq!(ui.message, Language::English.text("transfer.pipe"));
+    assert!(!ui.stop_file_drag());
 }

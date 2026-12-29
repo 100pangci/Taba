@@ -1,6 +1,7 @@
 """Read only verify_dolphin.py's synthetic selection on its private X server."""
 import os
 import sys
+import time
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -43,12 +44,17 @@ def read():
     window.delete_property(prop)
     conn.flush()
     data = bytearray()
+    chunks = 0
     while True:
         event = conn.next_event()
         if event.type != X.PropertyNotify or event.state != X.PropertyNewValue or event.atom != prop:
             continue
         block = window.get_full_property(prop, X.AnyPropertyType)
         assert block.format == 8 and block.property_type == uri
+        if delayed and block.value and data:
+            # A receiver may still be handling the previous block as KWin
+            # starts the next pipe read. Exercise both sides of a frame.
+            time.sleep((15.6 + ((attempt + chunks) % 7) * .2) / 1000)
         window.delete_property(prop)
         conn.flush()
         if not block.value:
@@ -58,12 +64,14 @@ def read():
         if not dolphin:
             assert bytes(block.value) == wanted[len(data):end], ('inexact block', len(data), end)
         data.extend(block.value)
+        chunks += 1
     return bytes(data)
 
 
 if __name__ == '__main__':
-    assert sys.argv[1:] in ([], ['--dolphin'])
-    dolphin = bool(sys.argv[1:])
+    assert sys.argv[1:] in ([], ['--dolphin'], ['--delayed'])
+    dolphin = sys.argv[1:] == ['--dolphin']
+    delayed = sys.argv[1:] == ['--delayed']
     conn, wanted = private_display()
     clipboard = conn.intern_atom('CLIPBOARD')
     uri = conn.intern_atom('text/uri-list')

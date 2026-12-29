@@ -89,14 +89,18 @@ for backend in wayland xwayland x11 xwayland-native native-xwayland; do
 done
 bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
     "$exe" "$lab/native-xwayland-choice" native-xwayland drag-choice || status=1
+bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+    "$exe" "$lab/native-xwayland-ack" native-xwayland clipboard-ack || status=1
 test "$status" = 0
 ```
 
 带连字符时依次为 Taba 和 Dolphin 的后端，`native` 表示原生 Wayland。混合测试只由 KWin 桥接。原生客户端没有 DISPLAY，X11 客户端没有 WAYLAND_DISPLAY。两个客户端共享本次测试专用的总线和文件。原生程序在后台接管剪贴板时，KWin 可在焦点回到 Xwayland 后才把新选择传给 X 客户端。脚本要求 Taba 在发起粘贴前已经收到所有权转移。
 
-`many` 拖入 160 项，`incr` 拖入 2,240 项。均包含空格、中文、井号、百分号和花括号。`clipboard-incr` 将 1,024 项从包内复制到 Dolphin 再复制回来。三者都按实际清单建包并用系统 7z 独立测试、提取和核对摘要。`cancel-copy` 在按住 Ctrl 时按 Esc，要求目标仍为空，然后重试并核对文件和空目录。X11 和 Xwayland 接收端在 Dolphin 复制完成后使用同一私有显示器，再独立请求剪贴板 50 次，每次核对所有字节和顺序。KWin 有时在 Ctrl 松开后才把拖动交给 Xwayland 的 Dolphin。普通拖出、快速松手、取消后的重试及驱动选提都可能出现接收选单。如果目录仍为空，脚本只点击识别为「复制到此处」的选项。另用 `drag-choice` 不按 Ctrl 实测。所有路径仍核对实际落盘清单、空目录或文件摘要。取消时不执行接收操作。普通取消、剪贴板接管、重复粘贴和快速松手分别检查。原生 Wayland 的批量建包测试在输入目标名前用合成器报告的修饰键变更同步 Ctrl+A。可另跑 `clipboard-large` 检查 8,500 项往返。文件已落盘时 Dolphin 可能仍在分批列出目录。脚本先刷新再全选，X11 接收端另核对 Dolphin 实际给出的完整 URI 清单后再回到 Taba 粘贴。另用 `exit`、`crash`、`stalled` 检查暂存、异常退出和准备中的剪贴板变化。
+`many` 拖入 160 项，`incr` 拖入 2,240 项。均包含空格、中文、井号、百分号和花括号。`clipboard-incr` 将 1,024 项从包内复制到 Dolphin 再复制回来。三者都按实际清单建包并用系统 7z 独立测试、提取和核对摘要。`cancel-copy` 在按住 Ctrl 时按 Esc，要求目标仍为空，然后重试并核对文件和空目录。X11 和 Xwayland 接收端在 Dolphin 复制完成后使用同一私有显示器，再独立请求剪贴板 50 次，每次核对所有字节和顺序。KWin 有时在 Ctrl 松开后才把拖动交给 Xwayland 的 Dolphin。普通拖出、快速松手、取消后的重试及驱动选提都可能出现接收选单。如果目录仍为空，脚本只点击识别为「复制到此处」的选项。另用 `drag-choice` 不按 Ctrl 实测。所有路径仍核对实际落盘清单、空目录或文件摘要。取消时不执行接收操作。普通取消、剪贴板接管、重复粘贴和快速松手分别检查。原生 Wayland 的批量建包测试在输入目标名前用合成器报告的修饰键变更同步 Ctrl+A。可另跑 `clipboard-large` 检查 8,500 项往返。`clipboard-ack` 让同一私有 Xwayland 中的接收端在 15.6 到 16.8 毫秒间交替延迟属性确认，独立读取同样的 8,500 项 50 次，逐字节比较后再检查回传。文件已落盘时 Dolphin 可能仍在分批列出目录。脚本先刷新再全选，X11 接收端另核对 Dolphin 实际给出的完整 URI 清单后再回到 Taba 粘贴。另用 `exit`、`crash`、`stalled` 检查暂存、异常退出和准备中的剪贴板变化。
 
-KWin 可能把原生来源直接送到 X11 主窗口。GPUI 0.3 只读取属性前 4 KiB。Taba 在 X11 线程核对完整的 URI 数据，包括[分块协议](https://xorg.freedesktop.org/archive/current/doc/xorg-docs/icccm/icccm.html)中的最小字节数与结束标记。拒绝远端 URI、超限、跨次混合或不完整数据。拖出时延后声明 X 到 X 的选择，防止合成器先消费 Esc。原生目标由 [KWin 的 Xwayland 拖放桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/drag_x.cpp)处理。Wayland 读写在工作线程等待管道就绪。按 [KWin X11 传输实现](https://github.com/KDE/kwin/blob/master/src/xwayland/transfer.cpp)使用 63 KiB 的数据块。每块写完后通过 FIONREAD 确认管道已排空，下一块开始前给合成器留 16 毫秒处理确认。部分写入时只等待管道可写。小管道会尝试扩大到 64 KiB，不修改系统限制。这是对已测合成器的兼容处理，无法替任意接收程序担保落盘。同一次拖动若已进入原生桥接，随后转到普通 X 窗口时会停止，避免误投递。此时请直接拖到目标或使用复制粘贴。
+KWin 可能把原生来源直接送到 X11 主窗口。GPUI 0.3 只读取属性前 4 KiB。Taba 在 X11 线程核对完整的 URI 数据，包括[分块协议](https://xorg.freedesktop.org/archive/current/doc/xorg-docs/icccm/icccm.html)中的最小字节数与结束标记。拒绝远端 URI、超限、跨次混合或不完整数据。拖出时延后声明 X 到 X 的选择，防止合成器先消费 Esc。原生目标由 [KWin 的 Xwayland 拖放桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/drag_x.cpp)处理。同一次拖动若已进入原生桥接，随后转到普通 X 窗口时会停止，避免误投递。此时请直接拖到目标或使用复制粘贴。
+
+Wayland 读写在工作线程等待管道就绪。[KWin 的 Xwayland 桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/transfer.cpp#L125-L213)使用 63 KiB 数据块。若上一块的属性确认恰好落在下一块的几次短读之间，接收端可能读到不完整的清单。Wayland 来源无法辨别接收端是否经过这个桥接。Taba 在发送超过 63 KiB 的清单前检查管道能否容纳整块，按块等待管道排空，块间留出 16 毫秒。遇到 [Linux 管道额度](https://man7.org/linux/man-pages/man7/pipe.7.html)不足时，最多用 600 毫秒尝试扩大当前管道至 64 KiB，不更改系统限制。若仍不足或管道使用分包模式，本次请求不发送任何条目，并保留剪贴板供重试。也可分批选择，或用 F6 直接提取。接收端中途断开时应检查目标内容。接收清单和实际完成落盘是两个步骤。
 
 ## Windows Phase 1
 

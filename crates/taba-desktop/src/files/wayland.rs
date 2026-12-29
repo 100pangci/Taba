@@ -9,6 +9,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsFd, AsRawFd},
+    os::unix::fs::FileTypeExt,
     time::{Duration, Instant},
 };
 use taba_core::transfer::{MAX_BYTES, parse_uris};
@@ -142,10 +143,10 @@ impl Wayland {
         })
     }
     fn dispatch(&mut self) {
+        self.state.workers.retain(|w| !w.is_finished());
         if self.queue.dispatch_pending(&mut self.state).is_err() {
             self.state.emit(Event::Failed);
         }
-        self.state.workers.retain(|w| !w.is_finished());
         while let Ok((id, drag, result)) = self.state.rx.try_recv() {
             if drag {
                 if let Some(slot) = self.state.landing.as_mut().filter(|v| v.id == id) {
@@ -320,7 +321,7 @@ impl State {
     }
 }
 const DEADLINE: Duration = Duration::from_secs(7);
-fn nonblocking(file: &impl AsRawFd) -> io::Result<()> {
+fn nonblocking(file: &impl AsRawFd) -> io::Result<i32> {
     let fd = file.as_raw_fd();
     // SAFETY: owned, valid pipe descriptor, retained by this worker.
     unsafe {
@@ -328,8 +329,8 @@ fn nonblocking(file: &impl AsRawFd) -> io::Result<()> {
         if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
             return Err(io::Error::last_os_error());
         }
+        Ok(flags)
     }
-    Ok(())
 }
 // Poll a single transfer descriptor on its worker. Sleeping between
 // partial writes can leave a gap right at an Xwayland INCR boundary.
@@ -374,24 +375,52 @@ fn receive_pipe(mut pipe: io::PipeReader) -> Result<Data> {
         }
     }
 }
-fn send_pipe(mut pipe: File, files: Arc<FileSet>, mime: String) {
-    let Some(bytes) = encoded(&files, &mime) else {
-        return;
-    };
-    send_bytes(&mut pipe, &bytes);
+// KWin forwards Wayland selections in 63 KiB X11 INCR blocks. If the X
+// client acknowledges a property during a partial pipe read, KWin can
+// publish an incomplete block. The source cannot observe X acknowledgements
+// or tell whether the receiving Wayland client is the Xwayland bridge.
+const BRIDGE_BLOCK: usize = 63 * 1024;
+const RESERVE_WAIT: Duration = Duration::from_millis(600);
+
+fn send_error() -> Error {
+    Error::option("transfer.send_failed")
 }
 
-// KWin converts Wayland selections into 63 KiB X11 INCR blocks. Keep
-// individual writes aligned when the full URI list cannot be buffered.
-// Nothing is added to or removed from the selection.
-const BRIDGE_BLOCK: usize = 63 * 1024;
+// Reserve space for one write *before* sending any part of a large list.
+// Linux can reduce new pipes to two pages at the per-user soft limit.
+// Resizing may work after a concurrent transfer closes. Never change the
+// system limit or emit a prefix as a substitute for the complete list.
+fn reserve_block(pipe: &File, wait: Duration) -> Result<()> {
+    let fd = pipe.as_raw_fd();
+    let start = Instant::now();
+    loop {
+        // SAFETY: the sending worker owns this descriptor. Both operations
+        // act on this pipe only and take no pointer arguments.
+        let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
+        if capacity >= BRIDGE_BLOCK as i32 {
+            return Ok(());
+        }
+        if capacity < 0 || start.elapsed() >= wait {
+            return Err(Error::option("transfer.pipe"));
+        }
+        // SAFETY: same live descriptor; the third argument is an integer.
+        if unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 64 * 1024) } >= BRIDGE_BLOCK as i32 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 fn drained(pipe: &impl AsRawFd, started: Instant) -> bool {
     let fd = pipe.as_raw_fd();
     while started.elapsed() < DEADLINE {
         let mut unread: libc::c_int = 0;
         // SAFETY: the descriptor stays open for this worker, and FIONREAD
-        // writes one integer. Sockets and regular files need no pipe probe.
-        if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) } < 0 || unread == 0 {
+        // writes one integer. Only called for a pipe.
+        if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) } < 0 {
+            return false;
+        }
+        if unread == 0 {
             return true;
         }
         std::thread::sleep(Duration::from_micros(250));
@@ -399,56 +428,55 @@ fn drained(pipe: &impl AsRawFd, started: Instant) -> bool {
     false
 }
 
-fn send_bytes(pipe: &mut (impl Write + AsRawFd), bytes: &[u8]) {
-    if nonblocking(pipe).is_err() {
-        return;
+fn send_bytes(pipe: &mut File, bytes: &[u8]) -> Result<()> {
+    write_selection(pipe, bytes, RESERVE_WAIT)
+}
+
+fn write_selection(pipe: &mut File, bytes: &[u8], reserve_wait: Duration) -> Result<()> {
+    let flags = nonblocking(pipe).map_err(|_| send_error())?;
+    let fifo = pipe
+        .metadata()
+        .map_err(|_| send_error())?
+        .file_type()
+        .is_fifo();
+    let incremental = fifo && bytes.len() > BRIDGE_BLOCK;
+    if fifo && flags & libc::O_DIRECT != 0 {
+        // Packet mode would split a write into PIPE_BUF records.
+        return Err(Error::option("transfer.pipe"));
     }
-    let mut capacity = 0;
-    if bytes.len() >= BRIDGE_BLOCK {
-        // One block fits an ordinary Linux pipe. Avoid a smaller partial
-        // write when the compositor is still draining the previous block.
-        let fd = pipe.as_raw_fd();
-        // SAFETY: owned transfer descriptor. Other descriptors and
-        // restricted kernels use the same poll loop without resizing.
-        unsafe {
-            let size = libc::fcntl(fd, libc::F_GETPIPE_SZ);
-            if size > 0 && size < 64 * 1024 {
-                libc::fcntl(fd, libc::F_SETPIPE_SZ, 64 * 1024);
-            }
-            capacity = libc::fcntl(fd, libc::F_GETPIPE_SZ);
-        }
+    if incremental {
+        reserve_block(pipe, reserve_wait)?;
     }
     let start = Instant::now();
     for (i, mut block) in bytes.chunks(BRIDGE_BLOCK).enumerate() {
-        if !ready(pipe, libc::POLLOUT, start) {
-            return;
-        }
-        if i > 0 && capacity > 0 {
+        if incremental {
             if !drained(pipe, start) {
-                return;
+                return Err(send_error());
             }
-            // KWin can service an X property deletion while the next
-            // pipe read is partial. Leave an acknowledgement interval at
-            // complete INCR boundaries only, never in a partial block.
-            std::thread::sleep(Duration::from_millis(16));
+            if i > 0 {
+                // A drained pipe is not an acknowledgement of the X property.
+                // Give the compositor time to process its event queue.
+                std::thread::sleep(Duration::from_millis(16));
+            }
         }
         while !block.is_empty() {
             if start.elapsed() >= DEADLINE {
-                return;
+                return Err(send_error());
             }
             match pipe.write(block) {
-                Ok(0) => return,
+                Ok(0) => return Err(send_error()),
                 Ok(n) => block = &block[n..],
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if !ready(pipe, libc::POLLOUT, start) {
-                        return;
+                        return Err(send_error());
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-                Err(_) => return,
+                Err(_) => return Err(send_error()),
             }
         }
     }
+    Ok(())
 }
 
 delegate_noop!(State:ignore manager::WlDataDeviceManager);
@@ -607,10 +635,21 @@ impl Dispatch<source::WlDataSource, SendKind> for State {
             return;
         };
         match e {
-            source::Event::Send { mime_type, fd } if s.workers.len() < 8 => {
+            source::Event::Send { mime_type, fd } => {
+                let id = owned.id;
+                if s.workers.len() >= 8 {
+                    s.emit(Event::SendFailed(id, send_error()));
+                    return;
+                }
                 let files = owned.files.clone();
+                let events = s.events.clone();
                 s.workers.push(std::thread::spawn(move || {
-                    send_pipe(File::from(fd), files, mime_type)
+                    let mut pipe = File::from(fd);
+                    if let Some(bytes) = encoded(&files, &mime_type)
+                        && let Err(error) = send_bytes(&mut pipe, &bytes)
+                    {
+                        let _ = events.send(Event::SendFailed(id, error));
+                    }
                 }));
             }
             source::Event::DndFinished | source::Event::Cancelled => {
@@ -740,6 +779,63 @@ impl Dispatch<device::WlDataDevice, ()> for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::OwnedFd;
+
+    fn test_pipe() -> (io::PipeReader, File) {
+        let (reader, writer) = io::pipe().unwrap();
+        (reader, File::from(OwnedFd::from(writer)))
+    }
+
+    #[test]
+    fn exhausted_small_pipe_sends_no_prefix_and_still_accepts_a_small_list() {
+        let (mut reader, mut writer) = test_pipe();
+        // SAFETY: only this test owns this fresh anonymous pipe.
+        let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 8192) };
+        assert!(size > 0);
+        if size >= BRIDGE_BLOCK as i32 {
+            // On a 64 KiB page even the minimum pipe holds a complete block.
+            return;
+        }
+        let large = vec![b'x'; BRIDGE_BLOCK + 1];
+        // An expired reservation budget exercises the exact no-growth path
+        // without depending on the host's per-user pipe quota.
+        let error = write_selection(&mut writer, &large, Duration::ZERO).unwrap_err();
+        assert_eq!(error.message, Error::option("transfer.pipe").message);
+        let small = b"file:///file%20name\r\n";
+        send_bytes(&mut writer, small).unwrap();
+        drop(writer);
+        let mut actual = Vec::new();
+        reader.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, small);
+    }
+
+    #[test]
+    fn closed_receiver_reports_an_interrupted_file_list() {
+        let (reader, mut writer) = test_pipe();
+        drop(reader);
+        let err = send_bytes(&mut writer, b"file:///example\r\n").unwrap_err();
+        assert_eq!(err.message, send_error().message);
+    }
+
+    #[test]
+    fn packet_pipe_never_receives_an_incremental_file_list() {
+        let (mut reader, mut writer) = test_pipe();
+        let fd = writer.as_raw_fd();
+        // SAFETY: only this test owns the new anonymous pipe.
+        unsafe {
+            let old = libc::fcntl(fd, libc::F_GETFL);
+            assert!(old >= 0);
+            assert_eq!(libc::fcntl(fd, libc::F_SETFL, old | libc::O_DIRECT), 0);
+        }
+        let thread = std::thread::spawn(move || {
+            let mut contents = Vec::new();
+            reader.read_to_end(&mut contents).unwrap();
+            contents.len()
+        });
+        assert!(send_bytes(&mut writer, &vec![1; 2 * BRIDGE_BLOCK + 1]).is_err());
+        drop(writer);
+        assert_eq!(thread.join().unwrap(), 0);
+    }
 
     #[test]
     fn clipboard_stream_remains_exact_across_partial_reads_and_block_boundaries() {
@@ -749,7 +845,7 @@ mod tests {
             BRIDGE_BLOCK + 1,
             24 * BRIDGE_BLOCK + 17,
         ] {
-            let (mut reader, mut writer) = io::pipe().unwrap();
+            let (mut reader, mut writer) = test_pipe();
             let bytes = (0..len).map(|i| (i % 251) as u8).collect::<Vec<_>>();
             let expected = bytes.clone();
             let worker = std::thread::spawn(move || send_bytes(&mut writer, &bytes));
@@ -762,7 +858,7 @@ mod tests {
                 }
                 result.extend_from_slice(&block[..n]);
             }
-            worker.join().unwrap();
+            worker.join().unwrap().unwrap();
             assert!(result == expected);
         }
     }
