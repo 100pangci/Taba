@@ -39,8 +39,19 @@ impl Target {
         self.output.parent().unwrap()
     }
     pub(crate) fn start<'a>(&'a self, stage: &'a Stage) -> Result<Tree<'a>> {
+        self.start_in(stage, stage.path().join("verified"))
+    }
+    /// Under an exclusive, private transfer lease the unadvertised tree
+    /// already has its final path. Track every file even before publication.
+    pub(crate) fn private_copy<'a>(&'a self, stage: &'a Stage) -> Result<Tree<'a>> {
+        if stage.path().parent() != Some(self.parent()) {
+            return Err(Error::msg(Code::Changed, "paths.delivery"));
+        }
+        edit::private(self.parent(), false)?;
+        self.start_in(stage, self.output.clone())
+    }
+    fn start_in<'a>(&'a self, stage: &'a Stage, root: PathBuf) -> Result<Tree<'a>> {
         stage.checked_dir()?;
-        let root = stage.path().join("verified");
         let guard = DirGuard::take(&root, true)?;
         if !guard.created_leaf {
             return Err(Error::conflict(root));
@@ -147,6 +158,19 @@ impl Tree<'_> {
         if seen != self.files.len() + self.dirs.len() || seen == 0 {
             return Err(Error::msg(Code::Changed, "paths.delivery"));
         }
+        Ok(())
+    }
+    pub(crate) fn retain_private(
+        mut self,
+        c: &Control,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if self.root != self.target.output {
+            return Err(Error::msg(Code::Changed, "paths.delivery"));
+        }
+        self.verify(c)?;
+        save()?;
+        self.published = true;
         Ok(())
     }
     pub(crate) fn publish(self, c: &Control, before: impl FnOnce() -> Result<()>) -> Result<()> {

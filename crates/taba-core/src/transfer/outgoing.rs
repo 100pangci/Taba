@@ -48,6 +48,13 @@ struct Record {
 }
 
 fn fingerprint(root: &Path, c: &Control) -> Result<[u8; 32]> {
+    inspect(root, c, |_, _, _| {})
+}
+fn inspect(
+    root: &Path,
+    c: &Control,
+    mut visit: impl FnMut(PathBuf, Stamp, bool),
+) -> Result<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut todo = vec![root.to_owned()];
     let mut budget = IndexBudget::default();
@@ -76,6 +83,7 @@ fn fingerprint(root: &Path, c: &Control) -> Result<[u8; 32]> {
             children.sort_unstable();
             todo.extend(children);
         }
+        visit(p, s, metadata.is_dir());
     }
     Ok(digest.finalize().into())
 }
@@ -113,25 +121,79 @@ fn reap(folder: &Path, record: &Record, age: Duration, c: &Control) -> Result<bo
         return Ok(false);
     }
     let data = folder.join(DATA);
-    if let Some(expected) = current.tree {
-        if fingerprint(&data, c)? != expected {
+    for item in fs::read_dir(folder)? {
+        let name = item?.file_name();
+        if name != RECORD && name != DATA && name != LEASE {
             return Ok(false);
         }
-        for item in fs::read_dir(folder)? {
-            let name = item?.file_name();
-            if name != RECORD && name != DATA && name != LEASE {
-                return Ok(false);
-            }
-        }
     }
-    // An interrupted preparation has never been advertised. Everything in
-    // that private tree was generated from the untouched source archive.
+    let mut entries = Vec::new();
+    if let Some(expected) = current.tree {
+        let hash = inspect(&data, c, |path, s, dir| entries.push((path, s, dir)))?;
+        if hash != expected {
+            return Ok(false);
+        }
+    } else if let Some(meta) = existing(&data)? {
+        // Never infer ownership of a nonempty tree from the mere presence
+        // of a reservation. It may have been filled by another application.
+        if !meta.is_dir() || fs::read_dir(&data)?.next().is_some() {
+            return Ok(false);
+        }
+        let version = stamp(&data)?;
+        entries.push((data, version, true));
+    }
+    let manifest = folder.join(RECORD);
+    let revision = stamp(&manifest)?;
     c.check()?;
-    drop(file);
-    if stamp(folder)?.id != record.owner {
+    if stamp(folder)?.id != record.owner || stamp(&lease)? != s || read(folder)?.tree != record.tree
+    {
         return Ok(false);
     }
-    fs::remove_dir_all(folder)?;
+    #[cfg(target_os = "linux")]
+    for (path, expected, dir) in &entries {
+        c.check()?;
+        // Do not even move the directory out from under an active consumer.
+        // Check before deleting any member of a multi-file offer.
+        if !*dir {
+            edit::DiscardLease::idle(path, expected)?.check()?;
+        }
+    }
+    let clean = |isolated: &Path| -> Result<()> {
+        if stamp(isolated)?.id != record.owner
+            || stamp(&isolated.join(LEASE))? != s
+            || stamp(&isolated.join(RECORD))? != revision
+        {
+            return Err(invalid());
+        }
+        for (path, expected, dir) in entries.into_iter().rev() {
+            let p = isolated.join(path.strip_prefix(folder).map_err(|_| invalid())?);
+            #[cfg(target_os = "linux")]
+            let idle = if dir {
+                None
+            } else {
+                Some(edit::DiscardLease::idle(&p, &expected)?)
+            };
+            #[cfg(target_os = "linux")]
+            if let Some(lease) = &idle {
+                lease.check()?;
+            }
+            if (!dir && stamp(&p)? != expected) || !stage::remove_verified(&p, expected.id, dir) {
+                return Err(invalid());
+            }
+        }
+        drop(file);
+        if !stage::remove_verified(&isolated.join(RECORD), revision.id, false)
+            || !stage::remove_verified(&isolated.join(LEASE), s.id, false)
+            || !stage::remove_verified(isolated, record.owner, true)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    };
+    #[cfg(target_os = "linux")]
+    edit::isolate_private(folder, &edit::private(folder, false)?, clean)?;
+    #[cfg(not(target_os = "linux"))]
+    clean(folder)?;
     Ok(true)
 }
 
@@ -164,6 +226,30 @@ fn inventory(root: &Path, age: Duration, c: &Control) -> Result<(usize, u64)> {
     Ok((count, bytes))
 }
 
+/// A cancelled preparation owns only its two control files and an empty
+/// top-level directory. Tree and Stage track individual payload identities.
+struct Preparing {
+    folder: PathBuf,
+    id: u128,
+    lease: Option<u128>,
+    manifest: Option<u128>,
+    keep: bool,
+}
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        if self.keep || !stamp(&self.folder).is_ok_and(|s| s.id == self.id) {
+            return;
+        }
+        if existing(&self.folder.join(DATA)).is_ok_and(|entry| entry.is_none()) {
+            for (name, id) in [(RECORD, self.manifest), (LEASE, self.lease)] {
+                if let Some(id) = id {
+                    stage::remove_verified(&self.folder.join(name), id, false);
+                }
+            }
+            stage::remove_verified(&self.folder, self.id, true);
+        }
+    }
+}
 struct Pin {
     file: File,
     root: PathBuf,
@@ -338,22 +424,36 @@ impl FileSet {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
-        let temp = builder.tempdir_in(root)?;
-        let _dir = edit::private(temp.path(), false)?;
-        let file = File::create_new(temp.path().join(LEASE))?;
+        let folder = builder.tempdir_in(root)?.keep();
+        let mut temp = Preparing {
+            id: stamp(&folder)?.id,
+            folder,
+            lease: None,
+            manifest: None,
+            keep: false,
+        };
+        let _dir = edit::private(&temp.folder, false)?;
+        let lease = temp.folder.join(LEASE);
+        let file = File::create_new(&lease)?;
+        temp.lease = Some(file_identity(&file, &lease)?);
         file.try_lock().map_err(|_| invalid())?;
         let mut record = Record {
-            owner: stamp(temp.path())?.id,
+            owner: temp.id,
             bytes: total.unwrap_or(CAPACITY - bytes),
             tree: None,
         };
-        let path = temp.path().join(RECORD);
+        let path = temp.folder.join(RECORD);
         save(&path, &record, None)?;
         let revision = stamp(&path)?;
+        temp.manifest = Some(revision.id);
         drop(collection);
-        let data = temp.path().join(DATA);
-        let _data = DirGuard::take(&data, true)?;
-        let budget = Stage::scratch(temp.path(), |stage| {
+        let data = temp.folder.join(DATA);
+        let paths = roots.into_iter().map(|s| data.join(s)).collect::<Vec<_>>();
+        #[cfg(target_os = "linux")]
+        let uris = Arc::from(write_uris(&paths)?.into_bytes());
+        let target = delivery::Target::new(&data, total.unwrap_or_default())?;
+        let (budget, tree) = Stage::scratch(&temp.folder, |stage| {
+            let mut output = target.private_copy(stage)?;
             stage.reserve_within(total, CAPACITY - bytes)?;
             extract::unpack(a, &ids, stage, password, c)?;
             let mut actual = 0u64;
@@ -361,14 +461,12 @@ impl FileSet {
             for (i, m) in mapping.iter().enumerate() {
                 c.check()?;
                 let entry = &a.entries[m.index as usize];
-                let dest = data.join(relative(&m.output)?);
                 if entry.dir() {
-                    DirGuard::take(&dest, true)?;
+                    output.directory(&m.output)?;
                 } else {
                     let src = stage.path().join(m.index.to_string());
                     actual = actual.checked_add(stamp(&src)?.size).ok_or_else(limit)?;
-                    let guard = DirGuard::take(dest.parent().ok_or_else(invalid)?, true)?;
-                    stage.publish_to(&src, &dest, Some(&guard))?;
+                    output.put(&src, &m.output)?;
                 }
                 if i.is_multiple_of(64) {
                     c.update(|p| {
@@ -379,18 +477,20 @@ impl FileSet {
             }
             stage.measured(actual)?;
             record.bytes = actual;
-            Ok(stage.retain_budget())
+            let tree = fingerprint(&data, c)?;
+            record.tree = Some(tree);
+            // Never authorize a digest for a tree which has not been checked
+            // against the exact identities published by this operation.
+            output.retain_private(c, || {
+                a.check_source_with(c)?;
+                save(&path, &record, Some(&revision))?;
+                temp.manifest = Some(stamp(&path)?.id);
+                file.set_modified(SystemTime::now())?;
+                c.check()
+            })?;
+            Ok((stage.retain_budget(), tree))
         })?;
-        let tree = fingerprint(&data, c)?;
-        record.tree = Some(tree);
-        let paths = roots.into_iter().map(|s| data.join(s)).collect::<Vec<_>>();
-        #[cfg(target_os = "linux")]
-        let uris = Arc::from(write_uris(&paths)?.into_bytes());
-        a.check_source_with(c)?;
-        save(&path, &record, Some(&revision))?;
-        file.set_modified(SystemTime::now())?;
-        c.check()?;
-        let _ = temp.keep();
+        temp.keep = true;
         Ok(Self {
             paths,
             #[cfg(target_os = "linux")]
@@ -577,6 +677,63 @@ mod tests {
         fs::write(&one, b"replacement").unwrap();
         assert!(incoming.verify(&Control::default()).is_err());
         assert!(Incoming::read(vec![tree, empty], &Control::default()).is_err());
+    }
+
+    #[test]
+    fn an_unfinished_offer_does_not_authorize_recursive_cleanup() {
+        let temp = setup();
+        let root = temp.path().join("cache");
+        edit::private(&root, true).unwrap();
+        let folder = root.join("send-0123456789abcdef");
+        edit::private(&folder, true).unwrap();
+        fs::write(folder.join(LEASE), b"").unwrap();
+        let record = Record {
+            owner: stamp(&folder).unwrap().id,
+            bytes: 25,
+            tree: None,
+        };
+        save(&folder.join(RECORD), &record, None).unwrap();
+        let data = folder.join(DATA);
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("foreign"), b"unrecognized").unwrap();
+        let visit = || inventory(&root, Duration::ZERO, &Control::default()).unwrap();
+        assert_eq!(visit(), (1, 25));
+        assert_eq!(fs::read(data.join("foreign")).unwrap(), b"unrecognized");
+        fs::rename(data.join("foreign"), folder.join("foreign")).unwrap();
+        assert_eq!(visit(), (1, 25));
+        assert_eq!(fs::read(folder.join("foreign")).unwrap(), b"unrecognized");
+        fs::rename(folder.join("foreign"), temp.path().join("saved")).unwrap();
+        assert_eq!(visit(), (0, 0));
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn expired_offer_waits_for_an_active_reader_or_writer() {
+        let temp = setup();
+        let root = temp.path().join("cache");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/打印机驱动.zip");
+        let c = Control::default();
+        let a = list(&path, None, &c).unwrap();
+        let select = Selection {
+            base: "Drivers/x64".into(),
+            entries: vec!["说明.txt".into(), "打印机.inf".into()],
+        };
+        for writer in [false, true] {
+            let set = FileSet::prepare_at(&root, &a, &select, None, &c).unwrap();
+            let names = set.paths().to_vec();
+            let open = File::options()
+                .read(true)
+                .write(writer)
+                .open(&names[0])
+                .unwrap();
+            drop(set);
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap().0, 1);
+            assert!(names.iter().all(|p| p.is_file()));
+            drop(open);
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
+            assert!(names.iter().all(|p| !p.exists()));
+        }
     }
 
     #[test]

@@ -532,46 +532,61 @@ impl Snapshot {
 
     #[cfg(target_os = "linux")]
     fn retire(&self, guard: &DirGuard, lock_id: u128, c: &Control) -> Result<Copy> {
-        // Move the directory as a unit BEFORE the last check. A racing
-        // replace-save at the old document pathname can never be unlinked
-        // after its identity check. Use another valid inventory ID so the
-        // complete record remains recoverable if we die after the rename.
-        let folder = &self.copy.folder;
-        let parent = private(folder.parent().ok_or_else(bad)?, false)?;
-        let mut isolated = self.clone();
-        let id = self.copy.id();
-        let last = if id.ends_with('0') { '1' } else { '0' };
-        let other = folder.with_file_name(format!("{}{last}", &id[..id.len() - 1]));
-        linux::publish_tree(folder, &other, guard, &parent)?;
-        isolated.copy.folder.clone_from(&other);
-        let result = (|| {
+        isolate_private(&self.copy.folder, guard, |other| {
+            let mut isolated = self.clone();
+            isolated.copy.folder = other.to_owned();
             // A process which still has the old document open for writing
             // must be able to finish. A read lease also covers in-place saves.
             let doc = isolated.copy.path();
-            let reader = DiscardLease::take(&doc, &self.version)?;
+            let reader = DiscardLease::take(&doc, &self.version, libc::F_RDLCK)?;
             isolated.verify_discard(lock_id, c)?;
-            guard.verify(&other)?;
+            guard.verify(other)?;
             reader.check()?;
             if !remove_verified(&doc, self.version.id, false) {
                 return Err(bad());
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
+            Ok(isolated.copy)
+        })
+    }
+}
+
+/// Move a private directory as a unit before the final version check. A
+/// replace-save at the original path can no longer be removed after its
+/// identity check. Both names remain discoverable after an abrupt exit.
+#[cfg(target_os = "linux")]
+pub(crate) fn isolate_private<T>(
+    folder: &Path,
+    guard: &DirGuard,
+    action: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let parent = private(folder.parent().ok_or_else(bad)?, false)?;
+    let id = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|s| s.is_ascii() && !s.is_empty())
+        .ok_or_else(bad)?;
+    let last = if id.ends_with('0') { '1' } else { '0' };
+    let other = folder.with_file_name(format!("{}{last}", &id[..id.len() - 1]));
+    linux::publish_tree(folder, &other, guard, &parent)?;
+    match action(&other) {
+        Ok(value) => Ok(value),
+        Err(error) => {
             // Never overwrite a directory created by another save.
             linux::publish_tree(&other, folder, guard, &parent).map_err(|_| bad().at(&other))?;
-            return Err(error);
+            Err(error)
         }
-        Ok(isolated.copy)
     }
 }
 
 #[cfg(target_os = "linux")]
-struct DiscardLease(fs::File);
+pub(crate) struct DiscardLease(fs::File, i32);
 
 #[cfg(target_os = "linux")]
 impl DiscardLease {
-    fn take(path: &Path, expected: &Stamp) -> Result<Self> {
+    pub(crate) fn idle(path: &Path, expected: &Stamp) -> Result<Self> {
+        Self::take(path, expected, libc::F_WRLCK)
+    }
+    fn take(path: &Path, expected: &Stamp, kind: i32) -> Result<Self> {
         use std::os::fd::AsRawFd;
         let file = open_snapshot(path, expected)?;
         let fd = file.as_raw_fd();
@@ -581,16 +596,16 @@ impl DiscardLease {
         // SAFETY: both commands take an integer argument and fd is live.
         if unsafe {
             libc::fcntl(fd, linux_raw_sys::general::F_SETSIG as i32, libc::SIGURG) != 0
-                || libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) != 0
+                || libc::fcntl(fd, libc::F_SETLEASE, kind) != 0
         } {
             return Err(Error::msg(Code::Conflict, "edit.writer"));
         }
-        Ok(Self(file))
+        Ok(Self(file, kind))
     }
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         use std::os::fd::AsRawFd;
         // SAFETY: F_GETLEASE has no argument and the wrapper owns this fd.
-        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) } != libc::F_RDLCK {
+        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) } != self.1 {
             return Err(Error::msg(Code::Conflict, "edit.writer"));
         }
         Ok(())

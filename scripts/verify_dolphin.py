@@ -297,9 +297,27 @@ def copy_exit(crash=False):
     t.quit()
     old = time.time() - 1300
     os.utime(active / 'lease', (old, old))
+    # A synthetic, empty interrupted reservation proves the sweep ran
+    # even while the real transfer is pinned by a slow reading client.
+    import json
+    marker = cache / 'send-testreader000000'
+    marker.mkdir(mode=0o700)
+    meta = marker.stat()
+    (marker / 'record').write_text(json.dumps(dict(
+        owner=(meta.st_dev << 64) | meta.st_ino, bytes=0, tree=None)))
+    (marker / 'lease').touch()
+    os.utime(marker / 'lease', (old, old))
+    with (active / 'files/driver.inf').open('rb') as receiver:
+        t.trace.write_bytes(b'')
+        t.launch()
+        lab.wait(lambda: not marker.exists(), 'expired unused reservation')
+        t.quit()
+        validate(active / 'files')
+        assert receiver.read() == b'selected'
+    print('verified live reader survives expiry and restart', flush=True)
     t.trace.write_bytes(b'')
     t.launch()
-    lab.wait(lambda: not active.exists(), 'reap expired release')
+    lab.wait(lambda: not list(cache.glob('send-*')), 'reap expired release')
     print('verified clipboard grace, restart and expiry', 'crash' if crash else 'quit', flush=True)
 
 
