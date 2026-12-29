@@ -3183,3 +3183,42 @@ fn repair_rechecks_source_and_does_not_discard_an_occupied_destination() {
         ui.close_dialog();
     }
 }
+
+#[test]
+fn translated_main_menus_own_their_full_hit_range() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        for lang in [Language::English, Language::Chinese] {
+            ui.prefs.language = lang;
+            let bar = frame(&mut ui);
+            let mut right = 0;
+            for i in 0..MENUS.len() {
+                let title = bar
+                    .tiles
+                    .iter()
+                    .find(|t| t.target == Target::Menu(i))
+                    .unwrap();
+                let a = title.area;
+                assert!(a.x >= right);
+                right = a.x + a.w;
+                assert_eq!(bar.hit(right - 1, a.y), Target::Menu(i));
+                if lang == Language::English && i == 1 {
+                    assert_eq!(title.text, "Commands");
+                }
+                click(&mut ui, Target::Menu(i));
+                let popup = frame(&mut ui);
+                let first = popup
+                    .tiles
+                    .iter()
+                    .find(|t| t.target == Target::MenuItem(0))
+                    .unwrap()
+                    .area;
+                assert_eq!(first.x, a.x.min(popup.w - first.w));
+                assert_eq!(first.y, a.y + a.h);
+                assert_eq!(popup.hit(first.x, first.y), Target::MenuItem(0));
+                ui.key("escape", false);
+            }
+        }
+    }
+}

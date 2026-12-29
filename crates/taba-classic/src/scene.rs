@@ -290,17 +290,19 @@ impl Scene {
         for (i, label) in MENUS.iter().enumerate() {
             let hot = ui.menu == Some(crate::Menu::Main(i))
                 || (ui.focus == Focus::Menu && ui.menu.is_none() && ui.active == i);
+            let title = lang.text(label);
+            let width = (title.width() as i32 + 2).max(7) * u;
             self.put(
                 x,
                 y,
-                7 * u,
+                width,
                 bar,
                 if hot { Active } else { Menu },
-                lang.text(label),
+                title,
                 Target::Menu(i),
                 true,
             );
-            x += 7 * u;
+            x += width;
         }
         self.put(
             w - 20 * u,
@@ -415,6 +417,7 @@ impl Scene {
             162
         };
         let edit_end = end - 5 * u;
+        let clear_width = if t { 5 * u } else { 6 * u };
         self.put(
             edit_end,
             y,
@@ -433,7 +436,7 @@ impl Scene {
         self.put(
             x,
             y,
-            edit_end - x - i32::from(t) - if editing { 5 * u } else { 0 },
+            edit_end - x - i32::from(t) - if editing { clear_width } else { 0 },
             addr,
             if editing { Editing } else { Input },
             if editing {
@@ -446,9 +449,9 @@ impl Scene {
         );
         if editing {
             self.put(
-                edit_end - 5 * u,
+                edit_end - clear_width,
                 y,
-                5 * u,
+                clear_width,
                 addr,
                 Button,
                 lang.text("nav.clear"),
@@ -471,6 +474,8 @@ impl Scene {
             y,
             if t && lang != Language::Chinese {
                 6
+            } else if editing && !t {
+                8 * u
             } else {
                 5 * u
             },
@@ -486,26 +491,6 @@ impl Scene {
             } else {
                 Target::Command(Cmd::Refresh)
             },
-            true,
-        );
-        self.put(
-            w - 6 * u,
-            y,
-            3 * u,
-            addr,
-            Button,
-            "‹",
-            Target::Horizontal(-5),
-            true,
-        );
-        self.put(
-            w - 3 * u,
-            y,
-            3 * u,
-            addr,
-            Button,
-            "›",
-            Target::Horizontal(5),
             true,
         );
         y += addr;
@@ -574,6 +559,21 @@ impl Scene {
         }
         ui.horizontal = ui.horizontal.min(((max_offset + u - 1) / u) as usize);
         hidden = ui.horizontal as i32 * u;
+        for (x, arrow, step, enabled) in [
+            (w - 6 * u, "‹", -5, hidden > 0),
+            (w - 3 * u, "›", 5, hidden < max_offset),
+        ] {
+            self.put(
+                x,
+                y - addr,
+                3 * u,
+                addr,
+                if enabled || t { Button } else { Off },
+                arrow,
+                Target::Horizontal(step),
+                true,
+            );
+        }
         self.put(0, y, w, header, Head, "", Target::Background, false);
         self.put(
             0,
@@ -787,14 +787,23 @@ impl Scene {
             }
         }
         let (track, thumb, offset) = self.scroll_bar(b.count() + 1, ui.page, top);
-        self.put(w - sb, y, sb, r, Scroll, "▲", Target::ScrollBy(-1), true);
+        self.put(
+            w - sb,
+            y,
+            sb,
+            r,
+            if t || top > 0 { Scroll } else { Off },
+            "▲",
+            Target::ScrollBy(-1),
+            true,
+        );
         self.put(w - sb, y + r, sb, track, Scroll, "", Target::Scroll, true);
         self.put(
             w - sb,
             y + r + offset,
             sb,
             thumb,
-            Thumb,
+            if t || thumb < track { Thumb } else { Scroll },
             "",
             Target::Scroll,
             true,
@@ -804,7 +813,11 @@ impl Scene {
             y + available - r,
             sb,
             r,
-            Scroll,
+            if t || top + ui.page <= b.count() {
+                Scroll
+            } else {
+                Off
+            },
             "▼",
             Target::ScrollBy(1),
             true,
@@ -952,7 +965,12 @@ impl Scene {
         let w = (if self.terminal { 42 } else { columns as i32 } * u).min(self.w);
         let h = (commands.len() as i32 + 1) * r;
         let (x, y) = match menu {
-            Menu::Main(i) => (i as i32 * 7 * u, if self.terminal { 2 } else { 28 }),
+            Menu::Main(i) => self
+                .tiles
+                .iter()
+                .find(|t| t.target == Target::Menu(i))
+                .map(|t| (t.area.x, t.area.y + t.area.h))
+                .unwrap_or_default(),
             Menu::More => (self.w - w, if self.terminal { 3 } else { 98 }),
             _ if ui.menu_at == (0, 0) => (9 * u, self.list.y),
             _ => ui.menu_at,

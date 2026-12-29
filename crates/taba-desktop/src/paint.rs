@@ -172,9 +172,12 @@ impl Desktop {
             return node
                 .id(id)
                 .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(if role == Title { p.accent } else { p.hover })))
-                .active(|s| s.bg(rgb(if role == Title { p.selected } else { p.pressed })))
+                .when(role == Off, |node| node.opacity(0.55))
+                .when(role != Off, |node| {
+                    node.cursor_pointer()
+                        .hover(|s| s.bg(rgb(if role == Title { p.accent } else { p.hover })))
+                        .active(|s| s.bg(rgb(if role == Title { p.selected } else { p.pressed })))
+                })
                 .when(show_tip || dialog, |node| {
                     node.tooltip(move |w, c| {
                         gpui_component::tooltip::Tooltip::new(name.clone()).build(w, c)
