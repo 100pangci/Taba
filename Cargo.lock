@@ -7321,6 +7321,7 @@ name = "taba-core"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "crc32fast",
  "encoding_rs",
  "filetime",
  "fs2",

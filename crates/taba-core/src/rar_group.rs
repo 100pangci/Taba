@@ -228,6 +228,50 @@ mod tests {
     }
 }
 
+/// RAR5 REV v1 stores the data volume count and the declared sizes in a
+/// CRC-protected header. This bounded read also detects a missing last volume
+/// which a directory scan alone cannot see. Payload verification belongs to
+/// the repair engine and the subsequent whole-archive test.
+#[cfg(target_os = "linux")]
+fn recovery_sizes(source: &Path) -> Option<Vec<u64>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut prefix = [0u8; 16];
+    file.read_exact(&mut prefix).ok()?;
+    if &prefix[..8] != b"Rar!\x1aRev" {
+        return None;
+    }
+    let size = u32::from_le_bytes(prefix[12..].try_into().ok()?) as usize;
+    if !(11..=11 + 12 * 4096).contains(&size) {
+        return None;
+    }
+    let mut header = vec![0; size];
+    file.read_exact(&mut header).ok()?;
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&prefix[12..]);
+    crc.update(&header);
+    if crc.finalize().to_le_bytes() != prefix[8..12] || header[0] != 1 {
+        return None;
+    }
+    let data = u16::from_le_bytes([header[1], header[2]]) as usize;
+    let recovery = u16::from_le_bytes([header[3], header[4]]) as usize;
+    let ordinal = u16::from_le_bytes([header[5], header[6]]) as usize;
+    if data < 3 || size != 11 + data * 12 || !(data..data + recovery).contains(&ordinal) {
+        return None;
+    }
+    header[11..]
+        .chunks_exact(12)
+        .map(|entry| Some(u64::from_le_bytes(entry[..8].try_into().ok()?)))
+        .collect()
+}
+
 /// Suggest only a single interior gap. The REV ordinal is independent of the
 /// missing data ordinal. Reconstruction still verifies the engine's output.
 #[cfg(target_os = "linux")]
@@ -248,6 +292,10 @@ pub fn recovery_target(source: &Path, c: &Control) -> Result<Option<PathBuf>> {
     {
         return Ok(None);
     }
+    let original = stamp(source)?;
+    let Some(sizes) = recovery_sizes(source) else {
+        return Ok(None);
+    };
     let mut files = BTreeMap::new();
     for item in fs::read_dir(
         source
@@ -273,7 +321,7 @@ pub fn recovery_target(source: &Path, c: &Control) -> Result<Option<PathBuf>> {
     let Some((&last, _)) = files.last_key_value() else {
         return Ok(None);
     };
-    if last as usize != files.len() {
+    if last as usize != files.len() || sizes.len() != files.len() + 1 {
         return Ok(None);
     }
     let mut gap = None;
@@ -281,14 +329,18 @@ pub fn recovery_target(source: &Path, c: &Control) -> Result<Option<PathBuf>> {
         c.check()?;
         let expected = source.with_file_name(format!("{stem}.part{:0width$}.rar", index + 1));
         if let Some((_, path)) = files.get(&index) {
-            if *path != expected || inspect(path)? != Header::Volume(Some(index)) {
+            if *path != expected
+                || inspect(path)? != Header::Volume(Some(index))
+                || path.symlink_metadata()?.len() != sizes[index as usize]
+            {
                 return Ok(None);
             }
         } else {
             gap = Some(expected);
         }
     }
-    Ok(gap)
+    c.check()?;
+    Ok(gap.filter(|_| stamp(source).ok() == Some(original)))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -302,7 +354,24 @@ fn recovery_requires_one_consistent_interior_gap() {
         fs::write(path(n), bytes).unwrap();
     };
     let rev = dir.path().join("Archive.part1.rev");
-    fs::write(&rev, b"Rar!\x1aRev").unwrap();
+    let make_rev = |count: u16| {
+        let mut body = vec![1];
+        for value in [count, 1, count] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body.extend_from_slice(&[0; 4]);
+        for _ in 0..count {
+            body.extend_from_slice(&17u64.to_le_bytes());
+            body.extend_from_slice(&[0; 4]);
+        }
+        let mut block = (body.len() as u32).to_le_bytes().to_vec();
+        block.extend(body);
+        let mut bytes = b"Rar!\x1aRev".to_vec();
+        bytes.extend(crc32fast::hash(&block).to_le_bytes());
+        bytes.extend(block);
+        fs::write(&rev, bytes).unwrap()
+    };
+    make_rev(3);
     let c = Control::default();
     let suggest = || recovery_target(&rev, &c).unwrap();
     add("03");
@@ -310,9 +379,25 @@ fn recovery_requires_one_consistent_interior_gap() {
     add("01");
     fs::write(dir.path().join("Archive2.part02.rar"), b"other").unwrap();
     assert_eq!(suggest(), Some(path("02")));
+    // A second gap at the end, wrong sizes, or a damaged REV must suppress
+    // the suggestion even though the visible internal gap is unchanged.
+    make_rev(4);
+    assert_eq!(suggest(), None);
+    make_rev(3);
+    let mut bad = fs::read(&rev).unwrap();
+    bad[8] ^= 1;
+    fs::write(&rev, bad).unwrap();
+    assert_eq!(suggest(), None);
+    make_rev(3);
+    let mut wrong = fs::read(path("03")).unwrap();
+    wrong.push(0);
+    fs::write(path("03"), wrong).unwrap();
+    assert_eq!(suggest(), None);
+    add("03");
     add("3");
     assert_eq!(suggest(), None);
     fs::remove_file(path("3")).unwrap();
+    make_rev(5);
     add("05");
     assert_eq!(suggest(), None);
     add("02");

@@ -17,6 +17,9 @@ time = { version = "0.3", features = ["local-offset","formatting"] }
 fs2 = "0.4"
 encoding_rs = "0.8"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+crc32fast = "1"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
