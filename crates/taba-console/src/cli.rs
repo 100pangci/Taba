@@ -10,9 +10,13 @@ use zeroize::Zeroizing;
 
 const COMMAND_HELP: &str =
     "{about}\n\n用法  {usage}\n\n路径\n{positionals}\n\n选项\n{options}{after-help}";
-#[cfg(feature = "tui")]
+#[cfg(all(feature = "tui", not(feature = "gui")))]
 const START: &str = "交互终端可用 taba tui [路径] 或直接给出路径。列表按 m 打开菜单，F1 查看帮助。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
-#[cfg(not(feature = "tui"))]
+#[cfg(all(feature = "gui", feature = "tui"))]
+const START: &str = "完整版可用 taba --gui [--] [路径] 打开图形界面，用 taba --tui [路径] 进入全屏终端。\n交互终端也可用 taba tui [路径] 或直接给出路径。列表按 m 打开菜单，F1 查看帮助。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
+#[cfg(all(feature = "gui", not(feature = "tui")))]
+const START: &str = "完整版可用 taba --gui [--] [路径] 打开图形界面。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
+#[cfg(not(any(feature = "gui", feature = "tui")))]
 const START: &str =
     "精简脚本版。所有命令均不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
 
