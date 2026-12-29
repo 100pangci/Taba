@@ -1,5 +1,11 @@
 use crate::*;
-pub const MENUS: [&str; 5] = ["文件", "命令", "工具", "选项", "帮助"];
+pub const MENUS: [&str; 5] = [
+    "menu.file",
+    "menu.commands",
+    "menu.tools",
+    "menu.options",
+    "menu.help",
+];
 macro_rules! commands {
     ($($id:ident,$menu:literal,$shortcut:literal,[$($key:literal),*];)*)=>{
         #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
@@ -170,7 +176,13 @@ impl Ui {
             .into_iter()
             .filter(|&cmd| self.reason(cmd).is_none())
             .collect(),
-            Menu::Blank => vec![Up, Refresh, Open, Find, Layout, Tasks, Settings, Help],
+            Menu::Blank => [Up, Refresh, Open, Find, Layout, Tasks, Settings, Help]
+                .into_iter()
+                .filter(|&cmd| self.reason(cmd).is_none())
+                .collect(),
+            Menu::More if !self.terminal && self.visible_tools < TOOLBAR.len() => {
+                TOOLBAR[self.visible_tools..].to_vec()
+            }
             Menu::More => TOOLBAR.to_vec(),
         }
     }
@@ -192,13 +204,12 @@ impl Ui {
         let scan = batch.as_ref().is_some_and(|p| p.len() == 1);
         let lang = self.prefs.language.current();
         let name = match cmd {
-            Cmd::Extract if scan => "扫描目录中的压缩包并解压",
-            Cmd::Test if scan => "扫描目录中的压缩包并测试",
-            Cmd::Extract if batch.is_some() => "批量解压到",
-            Cmd::Test if batch.is_some() => "批量测试",
+            Cmd::Extract if scan => lang.text("menu.scan"),
+            Cmd::Test if scan => lang.text("menu.check"),
+            Cmd::Extract if batch.is_some() => lang.text("menu.batch"),
+            Cmd::Test if batch.is_some() => lang.text("menu.tests"),
             _ => cmd.localized(lang),
         };
-        let name = lang.label(name);
         if menu != Menu::Context {
             return name.into();
         }

@@ -179,17 +179,26 @@ fn list_jobs() -> Result<Vec<QueueJob>> {
     }
 }
 
-fn job_summary(job: &QueueJob) -> String {
-    let mut s = format!(
-        "任务 {}  ·  {}  ·  第 {} 次",
-        job.job_id,
-        status_label(&job.status),
-        job.attempt.max(1)
+fn job_summary(job: &QueueJob, lang: Language) -> String {
+    let mut s = lang.format(
+        "queue.job",
+        &[
+            ("id", &job.job_id),
+            ("status", lang.label(status_label(&job.status))),
+            ("attempt", &job.attempt.max(1).to_string()),
+        ],
     );
     if let Some(req) = &job.request_id {
-        s.push_str(&format!("  ·  请求 {}", short(req)));
+        s.push_str(&format!(
+            "  ·  {} {}",
+            lang.text("queue.request"),
+            short(req)
+        ));
     }
-    s.push_str(&format!("  ·  {} 项", job.children.len()));
+    s.push_str(&format!(
+        "  ·  {}",
+        lang.count("entries", job.children.len())
+    ));
     s
 }
 fn short(s: &str) -> String {
@@ -202,22 +211,22 @@ fn short(s: &str) -> String {
 fn fmt_bytes(n: u64) -> String {
     size(n)
 }
-fn child_summary(child: &QueueChild) -> String {
+fn child_summary(child: &QueueChild, lang: Language) -> String {
     let dest = child
         .dest
         .as_ref()
         .map(|p| format!(" → {}", p.display()))
-        .unwrap_or_else(|| "  ·  测试".into());
+        .unwrap_or_else(|| format!("  ·  {}", lang.text("cmd.Test")));
     let mut s = format!(
         "    [{}] {}  {}{}",
         child.id,
-        status_label(&child.status),
+        lang.label(status_label(&child.status)),
         child.source.display(),
         dest
     );
     if matches!(child.status.as_str(), "running" | "paused" | "pausing") {
         if let Some(stage) = &child.stage {
-            s.push_str(&format!("  ·  {stage}"));
+            s.push_str(&format!("  ·  {}", lang.label(stage)));
         }
         if let (Some(done), Some(total)) = (child.done, child.total)
             && total > 0
@@ -233,7 +242,7 @@ fn child_summary(child: &QueueChild) -> String {
         }
     }
     if let Some(err) = &child.error {
-        s.push_str(&format!("  ·  {err}"));
+        s.push_str(&format!("  ·  {}", lang.label(err)));
     }
     if let Some(result) = &child.result
         && let Some(obj) = result.as_object()
@@ -241,24 +250,32 @@ fn child_summary(child: &QueueChild) -> String {
         let completed = obj.get("completed").and_then(Json::as_u64).unwrap_or(0);
         let failed = obj.get("failed").and_then(Json::as_u64).unwrap_or(0);
         let skipped = obj.get("skipped").and_then(Json::as_u64).unwrap_or(0);
-        s.push_str(&format!(
-            "  ·  完成 {completed} 失败 {failed} 跳过 {skipped}"
+        s.push_str("  ·  ");
+        s.push_str(&lang.format(
+            "queue.summary",
+            &[
+                ("done", &completed.to_string()),
+                ("failed", &failed.to_string()),
+                ("skipped", &skipped.to_string()),
+            ],
         ));
     }
     if child.status == "password" && child.request_id.is_some() {
-        s.push_str("  ·  选择后按“密码”输入");
+        s.push_str("  ·  ");
+        s.push_str(lang.text("queue.choose_password"));
     }
     if child.status == "conflict" && child.request_id.is_some() {
-        s.push_str("  ·  选择后按“冲突”处理");
+        s.push_str("  ·  ");
+        s.push_str(lang.text("queue.choose_conflict"));
     }
     s
 }
 
-fn build_rows(jobs: &[QueueJob]) -> (Vec<String>, Vec<QueueRow>) {
+fn build_rows(jobs: &[QueueJob], lang: Language) -> (Vec<String>, Vec<QueueRow>) {
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     for job in jobs {
-        lines.push(clip(&job_summary(job), 76));
+        lines.push(clip(&job_summary(job, lang), 76));
         rows.push(QueueRow {
             job_id: job.job_id.clone(),
             child_id: None,
@@ -269,7 +286,7 @@ fn build_rows(jobs: &[QueueJob]) -> (Vec<String>, Vec<QueueRow>) {
             dest: None,
         });
         for (index, child) in job.children.iter().enumerate() {
-            lines.push(clip(&child_summary(child), 76));
+            lines.push(clip(&child_summary(child, lang), 76));
             rows.push(QueueRow {
                 job_id: job.job_id.clone(),
                 child_id: Some(child.id.clone()),
@@ -371,7 +388,7 @@ impl Ui {
         if !matches!(d.sheet, Sheet::Tasks) {
             return;
         }
-        let (mut lines, rows) = build_rows(&self.queue_jobs);
+        let (mut lines, rows) = build_rows(&self.queue_jobs, self.prefs.language.current());
         if lines.is_empty() {
             lines.push("暂无后台任务。".into());
         }
@@ -685,7 +702,7 @@ impl Ui {
                     }
                 } else {
                     for child in &job.children {
-                        lines.push(child_summary(child));
+                        lines.push(child_summary(child, self.prefs.language.current()));
                     }
                 }
                 let mut view =

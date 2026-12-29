@@ -70,8 +70,9 @@ def render():
                   re.findall(r'^\s*(\w+),(\d),"([^"]*)",\[', src, re.M)]
     menus = re.findall(
         '"([^"]+)"',
-        next(line for line in src.splitlines() if line.startswith("pub const MENUS")),
+        src.split("pub const MENUS:", 1)[1].split("];", 1)[0],
     )
+    menus = [labels[item] for item in menus]
     assert {r[0] for r in registered} == set(notes) and len(registered) == len(notes)
     lines = [
         """# Taba 命令与输入对照

@@ -92,6 +92,9 @@ impl Ui {
                 }
             }
         }
+        if change_language {
+            self.queue_sync_dialog();
+        }
         self.prefs.save(SaveGroup::Appearance {
             terminal,
             theme: change_theme,
@@ -108,8 +111,8 @@ impl Ui {
             language = LANGUAGES[(index(&LANGUAGES, language) + 1) % LANGUAGES.len()];
         }
         if let Err(e) = self.apply_appearance(theme, language) {
-            let message = self.prefs.language.current().text("session_only");
-            self.message = format!("{message} · {e}");
+            let lang = self.prefs.language.current();
+            self.message = format!("{} · {}", lang.text("session_only"), lang.diagnostic(&e));
             if let Some(d) = self.dialogs.last_mut() {
                 d.error.clone_from(&self.message);
             }

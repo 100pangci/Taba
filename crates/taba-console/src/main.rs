@@ -68,7 +68,11 @@ fn main() -> ExitCode {
                 "Taba {}  ·  taba {}<list|test|extract|create> …  ·  taba --help",
                 taba_core::VERSION,
                 if cfg!(feature = "tui") {
-                    "tui [路径]  /  "
+                    if taba_core::Language::cli() == taba_core::Language::English {
+                        "tui [PATH]  /  "
+                    } else {
+                        "tui [路径]  /  "
+                    }
                 } else {
                     ""
                 }
@@ -121,7 +125,9 @@ fn main() -> ExitCode {
             if json {
                 return cli::print_help(name, e.to_string());
             }
-            let _ = e.print();
+            use std::io::Write;
+            let _ = std::io::stdout()
+                .write_all(taba_core::Language::cli().help(e.to_string()).as_bytes());
             return ExitCode::SUCCESS;
         }
         Err(e) => {

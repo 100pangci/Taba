@@ -215,16 +215,20 @@ impl Scene {
         }
         s
     }
-    fn text_actions(&mut self, right: i32, y: i32, ed: &Editor, can_paste: bool) {
+    fn text_actions(&mut self, right: i32, y: i32, ed: &Editor, can_paste: bool, lang: Language) {
         let mut x = right;
         for (name, action, enabled) in [
-            ("粘贴", Target::EditPaste, can_paste),
+            (lang.text("nav.paste"), Target::EditPaste, can_paste),
             (
-                "复制",
+                lang.text("nav.copy"),
                 Target::EditCopy,
                 !ed.secret && ed.caret != ed.anchor,
             ),
-            ("全选", Target::EditSelectAll, !ed.text.is_empty()),
+            (
+                lang.text("compact.all"),
+                Target::EditSelectAll,
+                !ed.text.is_empty(),
+            ),
         ] {
             if ed.secret && action == Target::EditCopy {
                 continue;
@@ -292,7 +296,7 @@ impl Scene {
                 7 * u,
                 bar,
                 if hot { Active } else { Menu },
-                lang.label(label),
+                lang.text(label),
                 Target::Menu(i),
                 true,
             );
@@ -332,6 +336,7 @@ impl Scene {
         self.put(0, y, w, tool, Bar, "", Target::Background, false);
         x = if t { 0 } else { 5 };
         let toolw = if t { 10 } else { 76 };
+        ui.visible_tools = 0;
         for (i, &cmd) in TOOLBAR.iter().enumerate() {
             if x + toolw + 8 * u > w {
                 break;
@@ -362,15 +367,20 @@ impl Scene {
                 true,
             );
             self.decorate(Decoration::Tool(cmd, disabled));
+            ui.visible_tools += 1;
             x += toolw;
         }
-        if t || x < 7 * toolw {
+        if t || ui.visible_tools < TOOLBAR.len() {
             self.put(
                 w - 9 * u,
                 y,
                 9 * u,
                 tool,
-                Button,
+                if ui.focus == Focus::Tools && ui.active >= ui.visible_tools {
+                    Active
+                } else {
+                    Button
+                },
                 lang.text("menu.more"),
                 Target::More,
                 true,
@@ -399,7 +409,11 @@ impl Scene {
             );
         }
         x = seg * 3;
-        let end = w - if t { 17 } else { 162 };
+        let end = w - if t {
+            if lang == Language::English { 18 } else { 17 }
+        } else {
+            162
+        };
         let edit_end = end - 5 * u;
         self.put(
             edit_end,
@@ -411,7 +425,7 @@ impl Scene {
             } else {
                 Button
             },
-            lang.text("nav.history"),
+            lang.text(if t { "compact.history" } else { "nav.history" }),
             Target::Command(Cmd::History),
             true,
         );
@@ -455,13 +469,17 @@ impl Scene {
         self.put(
             end + 6 * u,
             y,
-            5 * u,
+            if t && lang == Language::English {
+                6
+            } else {
+                5 * u
+            },
             addr,
             Button,
             if editing {
                 lang.text("button.cancel")
             } else {
-                lang.text("cmd.Refresh")
+                lang.text(if t { "compact.refresh" } else { "cmd.Refresh" })
             },
             if editing {
                 Target::Restore
@@ -614,6 +632,9 @@ impl Scene {
                 Target::Header(i),
                 false,
             );
+            if !t && matches!(i, 1 | 4) {
+                self.decorate(Decoration::Number);
+            }
             let border = if t { 1 } else { 5 };
             self.put(
                 x + cw - border,
@@ -834,22 +855,28 @@ impl Scene {
         } else if let Some(n) = &ui.nav {
             let p = n.control.snapshot();
             if t {
-                format!("正在读取…   {}  ·  点击查看任务  F8", p.stage)
+                format!(
+                    "{}   {}  ·  {}  F8",
+                    lang.text("nav.read"),
+                    lang.label(&p.stage),
+                    lang.text("task.progress_link")
+                )
             } else {
-                format!("正在读取…   {}", p.stage)
+                format!("{}   {}", lang.text("nav.read"), lang.label(&p.stage))
             }
         } else if !ui.message.is_empty() {
-            ui.message.clone()
+            localized_title(lang, &ui.message)
         } else if let Some(f) = &b.view.location.filter {
             let current = b.row().map(|v| b.view.partial(&v.id)).unwrap_or_default();
             format!(
-                "{} “{}” · 点击返回  │  {current}",
+                "{} “{}” · {}  │  {current}",
                 if f.recursive {
-                    "递归查找"
+                    lang.text("nav.search")
                 } else {
-                    "当前目录"
+                    lang.text("nav.current")
                 },
-                f.query
+                f.query,
+                lang.text("nav.filter_hint")
             )
         } else if t {
             (if ui.mouse {
@@ -880,7 +907,7 @@ impl Scene {
             false,
         );
         if address_edit {
-            self.text_actions(w, y, &ui.address, ui.clipboard.is_some());
+            self.text_actions(w, y, &ui.address, ui.clipboard.is_some(), lang);
         }
         y += sh;
         if t {
@@ -913,7 +940,11 @@ impl Scene {
         let lang = ui.prefs.language.current();
         let commands = &ui.menu_snapshot;
         let u = self.unit;
-        let r = if self.terminal { 1 } else { 26 };
+        let r = if self.terminal {
+            1
+        } else {
+            26.min(self.h / (commands.len() as i32 + 1)).max(1)
+        };
         let columns = commands
             .iter()
             .enumerate()
@@ -1018,10 +1049,10 @@ impl Scene {
         let phase = ui.progress().map(|p| p.phase);
         let d = ui.dialogs.last_mut().unwrap();
         if matches!(d.sheet, Sheet::Help) {
-            for (line, text) in d
-                .lines
-                .iter_mut()
-                .zip(ui.events.header(ui.terminal, ui.mouse))
+            for (line, text) in
+                d.lines
+                    .iter_mut()
+                    .zip(ui.events.header(ui.terminal, ui.mouse, lang))
             {
                 *line = text;
             }
@@ -1036,7 +1067,7 @@ impl Scene {
             d.lines = vec!["正在提交，暂不可中断。可返回任务，或等待提交结束后退出。".into()];
         }
         let (t, u) = (self.terminal, self.unit);
-        let r = if t { 1 } else { 31 };
+        let default_row = if t { 1 } else { 31 };
         let line = if t { 1 } else { 23 };
         let top = if t { 1 } else { 36 };
         let inset = if t { 2 } else { 18 };
@@ -1063,6 +1094,14 @@ impl Scene {
         };
         let nf = d.fields.len() as i32 - inline;
         let button_rows = 1;
+        // Keep the footer and at least two lines of guidance reachable at
+        // fractional scaling and in a short window. Fields remain tab-able.
+        let r = if t {
+            default_row
+        } else {
+            let spare = self.h - top - gap * 2 - line * 3 - 12;
+            default_row.min((spare / (nf + button_rows)).max(22))
+        };
         let fixed = top + gap * 2 + nf * r + line + r * button_rows + if t { 1 } else { 12 };
         let max_lines = ((self.h - 2 * gap - fixed) / line).max(1) as usize;
         ui.dialog_page = max_lines;
@@ -1155,7 +1194,12 @@ impl Scene {
                     history_label(s, units)
                 )
             } else if directory || records {
-                format!("{} {s}", if selected { ">" } else { " " })
+                let text = if records && lang == Language::English {
+                    localized_record(lang, s)
+                } else {
+                    s.clone()
+                };
+                format!("{} {text}", if selected { ">" } else { " " })
             } else {
                 localized_line(lang, d, i, s)
             };
@@ -1201,7 +1245,11 @@ impl Scene {
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
             let mut value = f.render(d.show);
-            let field_label = lang.label(&f.label);
+            let field_label = match (&d.sheet, f.id) {
+                (Sheet::Settings, "rar") => lang.text("settings.engine_short"),
+                (Sheet::Settings, "recovery") => lang.text("settings.recovery_short"),
+                _ => lang.label(&f.label),
+            };
             if lang == Language::English {
                 match &f.value {
                     Value::Option(items, n) if f.id != "preset" || *n == 0 => {
@@ -1210,6 +1258,7 @@ impl Scene {
                     Value::Check(v) => {
                         value = format!("[{}] {field_label}", if *v { "x" } else { " " })
                     }
+                    Value::Line(s) if f.id == "method" => value = lang.label(s).to_owned(),
                     Value::Link(b) => value = lang.label(b.name()).into(),
                     _ => (),
                 }
@@ -1234,26 +1283,31 @@ impl Scene {
             let fh = if t { 1 } else { r - 2 };
             let fy = if t { field_y } else { field_y + 1 };
             if let Some(why) = f.disabled {
+                let why = lang.label(why);
                 let label = match f.value {
-                    Value::Check(_) => format!("– {}  ·  {why}", f.label),
-                    Value::Option(_, _) => format!("– {}  {}  ·  {why}", f.label, value),
-                    _ => format!("– {}  ·  {why}", f.label),
+                    Value::Option(_, _) => format!("– {field_label}  {value}  ·  {why}"),
+                    _ => format!("– {field_label}  ·  {why}"),
                 };
                 self.put(left, fy, inner, fh, Role::Off, label, target, false);
                 field_y += r;
                 continue;
             }
+            let field_width = if lang == Language::English {
+                if t { 17 * u } else { (18 * u).min(inner / 3) }
+            } else {
+                14 * u
+            };
             let (label_width, role) = match &f.value {
                 Value::Check(_) | Value::Link(_) => {
                     (0, if hot { Role::Active } else { Role::Button })
                 }
-                Value::Line(_) => (14 * u, Role::Muted),
-                Value::Edit(_) => (14 * u, if hot { Role::Editing } else { Role::Input }),
+                Value::Line(_) => (field_width, Role::Muted),
+                Value::Edit(_) => (field_width, if hot { Role::Editing } else { Role::Input }),
                 Value::Option(opts, _) => {
                     if d.options == Some(i) {
                         dropdown = Some((field_y + r, opts, d.option_cursor))
                     }
-                    (14 * u, if hot { Role::Active } else { Role::Button })
+                    (field_width, if hot { Role::Active } else { Role::Button })
                 }
             };
             let decoration = if t {
@@ -1338,15 +1392,17 @@ impl Scene {
             d.error.clone()
         } else if history {
             format!(
-                "{}/{}   单击或 ↑↓、Enter 填入地址，核对后转到",
+                "{}/{}   {}",
                 d.chosen + 1,
-                lines.len()
+                lines.len(),
+                lang.text("nav.history_hint")
             )
         } else if records {
             format!(
-                "{}/{}    单击记录或 ↑↓ 选择、Enter 查看详情",
+                "{}/{}    {}",
                 d.chosen + 1,
-                lines.len()
+                lines.len(),
+                lang.text("task.choose")
             )
         } else if directory && ui.picker_job.is_some() {
             "正在读取目录，仍可返回…".into()
@@ -1354,10 +1410,11 @@ impl Scene {
             "单击后确定或 Space 选用，双击或 Enter 进入".into()
         } else if scroll {
             format!(
-                "{}–{} / {}  ·  ↑↓ 滚动",
+                "{}–{} / {}  ·  {}",
                 d.top + 1,
                 (d.top + count).min(lines.len()),
-                lines.len()
+                lines.len(),
+                lang.text("nav.scroll")
             )
         } else if t && !d.fields.is_empty() {
             "Tab 切换   ← → 调整   Enter 确认   Esc 返回".into()
@@ -1392,7 +1449,7 @@ impl Scene {
             } else {
                 Role::Error
             },
-            lang.label(&status),
+            localized_error(lang, &status),
             Target::Popup,
             false,
         );
@@ -1405,7 +1462,7 @@ impl Scene {
                 ..
             }) = d.fields.get(d.focus)
         {
-            self.text_actions(left + inner, btn_y - line, ed, ui.clipboard.is_some());
+            self.text_actions(left + inner, btn_y - line, ed, ui.clipboard.is_some(), lang);
         }
         let mut bx = x + w - inset;
         let manager = matches!(d.sheet, Sheet::Tasks);
@@ -1540,6 +1597,9 @@ impl Scene {
 }
 
 fn localized_title(lang: Language, s: &str) -> String {
+    if lang == Language::Chinese || lang.label(s) != s {
+        return lang.label(s).to_owned();
+    }
     s.split(" · ")
         .map(|part| lang.label(part))
         .collect::<Vec<_>>()
@@ -1550,7 +1610,18 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
         return s.to_owned();
     }
     match &d.sheet {
-        Sheet::Preview | Sheet::Directory { .. } | Sheet::History => return s.to_owned(),
+        Sheet::Preview | Sheet::Directory { .. } | Sheet::History | Sheet::Find => {
+            return s.to_owned();
+        }
+        Sheet::Progress | Sheet::Details | Sheet::Reading(_) if matches!(i, 1 | 2) => {
+            return s.to_owned();
+        }
+        Sheet::QueuePassword { .. } | Sheet::QueueResolve { .. } if i == 0 => return s.to_owned(),
+        Sheet::Password { .. } => return localized_error(lang, s),
+        Sheet::Message | Sheet::QueueDetails { .. } if d.title == "后台任务详情" => {
+            return localized_detail(lang, s);
+        }
+        Sheet::Message | Sheet::QueueDetails { .. } => return localized_report(lang, s),
         Sheet::Extract { scopes, .. } => {
             if i == 0 {
                 return s.to_owned();
@@ -1577,10 +1648,14 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
             if i == 0
                 && let Some((_, names)) = s.split_once("   ")
             {
-                return format!("{} {}   {names}", sources.len(), lang.text("hint.sources"));
+                return format!("{}   {names}", lang.count("sources", sources.len()));
             }
             if i == 1 {
-                return s.to_owned();
+                return if s == "尚未确定输出路径" {
+                    lang.text("hint.invalid").into()
+                } else {
+                    s.to_owned()
+                };
             }
             if i == 2 {
                 return s
@@ -1605,6 +1680,22 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
             }
         }
         Sheet::Settings if i == 1 => return s.to_owned(),
+        Sheet::Settings if s.starts_with("RAR ") => {
+            return s
+                .split("  ·  ")
+                .map(|s| lang.label(s))
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+        }
+        #[cfg(target_os = "linux")]
+        Sheet::Test { .. } if i == 0 => return s.to_owned(),
+        Sheet::Help if s.starts_with(Language::Chinese.text("help.backend")) => {
+            if let Some((state, path)) =
+                s[Language::Chinese.text("help.backend").len()..].split_once("  ")
+            {
+                return format!("{}{}  {path}", lang.text("help.backend"), lang.label(state));
+            }
+        }
         Sheet::Help if s.contains("  /  ") => {
             return s
                 .split("  /  ")
@@ -1620,10 +1711,120 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
         }
         _ => (),
     }
+    if let Some((key, rest)) = s.split_once(' ')
+        && matches!(key, "目标" | "任务")
+    {
+        return format!("{} {rest}", lang.label(key));
+    }
     for id in ["hint.source", "hint.cache"] {
         if let Some(rest) = s.strip_prefix(Language::Chinese.text(id)) {
             return format!("{}{rest}", lang.text(id));
         }
     }
     lang.label(s).to_owned()
+}
+
+fn localized_record(lang: Language, line: &str) -> String {
+    if let Some((id, rest)) = line.split_once("  ")
+        && id.starts_with('#')
+        && let Some((title, tail)) = rest.split_once("    ")
+    {
+        return format!("{id}  {}    {tail}", localized_title(lang, title));
+    }
+    lang.label(line).to_owned()
+}
+
+fn localized_error(lang: Language, s: &str) -> String {
+    if let Some((message, path)) = s.split_once(" · ") {
+        format!("{} · {path}", lang.label(message))
+    } else {
+        lang.label(s).into()
+    }
+}
+
+// These adapters only consume the fixed parts of legacy in-memory summaries.
+// Archive member names, paths, raw engine diagnostics and JSON remain opaque.
+fn localized_report(lang: Language, s: &str) -> String {
+    if let Some(summary) = s.strip_prefix("完成 ") {
+        let counts: Vec<&str> = summary.split_whitespace().collect();
+        if let [done, "跳过", skipped, "改名", renamed, "失败", failed] = counts.as_slice()
+            && [done, skipped, renamed, failed]
+                .into_iter()
+                .all(|v| v.parse::<usize>().is_ok())
+        {
+            return lang.format(
+                "task.result",
+                &[
+                    ("done", done),
+                    ("skipped", skipped),
+                    ("renamed", renamed),
+                    ("failed", failed),
+                ],
+            );
+        }
+    }
+    if let Some(n) = s
+        .strip_prefix("共 ")
+        .and_then(|v| v.strip_suffix(" 个条目"))
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        return lang.count("entries", n);
+    }
+    if let Some((prefix, raw)) = s.split_once("  ")
+        && matches!(prefix, "失败" | "跳过" | "改名" | "新建父目录" | "请补齐")
+    {
+        return format!("{}  {raw}", lang.label(prefix));
+    }
+    if let Some(raw) = s.strip_prefix("实际方法 ") {
+        return format!(
+            "{} {}",
+            lang.text("task.actual"),
+            raw.split('，')
+                .map(|v| {
+                    if let Some(limit) = v.strip_prefix("字典上限 ") {
+                        format!("{} {limit}", lang.text("task.dictionary"))
+                    } else {
+                        lang.label(v).to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if let Some(raw) = s.strip_prefix("完整性通过，包头警告 0x") {
+        return lang.format("task.verify_ok", &[("warning", raw)]);
+    }
+    if s.starts_with('#') {
+        return localized_record(lang, s);
+    }
+    localized_error(lang, s)
+}
+
+fn localized_detail(lang: Language, s: &str) -> String {
+    if let Some((key, value)) = s.split_once("  ") {
+        let value = match key {
+            "状态" => value.split_once(" (").map_or_else(
+                || lang.label(value).to_string(),
+                |(name, code)| format!("{} ({code}", lang.label(name)),
+            ),
+            "尝试" => value
+                .trim_start_matches("第 ")
+                .trim_end_matches(" 次")
+                .to_string(),
+            "子项" => value.trim_end_matches(" 项").to_string(),
+            "阶段" | "错误" => lang.label(value).to_string(),
+            _ if key.starts_with("子项 #") => {
+                return format!(
+                    "{} #{}  {}",
+                    lang.text("queue.child"),
+                    &key["子项 #".len()..],
+                    lang.label(value)
+                );
+            }
+            _ => value.to_string(),
+        };
+        format!("{}  {value}", lang.label(key))
+    } else {
+        lang.label(s).to_owned()
+    }
 }

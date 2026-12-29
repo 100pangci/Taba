@@ -131,9 +131,7 @@ pub(crate) fn settings() -> Option<Value> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::*;
-        options
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .access_mode(FILE_READ_ATTRIBUTES);
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let f = options.open(path).ok()?;
     if !f.metadata().ok()?.is_file() {

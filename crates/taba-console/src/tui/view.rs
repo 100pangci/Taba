@@ -152,7 +152,19 @@ pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
             }
         }
         let w = rect.width as usize;
-        let mut value = crop(&tile.text, w, matches!(tile.role, Role::Input | Role::Top));
+        let mut value = if matches!(tile.target, taba_classic::Target::MenuItem(_)) {
+            let (label, hint) = tile.text.rsplit_once("  ").unwrap_or((&tile.text, ""));
+            if matches!(ui.menu, Some(taba_classic::Menu::Main(_))) || tile.role == Role::Off {
+                let label = crop(label, w.saturating_sub(3).min(25), false);
+                let hint = crop(hint, w.saturating_sub(label.width() + 2), false);
+                let pad = w.saturating_sub(label.width() + hint.width() + 1);
+                format!("{label}{}{hint}", " ".repeat(pad))
+            } else {
+                crop(label, w, false)
+            }
+        } else {
+            crop(&tile.text, w, matches!(tile.role, Role::Input | Role::Top))
+        };
         let mut select = None;
         if tile.role == Role::Editing {
             let show = ui.dialogs.last().is_some_and(|d| d.show);
@@ -195,6 +207,20 @@ pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
                         .add_modifier(Modifier::UNDERLINED),
                 );
             }
+        }
+    }
+    // A wide grapheme's continuation cell must differ from a normal space.
+    // Otherwise a Reset background can suppress the clearing write on the
+    // next frame and leave a stale half-cell in SSH terminal emulators.
+    let buf = f.buffer_mut();
+    for y in bounds.top()..bounds.bottom() {
+        let mut x = bounds.left();
+        while x < bounds.right() {
+            let width = buf[(x, y)].symbol().width().max(1) as u16;
+            for tail in x + 1..(x + width).min(bounds.right()) {
+                buf[(tail, y)].set_diff_option(ratatui::buffer::CellDiffOption::Skip);
+            }
+            x += width;
         }
     }
     if let Some(pos) = cursor {

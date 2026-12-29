@@ -841,14 +841,25 @@ impl Ui {
         } else {
             return vec![];
         };
+        let lang = self.prefs.language.current();
         let time = p.elapsed.as_secs_f64();
         let rate = p
             .rate
             .map(|r| format!("{}/s", size(r)))
-            .unwrap_or_else(|| "计算中".into());
+            .unwrap_or_else(|| lang.text("task.rate").into());
         let eta = p
             .remaining
-            .map(|d| format!("约 {}s", d.as_secs().max(1)))
+            .map(|d| {
+                format!(
+                    "{}{}s",
+                    if lang == Language::English {
+                        "~"
+                    } else {
+                        "约 "
+                    },
+                    d.as_secs().max(1)
+                )
+            })
             .unwrap_or_else(|| "–".into());
         let bar = if let Some(n) = p.total.filter(|n| *n > 0 && p.done <= *n) {
             let f = p.done as f64 / n as f64;
@@ -860,20 +871,32 @@ impl Ui {
                 f * 100.
             )
         } else {
-            format!("正在处理  {}", "·".repeat(1 + (time * 4.) as usize % 8))
+            format!(
+                "{}  {}",
+                lang.text("task.busy"),
+                "·".repeat(1 + (time * 4.) as usize % 8)
+            )
         };
         vec![
-            format!("#{}  {} · {}  {}", p.id, label, p.stage, p.phase.label()),
+            format!(
+                "#{}  {} · {}  {}",
+                p.id,
+                lang.label(label),
+                lang.label(&p.stage),
+                lang.label(p.phase.label())
+            ),
             object,
             p.item,
             bar,
-            format!(
-                "{} 项  读写 {}  {}  已用 {:.1}s  剩余 {}",
-                p.items,
-                size(p.bytes),
-                rate,
-                time,
-                eta
+            lang.format(
+                "task.info",
+                &[
+                    ("count", &p.items.to_string()),
+                    ("bytes", &size(p.bytes)),
+                    ("rate", &rate),
+                    ("time", &format!("{time:.1}")),
+                    ("eta", &eta),
+                ],
             ),
         ]
     }

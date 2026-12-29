@@ -680,7 +680,11 @@ fn matrix_covers_every_command_once() {
         assert_eq!(fields[0], format!("`{}`", cmd.id()));
         assert_eq!(
             fields[1],
-            format!("{}（{}）", cmd.label(), MENUS[cmd.menu()])
+            format!(
+                "{}（{}）",
+                cmd.label(),
+                Language::Chinese.text(MENUS[cmd.menu()])
+            )
         );
         assert!(fields[2..].iter().all(|s| !s.is_empty()));
         assert_eq!(fields[2] == "不适用", cmd == Cmd::Mouse);
@@ -2756,7 +2760,7 @@ fn queue_clear_binds_finished_parent_and_defaults_to_cancel() {
 #[test]
 fn help_identifies_linux_on_both_surfaces() {
     for terminal in [true, false] {
-        let header = InputCounts::default().header(terminal, true);
+        let header = InputCounts::default().header(terminal, true, Language::Chinese);
         assert!(header[0].ends_with("Linux x64"));
     }
 }

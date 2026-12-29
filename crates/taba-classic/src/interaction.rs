@@ -411,7 +411,11 @@ impl Ui {
                 }
             }
             Help | About => {
-                let mut lines = Vec::from(self.events.header(self.terminal, self.mouse));
+                let mut lines = Vec::from(self.events.header(
+                    self.terminal,
+                    self.mouse,
+                    self.prefs.language.current(),
+                ));
                 lines.extend([
                     "F11 切换外观，F12 切换语言，表单和任务中也可使用。".into(),
                     "右键没反应时点“操作”，快捷键受限时在列表按 m。".into(),
@@ -444,7 +448,7 @@ impl Ui {
                                     } else {
                                         c.hint().to_owned()
                                     },
-                                    MENUS[c.menu()],
+                                    Language::Chinese.text(MENUS[c.menu()]),
                                     c.label()
                                 )
                             }),
@@ -1327,7 +1331,10 @@ impl Ui {
         }
         if self.focus != Focus::List && matches!(k, "left" | "right" | "enter" | "space" | "down") {
             let n = match self.focus {
-                Focus::Tools => 7,
+                Focus::Tools => {
+                    self.visible_tools
+                        + usize::from(self.terminal || self.visible_tools < TOOLBAR.len())
+                }
                 Focus::Menu => 5,
                 Focus::Header => {
                     if self.browser.archive().is_some() {
@@ -1348,7 +1355,10 @@ impl Ui {
             } else {
                 match self.focus {
                     Focus::Menu => self.select_menu(Menu::Main(self.active % 5), 0, 0),
-                    Focus::Tools => self.execute(TOOLBAR[self.active % 7]),
+                    Focus::Tools if self.active >= self.visible_tools => {
+                        self.select_menu(Menu::More, 0, 0)
+                    }
+                    Focus::Tools => self.execute(TOOLBAR[self.active]),
                     Focus::Header => self.sort_by(self.active % n),
                     Focus::Status => self.execute(Cmd::Tasks),
                     _ => (),

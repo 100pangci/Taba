@@ -238,8 +238,9 @@ impl Document<'_> {
         w.write_all(b"\n")
     }
     fn write_human(&self, w: &mut impl Write) -> io::Result<()> {
+        let lang = Language::cli();
         if let Some(e) = &self.error {
-            writeln!(w, "{}", safe_text(&e.to_string()))?;
+            writeln!(w, "{}", safe_text(&lang.diagnostic(e)))?;
         }
         match &self.data {
             #[cfg(any(windows, target_os = "linux"))]
@@ -248,13 +249,13 @@ impl Document<'_> {
             Some(Payload::List(a)) => {
                 writeln!(
                     w,
-                    "{}  ·  {}  ·  {} 项",
+                    "{}  ·  {}  ·  {}",
                     a.format.name(),
                     safe_text(&a.path.to_string_lossy()),
-                    a.entries.len()
+                    lang.count("entries", a.entries.len())
                 )?;
                 if a.warnings != 0 {
-                    writeln!(w, "包头警告 0x{:X}", a.warnings)?;
+                    writeln!(w, "{} 0x{:X}", lang.text("cli.header"), a.warnings)?;
                 }
                 for e in &a.entries {
                     let bytes = if e.dir() {
@@ -273,45 +274,60 @@ impl Document<'_> {
             }) => {
                 writeln!(
                     w,
-                    "{}  ·  {}  ·  {} 个条目",
+                    "{}  ·  {}  ·  {}",
                     if *warnings == 0 {
-                        "测试通过".into()
+                        lang.text("cli.success").to_owned()
                     } else {
-                        format!("有警告 0x{warnings:X}")
+                        format!("{} 0x{warnings:X}", lang.text("cli.warnings"))
                     },
                     safe_text(&path.to_string_lossy()),
-                    entries
+                    if lang == Language::English {
+                        lang.count("entries", *entries)
+                    } else {
+                        format!("{entries} 个条目")
+                    }
                 )?;
             }
             Some(Payload::Write(r)) => {
                 writeln!(
                     w,
-                    "完成 {} 项，跳过 {} 项，改名 {} 项，失败 {} 项",
-                    r.completed.len(),
-                    r.skipped.len(),
-                    r.renamed.len(),
-                    r.failed.len()
+                    "{}",
+                    lang.format(
+                        "cli.summary",
+                        &[
+                            ("done", &r.completed.len().to_string()),
+                            ("skipped", &r.skipped.len().to_string()),
+                            ("renamed", &r.renamed.len().to_string()),
+                            ("failed", &r.failed.len().to_string())
+                        ]
+                    )
                 )?;
                 if r.warnings != 0 {
-                    writeln!(w, "包头警告 0x{:X}", r.warnings)?;
+                    writeln!(w, "{} 0x{:X}", lang.text("cli.header"), r.warnings)?;
                 }
                 if let Some(comp) = &r.compression {
                     writeln!(w, "{}", safe_text(&comp.describe()))?;
                 }
                 for name in &r.created_parents {
-                    writeln!(w, "新建父目录  {}", safe_text(name))?;
+                    writeln!(w, "{}  {}", lang.text("cli.parents"), safe_text(name))?;
                 }
                 for name in &r.completed {
                     writeln!(w, "{}", safe_text(name))?;
                 }
                 for name in &r.skipped {
-                    writeln!(w, "跳过  {}", safe_text(name))?;
+                    writeln!(w, "{}  {}", lang.text("form.skip"), safe_text(name))?;
                 }
                 for (from, to) in &r.renamed {
-                    writeln!(w, "改名  {} → {}", safe_text(from), safe_text(to))?;
+                    writeln!(
+                        w,
+                        "{}  {} → {}",
+                        lang.text("cli.renamed"),
+                        safe_text(from),
+                        safe_text(to)
+                    )?;
                 }
                 for name in &r.failed {
-                    writeln!(w, "失败  {}", safe_text(name))?;
+                    writeln!(w, "{}  {}", lang.text("phase.error"), safe_text(name))?;
                 }
             }
             None => (),

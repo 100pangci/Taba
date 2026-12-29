@@ -20,6 +20,9 @@ static EN: LazyLock<Catalog> =
     LazyLock::new(|| serde_json::from_str(include_str!("../resources/i18n/en.json")).unwrap());
 static LEGACY: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
     ZH.iter()
+        .filter(|(id, text)| {
+            !id.starts_with("cli.") && !id.starts_with("compact.") && !text.contains('{')
+        })
         .map(|(id, value)| (value.as_str(), id.as_str()))
         .collect()
 });
@@ -88,6 +91,43 @@ impl Language {
         }
         out.push_str(rest);
         out
+    }
+    /// Clap help contains only static documentation. User input and JSON
+    /// diagnostics never pass through this adapter.
+    pub fn help(self, mut text: String) -> String {
+        if self == Self::English {
+            let mut entries = ZH
+                .iter()
+                .filter(|(id, _)| id.starts_with("cli."))
+                .collect::<Vec<_>>();
+            entries.sort_by_key(|(_, s)| std::cmp::Reverse(s.len()));
+            for (id, source) in entries {
+                text = text.replace(source, self.text(id));
+            }
+        }
+        text
+    }
+    pub fn diagnostic(self, e: &crate::Error) -> String {
+        if self != Self::English {
+            return e.to_string();
+        }
+        let description = self.label(&e.message);
+        let mut text = if description == e.message
+            && description.chars().any(|c| ('一'..='鿿').contains(&c))
+        {
+            format!(
+                "{} · {}",
+                self.text(&format!("code.{:?}", e.code)),
+                description
+            )
+        } else {
+            description.to_owned()
+        };
+        if let Some(path) = &e.path {
+            text.push_str(" · ");
+            text.push_str(path);
+        }
+        text
     }
     pub fn count(self, id: &str, n: usize) -> String {
         let form = if n == 1 { "one" } else { "other" };

@@ -107,7 +107,7 @@ pub fn desktop(path: Option<PathBuf>, _signals: Signals) -> ExitCode {
             .iter()
             .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
         {
-            eprintln!("无法打开桌面界面，未检测到 X11 或 Wayland 图形会话。");
+            eprintln!("{}", taba_core::Language::cli().text("cli.nodisplay"));
             return ExitCode::FAILURE;
         }
         taba_desktop::run(path);

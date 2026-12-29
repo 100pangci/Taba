@@ -386,7 +386,7 @@ struct InputCounts {
 }
 impl InputCounts {
     /// Built from each current surface so help can stay open across resizes.
-    fn header(&self, terminal: bool, mouse: bool) -> [String; 4] {
+    fn header(&self, terminal: bool, mouse: bool, lang: Language) -> [String; 4] {
         let size = match self.surface {
             Some((w, h)) if w > 0 && h > 0 => format!("{w} × {h}"),
             _ => "尺寸更新中".to_owned(),
@@ -405,20 +405,33 @@ impl InputCounts {
                 }
             ),
             if terminal {
-                format!(
-                    "终端 {size}    鼠标捕获 {}    Ctrl+G 切换",
-                    if mouse { "开启" } else { "关闭" }
+                lang.format(
+                    "help.terminal",
+                    &[
+                        ("size", &size),
+                        ("state", lang.label(if mouse { "开启" } else { "关闭" })),
+                    ],
                 )
             } else {
-                format!("窗口 {size} 逻辑像素")
+                lang.format("help.window", &[("size", &size)])
             },
-            format!(
-                "本次按下/松开    左键 {}/{}    右键 {}/{}",
-                self.left, self.left_up, self.right, self.right_up
+            lang.format(
+                "help.clicks",
+                &[
+                    ("left", &self.left.to_string()),
+                    ("up", &self.left_up.to_string()),
+                    ("right", &self.right.to_string()),
+                    ("release", &self.right_up.to_string()),
+                ],
             ),
-            format!(
-                "双击行 {}    拖动 {}    滚轮 {}    尺寸变化 {}",
-                self.doubles, self.drags, self.wheels, self.resizes
+            lang.format(
+                "help.counts",
+                &[
+                    ("double", &self.doubles.to_string()),
+                    ("drag", &self.drags.to_string()),
+                    ("wheel", &self.wheels.to_string()),
+                    ("resize", &self.resizes.to_string()),
+                ],
             ),
         ]
     }
@@ -434,6 +447,7 @@ pub struct Ui {
     pub menu_at: (i32, i32),
     pub active: usize,
     pub menu_item: usize,
+    visible_tools: usize,
     menu_snapshot: Vec<Cmd>,
     menu_reasons: Vec<Option<String>>,
     menu_context: (u64, u64, usize),
@@ -484,6 +498,7 @@ impl Ui {
             menu_at: (0, 0),
             active: 0,
             menu_item: 0,
+            visible_tools: TOOLBAR.len(),
             menu_snapshot: Vec::new(),
             menu_reasons: vec![],
             menu_context: (0, 0, 0),
