@@ -109,35 +109,15 @@ class WindowsRegistry:
         except FileNotFoundError:
             pass
 
-    def delete_key(self, path):
-        """删除键及其子键，只用于本脚本自己创建的键。"""
+    def delete_empty(self, path):
         import winreg
-
-        parts = self._split(path)
-
-        def delete(prefix):
-            try:
-                with winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER, "\\".join(prefix), 0, winreg.KEY_READ
-                ) as key:
-                    subkeys = []
-                    index = 0
-                    while True:
-                        try:
-                            subkeys.append(winreg.EnumKey(key, index))
-                            index += 1
-                        except OSError:
-                            break
-            except FileNotFoundError:
-                return
-            for name in subkeys:
-                delete(prefix + [name])
-            try:
-                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, "\\".join(prefix))
-            except OSError:
-                pass
-
-        delete(parts)
+        try:
+            with self._open(path) as key:
+                if winreg.QueryInfoKey(key)[:2] != (0, 0):
+                    return
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, "\\".join(self._split(path)))
+        except FileNotFoundError:
+            pass
 
 
 # ------------------------------------------------------------------ Linux 后端
@@ -149,15 +129,20 @@ class XdgDesktop:
         self.desktop_path = self.data_home / "applications" / DESKTOP_ID
 
     def desktop_text(self, exe):
+        if any(c in str(exe) for c in '\n\r\t'):
+            raise AssociationError("桌面启动路径不能包含换行或制表符")
+        # Exec 的参数引号转义在桌面条目的反斜线转义之后解析。
+        quoted = ''.join(('\\' + c if c in '\\"`$' else c) for c in str(exe))
+        quoted = quoted.replace('\\', '\\\\').replace('%', '%%')
         return (
             "[Desktop Entry]\n"
             "Type=Application\n"
             "Name=Taba\n"
             "Comment=压缩包管理器\n"
-            f"Exec={exe} --gui -- %f\n"
+            f'Exec="{quoted}" --gui -- %f\n'
             "Icon=taba\n"
             "Terminal=false\n"
-            "Categories=Utility;Archiving;FileManager;\n"
+            "Categories=Utility;Archiving;\n"
             "MimeType=application/zip;application/x-7z-compressed;"
             "application/vnd.rar;application/x-rar;\n"
         )
@@ -194,9 +179,8 @@ class Association:
 
     def _write_state(self, path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
 
     # ------------------------------------------------------------------ 登记
     def install(self):
@@ -205,7 +189,7 @@ class Association:
         if not self.exe.is_file():
             raise AssociationError(f"可执行文件不存在 {self.exe}")
         state_path = self._state_file()
-        if state_path.is_file():
+        if os.path.lexists(state_path):
             raise AssociationError(f"已存在登记文件 {state_path}，请先撤销再重新登记")
         record = {
             "version": 1,
@@ -226,29 +210,21 @@ class Association:
         progid_path = f"{self.backend.root}\\{PROGID}"
         if self.backend.read(progid_path)[0]:
             raise AssociationError(f"{progid_path} 已存在，请先撤销或改用其他标识")
-        record["progid"] = {"existed": False}
-        command = f'"{self.exe}" --gui -- "%1"'
-        self.backend.write(
-            progid_path,
-            default="Taba 压缩包管理器",
-            values={"DefaultIcon": f"{self.exe},0"},
-        )
-        self.backend.write(f"{progid_path}\\shell\\open\\command", default=command)
         for extension in EXTENSIONS:
             path = f"{self.backend.root}\\{extension}"
-            existed, _, values = self.backend.read(path)
-            previous = values.get("OpenWithProgids")
+            candidates = path + "\\OpenWithProgids"
+            existed, _, values = self.backend.read(candidates)
+            if any(k.lower() == PROGID.lower() for k in values):
+                raise AssociationError(f"已存在候选 {extension}，请先核对")
             record["extensions"][extension] = {
-                "existed": existed,
-                "open_with": previous,
+                "existed": self.backend.exists(path), "candidates": existed,
             }
-            entries = [
-                item
-                for item in (previous or "").split(";")
-                if item and item != PROGID
-            ]
-            entries.append(PROGID)
-            self.backend.write(path, values={"OpenWithProgids": ";".join(entries)})
+        command = f'"{self.exe}" --gui -- "%1"'
+        self.backend.write(progid_path, default="Taba 压缩包管理器")
+        self.backend.write(progid_path + "\\DefaultIcon", default=f'"{self.exe}",0')
+        self.backend.write(progid_path + "\\shell\\open\\command", default=command)
+        for extension in EXTENSIONS:
+            self.backend.write(f"{self.backend.root}\\{extension}\\OpenWithProgids", values={PROGID: ""})
 
     def _install_linux(self, record):
         if self.backend.desktop_path.exists():
@@ -257,9 +233,9 @@ class Association:
             )
         record["desktop"] = {"existed": False}
         self.backend.desktop_path.parent.mkdir(parents=True, exist_ok=True)
-        self.backend.desktop_path.write_text(
-            self.backend.desktop_text(self.exe), encoding="utf-8"
-        )
+        text = self.backend.desktop_text(self.exe)
+        with self.backend.desktop_path.open("x", encoding="utf-8") as stream:
+            stream.write(text)
 
     # ------------------------------------------------------------------ 撤销
     def uninstall(self, state_path=None):
@@ -281,26 +257,35 @@ class Association:
         return record
 
     def _uninstall_windows(self, record):
-        for extension, previous in record["extensions"].items():
-            path = f"{self.backend.root}\\{extension}"
-            if not previous.get("existed"):
-                # 原来没有这个键，撤销时整个删除，不留下空壳。
-                if self.backend.exists(path):
-                    self.backend.delete_key(path)
-                continue
-            if previous.get("open_with") is None:
-                self.backend.delete_value(path, "OpenWithProgids")
-            else:
-                self.backend.write(
-                    path, values={"OpenWithProgids": previous["open_with"]}
-                )
-        progid_path = f"{self.backend.root}\\{PROGID}"
-        if self.backend.exists(progid_path):
-            self.backend.delete_key(progid_path)
+        root = self.backend.root
+        progid = f"{root}\\{PROGID}"
+        command = progid + "\\shell\\open\\command"
+        if self.backend.read(command)[1] != f'"{record["exe"]}" --gui -- "%1"':
+            raise AssociationError("启动命令已有变化，未撤销")
+        for ext in EXTENSIONS:
+            previous = record["extensions"][ext]
+            path = f"{root}\\{ext}"
+            candidates = path + "\\OpenWithProgids"
+            if self.backend.read(candidates)[2].get(PROGID) == "":
+                self.backend.delete_value(candidates, PROGID)
+            if not previous["candidates"]:
+                self.backend.delete_empty(candidates)
+            if not previous["existed"]:
+                self.backend.delete_empty(path)
+        icon = progid + "\\DefaultIcon"
+        for key, expected in [(command, f'"{record["exe"]}" --gui -- "%1"'),
+                              (icon, f'"{record["exe"]}",0'), (progid, "Taba 压缩包管理器")]:
+            if self.backend.read(key)[1] == expected:
+                self.backend.delete_value(key, "")
+        for key in [command, progid + "\\shell\\open", progid + "\\shell", icon, progid]:
+            self.backend.delete_empty(key)
 
     def _uninstall_linux(self, record):
-        if self.backend.desktop_path.exists():
-            self.backend.desktop_path.unlink()
+        path = self.backend.desktop_path
+        if path.exists():
+            if path.is_symlink() or path.read_text(encoding="utf-8") != self.backend.desktop_text(record["exe"]):
+                raise AssociationError("桌面条目已被修改，未撤销")
+            path.unlink()
 
     # ------------------------------------------------------------------ 状态
     def status(self, state_path=None):
@@ -317,7 +302,7 @@ class Association:
                 detail[extension] = {
                     "exists": exists,
                     "default": default,
-                    "open_with": values.get("OpenWithProgids"),
+                    "open_with": PROGID in self.backend.read(f"{self.backend.root}\\{extension}\\OpenWithProgids")[2],
                 }
         elif record:
             detail["desktop"] = str(self.backend.desktop_path)

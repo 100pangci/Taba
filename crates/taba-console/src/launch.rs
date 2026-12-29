@@ -82,6 +82,7 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
         let rest = &args[usize::from(explicit)..];
         return match rest {
             [] => Route::Gui(None),
+            [dash] if explicit && dash == "--" => Route::Gui(None),
             [dash, path] if dash == "--" => Route::Gui(Some(path.into())),
             [path] if !path.as_encoded_bytes().starts_with(b"-") => Route::Gui(Some(path.into())),
             _ => Route::Error("桌面模式只接受一个路径，短横线开头的路径请放在 -- 之后。"),

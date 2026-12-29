@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from association import (
     DESKTOP_ID,
     EXTENSIONS,
@@ -51,6 +52,8 @@ class FakeRegistry:
 
     def write(self, path, default=None, values=None):
         key = self._key(path)
+        if path.endswith("\\OpenWithProgids"):
+            self.keys.setdefault(self._key(path.rsplit("\\",1)[0]), (None, {}))
         old_default, old_values = self.keys.get(key, (None, {}))
         merged = dict(old_values)
         merged.update(values or {})
@@ -67,10 +70,9 @@ class FakeRegistry:
             values.pop(name, None)
         self.keys[key] = (default, values)
 
-    def delete_key(self, path):
-        prefix = self._key(path)
-        for key in [k for k in self.keys if k == prefix or k.startswith(prefix + "\\")]:
-            del self.keys[key]
+    def delete_empty(self, path):
+        if self.read(path) == (True, None, {}):
+            self.keys.pop(self._key(path), None)
 
 
 def windows_snapshot(backend):
@@ -104,7 +106,7 @@ def windows_check_installed(backend):
         key_exists, key_default, values = backend.read(f"{backend.root}\\{extension}")
         require(key_exists, f"扩展名键缺失 {extension}")
         require(
-            PROGID in (values.get("OpenWithProgids") or ""),
+            PROGID in backend.read(f"{backend.root}\\{extension}\\OpenWithProgids")[2],
             f"候选列表缺少登记 {extension}",
         )
         # 只登记候选，不改默认打开方式。
@@ -148,7 +150,7 @@ def linux_scenario(backend, exe, state):
     association.install()
     require(backend.desktop_path.is_file(), "桌面条目缺失")
     text = backend.desktop_path.read_text(encoding="utf-8")
-    require("--gui -- %f" in text, "桌面条目没有使用统一入口")
+    require(f'Exec="{exe}" --gui -- %f' in text, "桌面条目没有使用统一入口")
     require("Type=Application" in text, "桌面条目格式不符")
     try:
         association.install()
@@ -181,6 +183,8 @@ def linux_refuses_existing(backend, exe, state):
 def main():
     with tempfile.TemporaryDirectory(prefix="taba-assoc-") as temp:
         root = Path(temp)
+        root = root / "中文 空格"
+        root.mkdir()
         exe = root / ("taba.exe" if sys.platform == "win32" else "taba")
         exe.write_bytes(b"stub")
         state = root / "taba.association.json"
