@@ -85,5 +85,5 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("--variant", choices=sorted(VARIANTS), default="full")
     args = parser.parse_args()
-    print(json.dumps(check(args.exe, args.variant), ensure_ascii=False, indent=2))
+    print(json.dumps(check(args.exe, args.variant), ensure_ascii=True, indent=2))
     sys.exit(0)
