@@ -39,3 +39,9 @@ python3 -I scripts/verify_formats.py target/release/taba "$lab/samples" > "$lab/
 |7-Zip 26.06 帮助 CHM|LZX:17|103|通过|通过|通过|通过|
 
 固实 NSIS 的部分长度是 SDK 估计值。按未知大小设置写出上限，随后按实际大小计费。9.20 的 95 项还逐个与系统 7z 的独立输出比较 SHA-256。整包含歧义路径或不安全类型时不自动跳过，不自动改名。只允许用户明确选择安全且唯一的成员，选择目录仍需检查全部后代。
+
+## 未重新封装的打印机驱动
+
+从 [Brady BMP41](https://www.bradyid.com/downloads?id=5373fbe6-8a62-48eb-8317-d617cc88e7d5) 和 [Brady i3300](https://www.bradyid.com/downloads?id=5c891cbd-0794-499c-93cb-d642bf79ae83) 下载厂商 ZIP。前者内层为带 186880 字节前缀的固实 7z 自解压包，LZMA2:24、BCJ，148 项。后者自带 16 项的驱动 ZIP，另一个 PE 安装程序未被识别为可浏览的归档。全程只使用解码器。
+
+`python3 -I scripts/driver_samples.py 新建目录 --download --exe 程序` 会校验外包、内包和两对 CAT、INF 的固定 SHA-256，并与系统 7z 的选提结果交叉核对。复用已有目录时去掉 `--download`。用 `bash scripts/isolated-kde.sh python3 -I scripts/verify_dolphin.py 程序 证据目录 wayland bmp41 样本目录` 实测桌面，可将后端换为 `x11`，或把型号换为 `i3300`。每条路线都从原始 ZIP 进入内包、搜索和勾选，再核对右键、F6、拖出、文件粘贴的完整目标清单和摘要，逐层退出时复核光标位置。原有 `driver` 测试仍使用测试 ZIP 中的真实 HP CAB。

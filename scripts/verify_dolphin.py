@@ -387,13 +387,35 @@ def control(identifier, group):
     t.click(x + w // 2, y + h // 2 + 46 * t.wayland)
 
 
+# (rows in the destination, ordinal from the previous layer).
+# The original HP CAB-in-ZIP exercise stays intact. The other downloads
+# use the vendor's outer ZIP, including a real 7z SFX wrapper.
+DRIVER_ROUTES = {
+    'driver': ([(3, 1), (23, 2)], [*'hpippstub']),
+    'bmp41': ([(1, 1), (1, 1), (3, 1), (9, 1)], [*'bradybmp41']),
+    'i3300': ([(2, 1), (1, 1), (5, 1)], [*'bradyi3300', 'period']),
+}
+
+
+def vendor_packet(directory, key):
+    spec = importlib.util.spec_from_file_location('driver_samples', Path(__file__).with_name('driver_samples.py'))
+    packages = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packages)
+    path = packages.checked(directory, key)
+    packet = t.work / 'bundle.zip'
+    packet.write_bytes(path.read_bytes())
+    return packet, packages.DRIVERS[key]['files']
+
+
 def driver_delivery():
     shift = 46 * t.wayland
-    view('rows=3 ', offset=press('Home', 'Down', 'Return'))
-    view('rows=23 ', offset=press('Home', 'Down', 'Down', 'Return'))
+    layers, query = DRIVER_ROUTES[case]
+    for rows, ordinal in layers:
+        t.key('Home', *(['Down'] * ordinal))
+        view('rows=%d ' % rows, offset=press('Return'))
     t.key('F3')
     t.frame('field=query')
-    view('rows=2 ', offset=press(*'hpippstub', 'Return'))
+    view('rows=2 ', offset=press(*query, 'Return'))
     t.key('Home', 'Down', 'space', 'Down', 'space')
     t.frame('marked=2')
     for method in ('context', 'keyboard'):
@@ -427,8 +449,9 @@ def driver_delivery():
     t.frame('marked=2')
     offset = press('Control_L+c')
     t.offers('published', offset)
-    view('rows=23 ', offset=press('BackSpace'))
-    view('rows=3 ', 'cursor=2 ', offset=press('BackSpace'))
+    view('rows=%d ' % layers[-1][0], offset=press('BackSpace'))
+    for i in range(len(layers) - 1, 0, -1):
+        view('rows=%d ' % layers[i - 1][0], 'cursor=%d ' % layers[i][1], offset=press('BackSpace'))
     view('rows=3 ', 'cursor=3 ', offset=press('BackSpace'))
     # On disk folders precede the archive. Returning to the parent must
     # locate the original ZIP after extracting into two new folders.
@@ -463,6 +486,8 @@ with lab.Desktop(*sys.argv[1:4]) as t:
             z.writestr('second', b'data')
     if case == 'driver':
         source, expected = driver_packet(sys.argv[5])
+    elif case in DRIVER_ROUTES:
+        source, expected = vendor_packet(sys.argv[5], case)
     else:
         source = packet()
     original = source.read_bytes()
@@ -475,7 +500,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         copy_exit(case=='crash')
     elif case == 'cancel':
         drag_cancel()
-    elif case == 'driver':
+    elif case in DRIVER_ROUTES:
         driver_delivery()
     elif case == 'clipboard':
         copy_out()
