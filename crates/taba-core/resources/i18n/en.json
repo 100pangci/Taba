@@ -946,5 +946,12 @@
   "cli.extract_example": "Example  taba extract driver.zip --dest out --base Drivers/x64 --entry printer.inf --json",
   "cli.create_example": "Example  taba create delivery.7z assets notes.txt --format 7z --level normal",
   "cli.jobs_example": "Try taba jobs list --json and taba jobs wait ID --timeout 30 --json",
-  "cli.engines_example": "Example  taba engines --json"
+  "cli.engines_example": "Example  taba engines --json",
+  "picker.archive": "Open archive",
+  "picker.directory": "Choose folder",
+  "picker.failed": "The system picker could not open. Enter a path here.",
+  "picker.thread": "System picker stopped unexpectedly.",
+  "picker.missing": "No system picker found. Install zenity or kdialog.",
+  "picker.exit": "{program} exited with {code} · {detail}",
+  "picker.unsupported": "This platform has no system picker."
 }

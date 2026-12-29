@@ -7,19 +7,19 @@ mod tests;
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
 use std::{path::PathBuf, time::Duration};
-use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, Ui};
+use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, ThemeChoice, Ui};
 
 struct Desktop {
     ui: Ui,
     scene: Scene,
     scale: f32,
-    dark: bool,
+    theme: ThemeChoice,
     hover_row: Option<usize>,
     ui_font: &'static str,
     language: taba_classic::Language,
     focus: FocusHandle,
     icons: icons::Icons,
-    other_icons: Option<icons::Icons>,
+    other_icons: Option<(ThemeChoice, icons::Icons)>,
     file_icons: file_icons::FileIcons,
     edit: Option<(u64, usize, Entity<InputState>)>,
     title: String,
@@ -36,13 +36,13 @@ impl Desktop {
             ui,
             scene,
             scale: window.scale_factor(),
-            dark: false,
+            theme: ThemeChoice::Light,
             hover_row: None,
             ui_font: paint::ui_font(cx),
             language: taba_classic::Language::System,
             focus,
             file_icons: file_icons::FileIcons::new(cx),
-            icons: icons::Icons::new(cx, false, window.scale_factor()),
+            icons: icons::Icons::new(cx, ThemeChoice::Light, window.scale_factor()),
             other_icons: None,
             edit: None,
             title: String::new(),
@@ -170,21 +170,24 @@ impl Desktop {
     }
     fn appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_component::{Theme, ThemeMode};
-        let dark = self
-            .ui
-            .prefs
-            .theme
-            .dark(ThemeMode::from(window.appearance()).is_dark());
-        let lang = self.ui.prefs.language.current();
-        if self.dark != dark || self.language == taba_classic::Language::System {
-            if self.dark != dark {
-                let next = self
-                    .other_icons
-                    .take()
-                    .unwrap_or_else(|| icons::Icons::new(cx, dark, self.scale));
-                self.other_icons = Some(std::mem::replace(&mut self.icons, next));
+        let system_dark = ThemeMode::from(window.appearance()).is_dark();
+        let theme = self.ui.theme().resolved(system_dark);
+        let dark = theme.dark(system_dark);
+        let lang = self.ui.language();
+        if self.theme != theme || self.language == taba_classic::Language::System {
+            if self.theme != theme {
+                let next = match self.other_icons.take() {
+                    Some((id, cached)) if id == theme => cached,
+                    other => {
+                        if let Some((_, stale)) = other {
+                            stale.release(window);
+                        }
+                        icons::Icons::new(cx, theme, self.scale)
+                    }
+                };
+                self.other_icons = Some((self.theme, std::mem::replace(&mut self.icons, next)));
             }
-            self.dark = dark;
+            self.theme = theme;
             Theme::change(
                 if dark {
                     ThemeMode::Dark
@@ -220,9 +223,10 @@ impl Desktop {
             let start = form.directory.join(form.get(form.browse_key));
             let token = form.token;
             let owner = dialog::parent(window);
+            let lang = self.language;
             let receiver = cx
                 .background_executor()
-                .spawn(async move { dialog::choose(file, start, owner) });
+                .spawn(async move { dialog::choose(file, start, owner, lang) });
             cx.spawn_in(window, async move |this, cx| {
                 let response = receiver.await;
                 let _ = this.update_in(cx, |this, window, cx| {

@@ -45,6 +45,26 @@ def theme(roles, palette):
         assert re.fullmatch(r"[a-f0-9]{8}" if role == "shade" else r"[a-f0-9]{6}", color), role
 
 
+def contrast(palette):
+    def luminance(key):
+        def linear(value):
+            c = value / 255
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+        r, g, b = map(linear, bytes.fromhex(palette[key]))
+        return .2126 * r + .7152 * g + .0722 * b
+
+    for ink, surfaces in {
+        'text': 'window panel menu input cursor marked hover pressed button header',
+        'secondary': 'window panel', 'disabled': 'panel', 'icon': 'panel menu',
+        'folder': 'window', 'on_accent': 'accent selected title',
+        'error': 'alert', 'warning': 'alert', 'success': 'progress fill',
+    }.items():
+        for surface in surfaces.split():
+            low, high = sorted((luminance(ink), luminance(surface)))
+            ratio = (high + .05) / (low + .05)
+            assert ratio >= 4.5, (ink, surface, round(ratio, 2))
+
+
 def reject_invalid_resources(roles):
     # Exercise the same validation paths as real resources, including the
     # duplicate check which would be lost after decoding into a dict.
@@ -54,6 +74,7 @@ def reject_invalid_resources(roles):
         lambda: translation({"scope": "Open {name}"}, {"scope": "Open {size}"}),
         lambda: translation({"a.one": "one"}, {"a.one": "one"}),
         lambda: theme(roles, {"text": "ffffff"}),
+        lambda: contrast(dict.fromkeys(roles, "dddddd")),
     ]:
         try:
             check_bad()
@@ -74,6 +95,10 @@ def check():
     if not __debug__:
         raise RuntimeError("resource checks require assertions")
     labels = read(LOCALES / "zh-CN.json")
+    registry = (LOCALES.parents[1] / "src/locale.rs").read_text(encoding="utf8")
+    tags = re.findall(r'^    \w+ => \("([\w-]+)", "[^"]+"\),', registry, re.M)
+    assert len(tags) == len(set(tags)) and "en" in tags
+    assert set(tags) | {"zh-CN"} == {p.stem for p in LOCALES.glob("*.json")}
     for locale in sorted(LOCALES.glob("*.json")):
         catalog = read(locale)
         translation(labels, catalog)
@@ -85,8 +110,16 @@ def check():
         assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())
     source = (CLASSIC / "src/palette.rs").read_text(encoding="utf8")
     roles = set(re.findall(r"\w+", re.search(r"palette!\((.*?)\);", source, re.S)[1]))
-    for path in sorted((CLASSIC / "resources/themes").glob("*.json")):
-        theme(roles, read(path))
+    registry = (CLASSIC / "src/appearance.rs").read_text(encoding="utf8")
+    registered = re.findall(r'^    \w+ => \("([\w-]+)", "(theme\.\w+)", (?:true|false)\),', registry, re.M)
+    themes = sorted((CLASSIC / "resources/themes").glob("*.json"))
+    assert len(registered) == len(themes)
+    assert {key for key, _ in registered} == {path.stem for path in themes}
+    assert all(name in labels for _, name in registered)
+    for path in themes:
+        resource = read(path)
+        theme(roles, resource)
+        contrast(resource)
     reject_invalid_resources(roles)
     # Extra resource fixtures must pass without any command handlers.
     translation(labels, {k: "[" + v + "]" for k, v in labels.items()})
@@ -100,6 +133,9 @@ def check():
     refs = set(re.findall(r'fluent/([^"]+\.svg)', source))
     assert refs == {p.name for p in icons.glob("*.svg")}
     assert set(re.findall(r"Cmd::(\w+) =>", source)) == set(commands)
+    toolbar = (CLASSIC / "src/command.rs").read_text(encoding="utf8").split("pub const TOOLBAR:")[1].split("];")[0]
+    tools = source.split("const TOOL_IMAGES:")[1].split("];")[0]
+    assert sorted(re.findall(r"Cmd::(\w+)", toolbar)) == sorted(re.findall(r"Cmd::(\w+)", tools))
     license_path = "third-party/FLUENT-ICONS.txt"
     assert "Microsoft Corporation" in (ROOT / license_path).read_text(encoding="utf8")
     for script in ["build-linux.sh", "package.ps1"]:

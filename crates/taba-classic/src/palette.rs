@@ -1,13 +1,12 @@
 //! Semantic colors shared by GPUI and the terminal's color quantizer.
 use crate::Role;
-use std::sync::LazyLock;
 
 macro_rules! palette {
     ($($name:ident),*)=>{
         #[derive(Clone,Copy,Debug)]
         pub struct Palette {$(pub $name:u32),*}
         impl Palette {
-            fn parse(data:&str)->Self {
+            pub(crate) fn parse(data:&str)->Self {
                 let mut map:std::collections::HashMap<String,String>=serde_json::from_str(data).expect("theme");
                 Self {$($name:u32::from_str_radix(&map.remove(stringify!($name)).expect(stringify!($name)),16).expect("hex color")),*}
             }
@@ -19,14 +18,7 @@ palette!(
     marked, cursor, hover, pressed, border, divider, header, button, warning, error, alert,
     success, progress, fill, icon, title, shade, thumb, folder
 );
-static LIGHT: LazyLock<Palette> =
-    LazyLock::new(|| Palette::parse(include_str!("../resources/themes/light.json")));
-static DARK: LazyLock<Palette> =
-    LazyLock::new(|| Palette::parse(include_str!("../resources/themes/dark.json")));
 impl Palette {
-    pub fn get(dark: bool) -> &'static Self {
-        if dark { &DARK } else { &LIGHT }
-    }
     pub fn colors(&self, role: Role) -> (u32, u32) {
         use Role::*;
         match role {
@@ -64,5 +56,8 @@ fn additional_palette_uses_existing_semantic_roles() {
     let theme = Palette::parse(&json.to_string());
     assert_eq!(theme.colors(Role::Error).0, 0x8f0730);
     assert_eq!(theme.colors(Role::Selected).1, 0x2b2142);
-    assert_eq!(theme.colors(Role::Input), LIGHT.colors(Role::Input));
+    assert_eq!(
+        theme.colors(Role::Input),
+        crate::ThemeChoice::Light.palette(false).colors(Role::Input)
+    );
 }

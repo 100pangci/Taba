@@ -1,7 +1,7 @@
 //! Pinned Microsoft Fluent UI System Icons. See resources/fluent/manifest.json.
 use gpui::{App, RenderImage};
 use std::{collections::HashMap, sync::Arc};
-use taba_classic::{Cmd, Glyph, Palette};
+use taba_classic::{Cmd, Glyph, ThemeChoice};
 type Image = Arc<RenderImage>;
 
 fn menu(cmd: Cmd) -> &'static str {
@@ -130,8 +130,8 @@ impl Icons {
         }
     }
 
-    pub fn new(cx: &App, dark: bool, scale: f32) -> Self {
-        let p = Palette::get(dark);
+    pub fn new(cx: &App, theme: ThemeChoice, scale: f32) -> Self {
+        let p = theme.palette(false);
         let render = |svg: &str, side: f32, color: u32| {
             let size = svg
                 .split_once("width=\"")

@@ -1,0 +1,62 @@
+# 外观、语言与图标
+
+## 使用与兼容性
+
+| 入口 | 可选值 | 保存范围 |
+| --- | --- | --- |
+| 桌面 F11 | 跟随系统、浅色、深色 | `theme` |
+| 终端 F11 | 终端默认、浅色、深色 | `terminal_theme` |
+| F12 | 跟随系统、简体中文、English | `language`，桌面、终端与 CLI 共用 |
+
+在设置页选择或按 F11、F12 可即时预览。保存提交本次修改，Esc 放弃预览。在其他窗口使用快捷键时会直接保存。只读配置下仍可切换，若保存失败，界面会提示本次会话有效。缺字段和无法识别的偏好回退到默认值。保存时在锁内重读文件，按修改项合并。不要用界面文案代替协议值或把翻译后的任务写回历史。
+
+桌面用 GPUI 的窗口外观通知跟踪系统明暗，未收到深色信号时使用浅色。终端默认保留正文的前景和背景，按 `TERM`、`COLORTERM` 适配 ANSI、256 色和真彩。`NO_COLOR` 或 `TERM=dumb` 下通过反显、下划线和文字区分状态。终端最低工作尺寸为 80 × 24，缩小后的提示可通过放大窗口解除。终端占用功能键时可用 `m` 打开菜单，再进设置。
+
+明确选择的语言优先。跟随系统时依次读取 `LC_ALL`、`LC_MESSAGES`、`LANG`，在 Windows 无这些变量时读取用户区域。兼容语言区域、编码和修饰符，例如 `zh_CN.UTF-8`、`zh-Hans`、`en_US` 和 `en-GB`。未知语言或缺少译文时回退到简体中文。
+
+## 新增一条命令的图标
+
+命令注册位于 `crates/taba-classic/src/command.rs`。为稳定的命令 ID 配置各语言的 `cmd.ID`，让 `crates/taba-desktop/src/icons.rs` 中的 `menu` 按枚举匹配。例如解压使用已有映射。
+
+```rust
+Cmd::Extract => include_str!("../resources/fluent/ic_fluent_arrow_download_16_regular.svg"),
+```
+
+工具栏命令还需在 `TOOL_IMAGES` 按同一 ID 配置 Color 或合适的 24 像素 Regular。导航使用单色图标。不要按按钮在屏幕上的位置或翻译后的名称索引。图标只在桌面编入。静态资源随程序离线加载，缩放时按窗口倍率栅格化，带渐变的彩图保留原始颜色。
+
+如需新 SVG，按 `crates/taba-desktop/resources/fluent/manifest.json` 固定的 [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons/tree/acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331) 提交取原始文件。在清单的 `files` 中用仓库相对路径作键，分别填写上游大小写准确的 `path` 和文件原始字节的 `sha256`。核对 `third-party/FLUENT-ICONS.txt`。只提交被引用的 SVG，不提交生成的位图、图集或整套图标库。
+
+文件类型图标在独立线程按目录标记或受限扩展名查询。Linux 读取系统 MIME 映射与系统图标目录中的主题，Windows 使用虚拟文件属性。缓存以类型、主题和物理尺寸为键，最多保留 128 项，包括未命中项。绘制时从当前行重新取键，未命中或待加载时直接使用内置图标。不得为图标查找传递包内路径、运行文件或解压内容。
+
+## 新增主题
+
+将 `crates/taba-classic/resources/themes/dark.json` 复制为 `slate.json`，调整各语义色并保持相同字段。一般值用六位 RGB，遮罩 `shade` 用八位 RGBA。给所有语言增加 `theme.slate` 名称，在 `crates/taba-classic/src/appearance.rs` 的 `themes!` 列表加入一行。最后的布尔值表示是否使用深色基础控件。
+
+```rust
+    Slate => ("slate", "theme.slate", true),
+```
+
+设置、快捷键轮转、反序列化和调色板加载从这份登记生成。检查正文、选中态、错误、禁用项及图标的对比度。不要在绘制分支判断新主题的名字。
+
+## 新增语言
+
+复制 `crates/taba-core/resources/i18n/en.json` 为 `fr.json`，保留所有消息 ID，翻译值并保留命名参数与成对的 `.one`、`.other` 数量形式。在 `crates/taba-core/src/locale.rs` 的 `languages!` 列表注册语言标识和本名。
+
+```rust
+    French => ("fr", "Français"),
+```
+
+新消息用 `lang.text("cmd.Extract")`、`lang.count("entries", n)` 或 `lang.format(id, &[("name", name)])`。参数只代入一次，文件名中的花括号保持原样。旧静态标签通过 `lang.label` 兼容迁移，同一原文需使用一致的译文。用户输入、路径、原始引擎输出和 JSON 不经此转换。终端按字素簇和显示列宽裁剪，切换语言时从原逻辑行重新排版。
+
+## 复验
+
+在仓库根目录执行以下命令。令 `EXE` 指向解包后的程序，`OUT` 指向仓库外的新目录。完整 PTY 路线使用装有 pyte 的 Python，桌面路线还需要 python-xlib、Xwayland、OCR 工具和隔离的合成器。精简 CLI 用 `--cli-only`。
+
+```sh
+python3 -I scripts/check_resources.py
+cargo test --locked -p taba-classic
+python3 -I scripts/verify_appearance.py "$EXE" "$OUT/terminal"
+python3 -I scripts/gui_engine25.py "$EXE" "$OUT/desktop" mixed appearance
+```
+
+对真实 RAR5 恢复卷使用 `keyboard recovery` 和 `mouse recovery` 两个场景。自动建议只接受 [REV v1 卷头](https://raw.githubusercontent.com/pmachapman/unrar/master/recvol5.cpp#L428-L480) 与实际成员相符的单一中间缺口。界面仅建议目标，重建仍由核心层在私有副本验证整组并拒绝覆盖。

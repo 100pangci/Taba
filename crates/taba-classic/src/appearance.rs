@@ -1,24 +1,57 @@
 use crate::*;
+use std::sync::LazyLock;
 
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemeChoice {
-    Light,
-    Dark,
-    #[default]
-    #[serde(other)]
-    System,
-}
-impl ThemeChoice {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-    pub fn dark(self, system_dark: bool) -> bool {
-        match self {
-            Self::Dark => true,
-            Self::Light => false,
-            Self::System => system_dark,
+macro_rules! themes {
+    ($($variant:ident => ($tag:literal, $label:literal, $dark:literal)),+ $(,)?) => {
+        #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+        pub enum ThemeChoice {
+            $(#[serde(rename = $tag)] $variant,)+
+            #[default]
+            #[serde(other, rename = "system")]
+            System,
         }
-    }
+        impl ThemeChoice {
+            pub const ALL: &'static [Self] = &[Self::System, $(Self::$variant),+];
+
+            pub fn resolved(self, system_dark: bool) -> Self {
+                match self {
+                    Self::System if system_dark => Self::Dark,
+                    Self::System => Self::Light,
+                    explicit => explicit,
+                }
+            }
+            pub fn dark(self, system_dark: bool) -> bool {
+                match self {
+                    Self::System => system_dark,
+                    $(Self::$variant => $dark,)+
+                }
+            }
+            fn label(self, terminal: bool) -> &'static str {
+                match self {
+                    Self::System if terminal => "终端默认",
+                    Self::System => "跟随系统",
+                    $(Self::$variant => Language::Chinese.text($label),)+
+                }
+            }
+            pub fn palette(self, system_dark: bool) -> &'static Palette {
+                match self.resolved(system_dark) {
+                    Self::System => unreachable!(),
+                    $(Self::$variant => {
+                        static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
+                            Palette::parse(include_str!(concat!("../resources/themes/", $tag, ".json")))
+                        });
+                        &PALETTE
+                    },)+
+                }
+            }
+        }
+    };
 }
+themes! {
+    Light => ("light", "theme.light", false),
+    Dark => ("dark", "theme.dark", true),
+}
+
 fn index<T: PartialEq>(values: &[T], value: T) -> usize {
     values.iter().position(|v| *v == value).unwrap_or(0)
 }
@@ -41,16 +74,8 @@ impl Preferences {
         Field::choice(
             "theme",
             "外观 · F11",
-            [
-                if terminal {
-                    "终端默认"
-                } else {
-                    "跟随系统"
-                },
-                "浅色",
-                "深色",
-            ],
-            index(&ThemeChoice::ALL, self.theme_for(terminal)),
+            ThemeChoice::ALL.iter().map(|choice| choice.label(terminal)),
+            index(ThemeChoice::ALL, self.theme_for(terminal)),
         )
     }
     pub(crate) fn language_field(&self) -> Field {
@@ -63,6 +88,25 @@ impl Preferences {
     }
 }
 impl Ui {
+    fn settings_preview(&self) -> Option<&Dialog> {
+        self.dialogs
+            .iter()
+            .rev()
+            .find(|d| matches!(d.sheet, Sheet::Settings))
+    }
+    /// A settings draft is visible on every surface until Save or Cancel.
+    /// It never overwrites a concurrent writer just by moving the focus.
+    pub fn theme(&self) -> ThemeChoice {
+        self.settings_preview().map_or_else(
+            || self.prefs.theme_for(self.terminal),
+            |d| ThemeChoice::ALL[d.index("theme")],
+        )
+    }
+    pub fn language(&self) -> Language {
+        self.settings_preview()
+            .map_or(self.prefs.language, |d| Language::ALL[d.index("language")])
+            .current()
+    }
     pub(crate) fn apply_appearance(
         &mut self,
         theme: ThemeChoice,
@@ -100,11 +144,27 @@ impl Ui {
         })
     }
     pub(crate) fn cycle_appearance(&mut self, theme_key: bool) {
+        if let Some(d) = self.dialogs.last_mut()
+            && matches!(d.sheet, Sheet::Settings)
+        {
+            let field = if theme_key { "theme" } else { "language" };
+            if let Some(Field {
+                value: Value::Option(choices, selected),
+                ..
+            }) = d.fields.iter_mut().find(|f| f.id == field)
+            {
+                *selected = (*selected + 1) % choices.len();
+                d.options = None;
+                self.dirty = true;
+                self.capture = None;
+                self.last_click = None;
+            }
+            return;
+        }
         let mut theme = self.prefs.theme_for(self.terminal);
         let mut language = self.prefs.language;
         if theme_key {
-            theme =
-                ThemeChoice::ALL[(index(&ThemeChoice::ALL, theme) + 1) % ThemeChoice::ALL.len()];
+            theme = ThemeChoice::ALL[(index(ThemeChoice::ALL, theme) + 1) % ThemeChoice::ALL.len()];
         } else {
             language = Language::ALL[(index(Language::ALL, language) + 1) % Language::ALL.len()];
         }

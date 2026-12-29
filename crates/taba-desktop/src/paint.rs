@@ -65,7 +65,7 @@ impl Desktop {
             Cursor if !active => Row,
             other => other,
         };
-        let p = taba_classic::Palette::get(self.dark);
+        let p = self.theme.palette(false);
         let show_tip =
             self.ui.dialogs.is_empty() && self.ui.menu.is_none() && self.ui.capture.is_none();
         let (fg, mut bg) = p.colors(role);
@@ -395,7 +395,7 @@ impl Render for Desktop {
                         taba_classic::Value::Option(_, i) if f.id == "layout" => Some(*i),
                         _ => None,
                     })),
-                self.dark,
+                self.theme.dark(false),
                 self.language,
                 self.ui.browser.pos.marked.len(),
                 self.ui.menu,
@@ -406,9 +406,9 @@ impl Render for Desktop {
         let (w, h) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
         if w != self.scene.w || h != self.scene.h || self.scale != window.scale_factor() {
             if self.scale != window.scale_factor() {
-                let next = icons::Icons::new(cx, self.dark, window.scale_factor());
+                let next = icons::Icons::new(cx, self.theme, window.scale_factor());
                 std::mem::replace(&mut self.icons, next).release(window);
-                if let Some(other) = self.other_icons.take() {
+                if let Some((_, other)) = self.other_icons.take() {
                     other.release(window);
                 }
             }
@@ -425,9 +425,9 @@ impl Render for Desktop {
             self.title = title;
         }
         self.scene = Scene::build(&mut self.ui, w, h);
-        self.file_icons.prepare(&self.scene, self.dark, self.scale);
+        self.file_icons.prepare(&self.scene, self.theme, self.scale);
         if std::env::var_os("TABA_UI_PROBE").is_some() {
-            let (cached, pending) = self.file_icons.stats();
+            let (cached, pending, loaded) = self.file_icons.stats();
             let mut menu = String::new();
             let mut buttons = String::new();
             for tile in &self.scene.tiles {
@@ -456,7 +456,7 @@ impl Render for Desktop {
             }
             // Use only stable identifiers and counts. Never log text, paths or input.
             eprintln!(
-                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} buttons={buttons} entries={menu}",
+                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} buttons={buttons} entries={menu}",
                 window.scale_factor(),
                 self.ui.browser.count(),
                 self.ui.browser.pos.cursor,

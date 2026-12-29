@@ -946,5 +946,12 @@
   "cli.extract_example": "示例  taba extract 驱动.zip --dest 输出 --base Drivers/x64 --entry 打印机.inf --json",
   "cli.create_example": "示例  taba create 交付.7z 素材 说明.txt --format 7z --level normal",
   "cli.jobs_example": "示例：taba jobs list --json；taba jobs wait ID --timeout 30 --json",
-  "cli.engines_example": "示例：taba engines --json"
+  "cli.engines_example": "示例：taba engines --json",
+  "picker.archive": "打开压缩包",
+  "picker.directory": "选择目录",
+  "picker.failed": "系统选择器打开失败，可直接填写路径",
+  "picker.thread": "系统选择器线程异常",
+  "picker.missing": "未找到可用的系统选择器（zenity 或 kdialog）",
+  "picker.exit": "{program} 退出状态 {code} · {detail}",
+  "picker.unsupported": "当前平台不支持系统选择器"
 }

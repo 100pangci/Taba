@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
 };
-use taba_classic::{Decoration, Glyph, Scene};
+use taba_classic::{Decoration, Glyph, Scene, ThemeChoice};
 
 type Image = Arc<RenderImage>;
 const LIMIT: usize = 128;
@@ -14,7 +14,7 @@ struct Key {
     // The empty value is reserved for directories. Regular extensions are
     // always non-empty, including for files whose names start with a dot.
     extension: String,
-    dark: bool,
+    theme: ThemeChoice,
     side: u32,
 }
 
@@ -28,7 +28,7 @@ pub struct FileIcons {
     replies: mpsc::Receiver<(Key, Option<Image>)>,
     cache: HashMap<Key, Option<Image>>,
     pending: std::collections::HashSet<Key>,
-    dark: bool,
+    theme: ThemeChoice,
     side: u32,
 }
 impl FileIcons {
@@ -57,18 +57,22 @@ impl FileIcons {
             replies,
             cache: HashMap::new(),
             pending: Default::default(),
-            dark: false,
+            theme: ThemeChoice::Light,
             side: 16,
         }
     }
-    pub fn stats(&self) -> (usize, usize) {
-        (self.cache.len(), self.pending.len())
+    pub fn stats(&self) -> (usize, usize, usize) {
+        (
+            self.cache.len(),
+            self.pending.len(),
+            self.cache.values().flatten().count(),
+        )
     }
     pub fn poll(&mut self, window: &mut gpui::Window) -> bool {
         let mut changed = false;
         while let Ok((key, value)) = self.replies.try_recv() {
             self.pending.remove(&key);
-            if key.dark != self.dark || key.side != self.side {
+            if key.theme != self.theme || key.side != self.side {
                 continue;
             }
             if self.cache.len() >= LIMIT
@@ -89,12 +93,12 @@ impl FileIcons {
                 Glyph::File | Glyph::Archive => extension(name)?,
                 Glyph::Locked | Glyph::Up => return None,
             },
-            dark: self.dark,
+            theme: self.theme,
             side: self.side,
         })
     }
-    pub fn prepare(&mut self, scene: &Scene, dark: bool, scale: f32) {
-        self.dark = dark;
+    pub fn prepare(&mut self, scene: &Scene, theme: ThemeChoice, scale: f32) {
+        self.theme = theme;
         self.side = (16. * scale).round().clamp(16., 64.) as u32;
         for tile in &scene.tiles {
             if let Decoration::File(glyph) = tile.decoration
@@ -163,7 +167,11 @@ mod linux {
             } else {
                 ("mimetypes", self.types.get(&key.extension)?.as_str())
             };
-            let default = if key.dark { "breeze-dark" } else { "breeze" };
+            let default = if key.theme.dark(false) {
+                "breeze-dark"
+            } else {
+                "breeze"
+            };
             for theme in [
                 self.theme.as_deref(),
                 Some(default),
@@ -196,7 +204,7 @@ mod linux {
                     }
                     let svg = svg.replace(
                         "currentColor",
-                        &format!("#{:06x}", taba_classic::Palette::get(key.dark).icon),
+                        &format!("#{:06x}", key.theme.palette(false).icon),
                     );
                     let Ok(parsed) = renderer.parse_svg(svg.as_bytes()) else {
                         continue;

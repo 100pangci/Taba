@@ -169,7 +169,7 @@ impl Scene {
     pub fn build(ui: &mut Ui, w: i32, h: i32) -> Self {
         ui.menu_changed();
         let t = ui.terminal;
-        let lang = ui.prefs.language.current();
+        let lang = ui.language();
         if ui
             .events
             .surface
@@ -245,7 +245,7 @@ impl Scene {
     fn main(&mut self, ui: &mut Ui) {
         use Role::*;
         let (w, h, u, r, t) = (self.w, self.h, self.unit, self.row, self.terminal);
-        let lang = ui.prefs.language.current();
+        let lang = ui.language();
         let b = &ui.browser;
         let a = b.archive().is_some();
         let mut y = 0;
@@ -929,7 +929,7 @@ impl Scene {
 }
 impl Scene {
     fn menu(&mut self, ui: &Ui, menu: Menu) {
-        let lang = ui.prefs.language.current();
+        let lang = ui.language();
         let commands = &ui.menu_snapshot;
         let u = self.unit;
         let r = if self.terminal {
@@ -1016,7 +1016,7 @@ impl Scene {
         );
     }
     fn dialog(&mut self, ui: &mut Ui) {
-        let lang = ui.prefs.language.current();
+        let lang = ui.language();
         let progress = match ui.dialogs.last().map(|d| &d.sheet) {
             Some(Sheet::Details | Sheet::Reading(_)) => Some(ui.progress_details()),
             Some(Sheet::Progress) => Some(ui.progress_lines()),

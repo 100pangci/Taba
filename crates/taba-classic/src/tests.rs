@@ -2974,3 +2974,57 @@ fn menu_rejects_replaced_sources_and_changed_selection_before_release() {
         }
     }
 }
+
+#[test]
+fn appearance_preview_does_not_commit_settings_or_discard_draft_fields() {
+    for terminal in [true, false] {
+        let dir = sandbox();
+        let mut ui = run(dir.path(), terminal);
+        *ui.prefs.theme_mut(terminal) = ThemeChoice::Light;
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("rar", "/opt/测试/rar");
+        let focus = d.focus;
+        keys(&mut ui, "f11 f12");
+        assert_eq!(ui.theme(), ThemeChoice::Dark);
+        assert_eq!(ui.language(), Language::English);
+        assert_eq!(ui.prefs.language, Language::Chinese);
+        let scene = frame(&mut ui);
+        assert!(scene.tiles.iter().any(|t| t.text.contains("Theme")));
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.get("rar"), "/opt/测试/rar");
+        assert_eq!(d.focus, focus);
+        ui.key("escape", false);
+        assert_eq!(ui.theme(), ThemeChoice::Light);
+        assert_eq!(ui.language(), Language::Chinese);
+    }
+}
+
+#[test]
+fn long_source_is_reflowed_without_changing_the_extraction_scope() {
+    let dir = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(dir.path(), terminal);
+        keys(&mut ui, "space down space f6");
+        let long = format!("/{}驱动.zip", "中文e\u{301} printer driver/".repeat(6));
+        ui.dialogs[0].lines[0].clone_from(&long);
+        ui.prefs.language = Language::English;
+        let scene = if terminal {
+            frame(&mut ui)
+        } else {
+            Scene::build(&mut ui, 540, 480)
+        };
+        assert_eq!(ui.dialogs[0].lines[0], long);
+        assert!(scene.tiles.iter().all(|t| !t.text.contains("起点 /")));
+        let text = scene
+            .tiles
+            .iter()
+            .filter(|t| t.role == Role::Text)
+            .map(|t| t.text.as_str())
+            .collect::<String>();
+        assert!(text.contains(&long));
+        assert_eq!(text.matches("Base /Drivers/x64").count(), 1);
+        assert!(text.contains("2 entries"));
+        assert!(scene.tiles.iter().all(|t| !t.text.starts_with('\u{301}')));
+    }
+}

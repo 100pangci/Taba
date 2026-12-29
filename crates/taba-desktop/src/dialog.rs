@@ -20,7 +20,12 @@ mod platform {
             _ => None,
         }
     }
-    pub fn choose(file: bool, start: PathBuf, owner: Option<isize>) -> Result<Option<PathBuf>> {
+    pub fn choose(
+        file: bool,
+        start: PathBuf,
+        owner: Option<isize>,
+        lang: taba_core::Language,
+    ) -> Result<Option<PathBuf>> {
         // A fresh STA is used because a reused worker can already belong to an MTA.
         std::thread::spawn(move || {
             // SAFETY: all COM objects are released on their originating thread before CoUninitialize.
@@ -39,11 +44,11 @@ mod platform {
                         FOS_PICKFOLDERS
                     };
                     dlg.SetOptions(flags)?;
-                    let title = HSTRING::from(if file {
-                        "打开压缩包"
+                    let title = HSTRING::from(lang.text(if file {
+                        "picker.archive"
                     } else {
-                        "选择目录"
-                    });
+                        "picker.directory"
+                    }));
                     dlg.SetTitle(&title)?;
                     dlg.SetOkButtonLabel(&title)?;
                     if let Some(dir) = start.ancestors().find(|p| p.is_dir()) {
@@ -93,13 +98,18 @@ mod platform {
         file: bool,
         start: PathBuf,
         _owner: Option<isize>,
+        lang: taba_core::Language,
     ) -> io::Result<Option<PathBuf>> {
-        std::thread::spawn(move || choose_sync(file, start))
+        std::thread::spawn(move || choose_sync(file, start, lang))
             .join()
-            .unwrap_or_else(|_| Err(io::Error::other("系统选择器线程异常")))
+            .unwrap_or_else(|_| Err(io::Error::other(lang.text("picker.thread"))))
     }
 
-    fn choose_sync(file: bool, start: PathBuf) -> io::Result<Option<PathBuf>> {
+    fn choose_sync(
+        file: bool,
+        start: PathBuf,
+        lang: taba_core::Language,
+    ) -> io::Result<Option<PathBuf>> {
         let dir = start
             .ancestors()
             .find(|p| p.is_dir())
@@ -119,26 +129,29 @@ mod platform {
         };
         let mut missing = None;
         for (program, kdialog) in attempts {
-            match pick(program, kdialog, file, &dir) {
+            match pick(program, kdialog, file, &dir, lang) {
                 Ok(selected) => return Ok(selected),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => missing = Some(error),
                 Err(error) => return Err(error),
             }
         }
         Err(missing.unwrap_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "未找到可用的系统选择器（zenity 或 kdialog）",
-            )
+            io::Error::new(io::ErrorKind::NotFound, lang.text("picker.missing"))
         }))
     }
 
-    fn pick(program: &str, kdialog: bool, file: bool, dir: &Path) -> io::Result<Option<PathBuf>> {
-        let title = if file {
-            "打开压缩包"
+    fn pick(
+        program: &str,
+        kdialog: bool,
+        file: bool,
+        dir: &Path,
+        lang: taba_core::Language,
+    ) -> io::Result<Option<PathBuf>> {
+        let title = lang.text(if file {
+            "picker.archive"
         } else {
-            "选择目录"
-        };
+            "picker.directory"
+        });
         let mut command = Command::new(program);
         if kdialog {
             command.arg("--title").arg(title);
@@ -174,10 +187,13 @@ mod platform {
             Ok(None)
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            Err(io::Error::other(format!(
-                "{program} 退出状态 {:?}: {}",
-                output.status.code(),
-                stderr.trim()
+            Err(io::Error::other(lang.format(
+                "picker.exit",
+                &[
+                    ("program", program),
+                    ("code", &format!("{:?}", output.status.code())),
+                    ("detail", stderr.trim()),
+                ],
             )))
         }
     }
@@ -190,13 +206,14 @@ mod platform {
         None
     }
     pub fn choose(
-        file: bool,
+        _file: bool,
         _start: PathBuf,
         _owner: Option<isize>,
+        lang: taba_core::Language,
     ) -> io::Result<Option<PathBuf>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("当前平台不支持系统选择器（file={file}）"),
+            lang.text("picker.unsupported"),
         ))
     }
 }

@@ -199,7 +199,7 @@ impl Ui {
         let b = &self.browser;
         let batch = self.batch_count();
         let scan = batch == Some(1);
-        let lang = self.prefs.language.current();
+        let lang = self.language();
         let name = match cmd {
             Cmd::Extract if scan => lang.text("menu.scan"),
             Cmd::Test if scan => lang.text("menu.check"),

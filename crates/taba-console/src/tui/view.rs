@@ -85,7 +85,7 @@ impl Depth {
             };
             s = s.fg(pair.0).bg(pair.1);
         } else {
-            let (fg, bg) = taba_classic::Palette::get(theme.dark(true)).colors(role);
+            let (fg, bg) = theme.palette(true).colors(role);
             s = s.fg(self.color(fg)).bg(self.color(bg));
         }
         if matches!(
@@ -131,7 +131,7 @@ pub fn crop(s: &str, max: usize, end: bool) -> String {
 }
 pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
     let depth = Depth::detect();
-    let theme = ui.prefs.terminal_theme;
+    let theme = ui.theme();
     let bounds = f.area();
     let mut cursor = None;
     for tile in &scene.tiles {
