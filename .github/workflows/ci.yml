@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev zstd
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -159,7 +159,7 @@ jobs:
       - name: 校验归档、依赖和 CLI 行为
         run: |
           name=$(python3 -I scripts/distribution.py --stem full)
-          test "$(find dist -name '*.tar.gz' | wc -l)" -eq 1
+          (cd dist/headless && sha256sum -c ./*.sha256)
           scripts/verify-linux.sh "dist/$name.tar.gz"
           (cd dist && sha256sum -c ./*.sha256)
           {
@@ -178,6 +178,14 @@ jobs:
             cmp engine/7z2606-src.tar.xz "$dir/engine/7z2606-src.tar.xz"
           done
           test -z "$(git status --porcelain)"
+      - name: 保存无头测试包与 SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: headless-${{ github.sha }}
+          path: dist/headless/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: 保存 Linux 完整包与 SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

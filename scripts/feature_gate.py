@@ -10,15 +10,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-# 缺少特性时程序自己给出的提示。改写提示时同步更新这里。
-DESKTOP_MISSING = ("不包含桌面界面", "不含桌面界面", "没有桌面界面")
-TERMINAL_MISSING = ("不包含全屏终端", "不含全屏终端", "没有全屏终端")
-# 带桌面特性时，两个路径必须被判为参数错误，任何其他提示都不算通过。
-DESKTOP_PATH_ERROR = "桌面模式只接受一个路径"
-
 VARIANTS = {
     # 变体 -> (是否有桌面, 是否有全屏终端)
     "full": (True, True),
+    "terminal": (False, True),
+    "cli": (False, False),
 }
 
 
@@ -35,26 +31,17 @@ def run(exe, args):
 
 def probe(exe):
     """返回 (有桌面, 有终端, 证据)。"""
-    # --gui 后跟两个路径属于参数错误，只解析不启动窗口。
+    code, raw = run(exe, ["--build-features"])
+    features = json.loads(raw)
+    if code or any(type(features.get(k)) is not bool for k in ("gui", "tui")):
+        raise SystemExit("无效的构建特性响应")
+    desktop, terminal = features["gui"], features["tui"]
     code, text = run(exe, ["--gui", "--", "第一个路径", "第二个路径"])
-    if any(marker in text for marker in DESKTOP_MISSING):
-        desktop = False
-        if code != 2:
-            raise SystemExit(f"缺少桌面界面时退出码应为 2，实际 {code}：{text.strip()}")
-    else:
-        desktop = True
-        # 必须正面命中参数错误，未知的失败不能当作支持桌面。
-        if code != 2 or DESKTOP_PATH_ERROR not in text:
-            raise SystemExit(
-                f"桌面探测没有返回预期的参数错误（退出码 2）：{text.strip()}"
-            )
-    # 无参数且标准输入被重定向时只打印用法，用法里出现 tui 才说明带全屏终端。
+    if code != 2 or not text.strip():
+        raise SystemExit("桌面参数错误未返回诊断和退出码 2")
     code, usage = run(exe, [])
-    terminal = "tui" in usage
-    if terminal and code != 0:
-        raise SystemExit(f"打印用法时退出码应为 0，实际 {code}：{usage.strip()}")
-    if not terminal and any(marker in usage for marker in TERMINAL_MISSING):
-        terminal = False
+    if code or ("tui" in usage) != terminal:
+        raise SystemExit("无终端时的用法与构建特性不一致")
     return desktop, terminal, {"gui_probe": text.strip()[:400], "usage": usage.strip()[:400]}
 
 

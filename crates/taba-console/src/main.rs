@@ -16,6 +16,13 @@ fn password_argument(s: &std::ffi::OsStr) -> bool {
 }
 fn main() -> ExitCode {
     let mut args = std::env::args_os().collect::<Vec<_>>();
+    if args.len() == 2 && args[1] == "--build-features" {
+        println!(
+            "{}",
+            serde_json::json!({"gui":cfg!(feature="gui"),"tui":cfg!(feature="tui")})
+        );
+        return ExitCode::SUCCESS;
+    }
     #[cfg(target_os = "linux")]
     if args.len() == 2 && args[1] == "__worker" {
         return if taba_core::queue::worker().is_ok() {
