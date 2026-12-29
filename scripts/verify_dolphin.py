@@ -114,6 +114,8 @@ def copy_out():
     t.focus('dolphin')
     t.key('Control_L+v')
     validate(recipient)
+    if t.backend == 'wayland':
+        t.capture('pasted-items', '388x140+1184+110')
     print('first paste exact match', flush=True)
     second = t.home / 'again'
     second.mkdir()
@@ -170,6 +172,20 @@ def drag(start, end, cancel=False, copy=True, tag=None):
     time.sleep(.8)
 
 
+def finish_delivery(offset):
+    t.offers('finished', offset)
+    # KWin may forward the drop after Ctrl is released. Dolphin then
+    # expects an explicit Copy Here, even for ordinary drags and retries.
+    # Only click the verified copy action. Never guess from a missing file.
+    if t.backend == 'native-xwayland' and not files(recipient):
+        label = t.capture('drop-choice', '87x25+1543+492')
+        choice = lab.sp.check_output(['tesseract', label, 'stdout', '-l', 'eng', '--psm', '7'],
+                                     env=t.env, stderr=lab.sp.DEVNULL, timeout=5)
+        if choice.strip() == b'Copy Here' and not files(recipient):
+            t.click(1580, 505)
+            print('Dolphin Copy Here confirmed', flush=True)
+
+
 def drag_out():
     enter()
     enter()
@@ -177,14 +193,14 @@ def drag_out():
     t.frame('marked=2')
     print(t.latest('layout'), flush=True)
     offset = t.trace.stat().st_size
-    drag((89, 194 + 46 * t.wayland), (1520, 486))
+    if t.backend == 'wayland':
+        t.capture('drag-selection', '951x132+2+174')
+    drag((89, 194 + 46 * t.wayland), (1520, 486), copy=case != 'drag-choice')
     t.offers('published', offset)
-    t.offers('finished', offset)
-    if case == 'drag-fast' and t.backend == 'native-xwayland' and not files(recipient):
-        # Dolphin may present its Copy Here menu if it processes the
-        # drop just after Ctrl is released. Use its explicit Copy action.
-        t.click(1580, 505)
+    finish_delivery(offset)
     validate(recipient)
+    if t.backend in ('wayland', 'native-xwayland'):
+        t.capture('delivered-items', '388x140+1184+110')
     print('native drag exact match', flush=True)
     t.focus('taba')
 
@@ -337,7 +353,7 @@ def drag_cancel():
     t.focus('taba')
     offset = t.trace.stat().st_size
     drag((89, 194 + 46*t.wayland), (1520, 486))
-    t.offers('finished', offset)
+    finish_delivery(offset)
     validate(recipient)
     t.focus('taba')
     print('native drag after cancel verified', flush=True)
@@ -534,7 +550,7 @@ def driver_delivery():
     t.frame('marked=2')
     offset = t.trace.stat().st_size
     drag((89, 194 + shift), (1510, 485))
-    t.offers('finished', offset)
+    finish_delivery(offset)
     lab.wait(lambda: files(recipient) == expected, 'exact driver drag')
     print('verified driver drag', flush=True)
     t.focus('taba')
@@ -611,7 +627,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         copy_out()
     elif case in ('create-zip','create-7z'):
         drag_create(case.split('-')[1])
-    elif case in ('drag-out', 'drag-fast'):
+    elif case in ('drag-out', 'drag-fast', 'drag-choice'):
         drag_out()
     elif case == 'drag-open':
         t.focus('dolphin')

@@ -74,7 +74,7 @@ done
 
 ### Dolphin 与两种显示协议
 
-下面的脚本在私有桌面里用真实 Dolphin 测试。使用前创建私有结果目录，依赖与上述桌面路线相同，还需要 Dolphin 和系统 7z。每个用例独立运行，失败后保留退出码。调试用的坐标针对脚本构建的虚拟显示器，不能用当前桌面替代。
+下面的脚本在私有桌面里用真实 Dolphin 测试。使用前创建私有结果目录，依赖与上述桌面路线相同，还需要 Dolphin 和系统 7z。原生 Wayland 拖到 Xwayland 时，用 Tesseract 的 eng 词库识别测试会话中 Dolphin 的复制选项。每个用例独立运行，失败后保留退出码。调试用的坐标针对脚本构建的虚拟显示器，不能用当前桌面替代。
 
 ```sh
 status=0
@@ -84,12 +84,14 @@ for backend in wayland xwayland x11 xwayland-native native-xwayland; do
             "$exe" "$lab/$backend-$action" "$backend" "$action" || status=1
     done
 done
+bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+    "$exe" "$lab/native-xwayland-choice" native-xwayland drag-choice || status=1
 test "$status" = 0
 ```
 
 带连字符时依次为 Taba 和 Dolphin 的后端，`native` 表示原生 Wayland。混合测试只由 KWin 桥接。原生客户端没有 DISPLAY，X11 客户端没有 WAYLAND_DISPLAY。两个客户端共享本次测试专用的总线和文件。原生程序在后台接管剪贴板时，KWin 可在焦点回到 Xwayland 后才把新选择传给 X 客户端。脚本要求 Taba 在发起粘贴前已经收到所有权转移。
 
-`many` 拖入 160 项，`incr` 拖入 2,240 项。均包含空格、中文、井号、百分号和花括号。`clipboard-incr` 将 1,024 项从包内复制到 Dolphin 再复制回来。三者都按实际清单建包并用系统 7z 独立测试、提取和核对摘要。`cancel-copy` 在按住 Ctrl 时按 Esc，要求目标仍为空，然后重试并核对文件和空目录。X11 和 Xwayland 接收端在 Dolphin 复制完成后使用同一私有显示器，再独立请求剪贴板 50 次，每次核对所有字节和顺序。`drag-fast` 快速松手时，如果 Xwayland 的 Dolphin 接收原生拖动后显示选单，脚本选择「复制到此处」。普通取消、剪贴板接管、重复粘贴和快速松手分别检查。原生 Wayland 的批量建包测试在输入目标名前用合成器报告的修饰键变更同步 Ctrl+A。可另跑 `clipboard-large` 检查 8,500 项往返。文件已落盘时 Dolphin 可能仍在分批列出目录。脚本先刷新再全选，X11 接收端另核对 Dolphin 实际给出的完整 URI 清单后再回到 Taba 粘贴。另用 `exit`、`crash`、`stalled` 检查暂存、异常退出和准备中的剪贴板变化。
+`many` 拖入 160 项，`incr` 拖入 2,240 项。均包含空格、中文、井号、百分号和花括号。`clipboard-incr` 将 1,024 项从包内复制到 Dolphin 再复制回来。三者都按实际清单建包并用系统 7z 独立测试、提取和核对摘要。`cancel-copy` 在按住 Ctrl 时按 Esc，要求目标仍为空，然后重试并核对文件和空目录。X11 和 Xwayland 接收端在 Dolphin 复制完成后使用同一私有显示器，再独立请求剪贴板 50 次，每次核对所有字节和顺序。KWin 有时在 Ctrl 松开后才把拖动交给 Xwayland 的 Dolphin。普通拖出、快速松手、取消后的重试及驱动选提都可能出现接收选单。如果目录仍为空，脚本只点击识别为「复制到此处」的选项。另用 `drag-choice` 不按 Ctrl 实测。所有路径仍核对实际落盘清单、空目录或文件摘要。取消时不执行接收操作。普通取消、剪贴板接管、重复粘贴和快速松手分别检查。原生 Wayland 的批量建包测试在输入目标名前用合成器报告的修饰键变更同步 Ctrl+A。可另跑 `clipboard-large` 检查 8,500 项往返。文件已落盘时 Dolphin 可能仍在分批列出目录。脚本先刷新再全选，X11 接收端另核对 Dolphin 实际给出的完整 URI 清单后再回到 Taba 粘贴。另用 `exit`、`crash`、`stalled` 检查暂存、异常退出和准备中的剪贴板变化。
 
 KWin 可能把原生来源直接送到 X11 主窗口。GPUI 0.3 只读取属性前 4 KiB。Taba 在 X11 线程核对完整的 URI 数据，包括[分块协议](https://xorg.freedesktop.org/archive/current/doc/xorg-docs/icccm/icccm.html)中的最小字节数与结束标记。拒绝远端 URI、超限、跨次混合或不完整数据。拖出时延后声明 X 到 X 的选择，防止合成器先消费 Esc。原生目标由 [KWin 的 Xwayland 拖放桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/drag_x.cpp)处理。Wayland 读写在工作线程等待管道就绪。按 [KWin X11 传输实现](https://github.com/KDE/kwin/blob/master/src/xwayland/transfer.cpp)使用 63 KiB 的数据块。每块写完后通过 FIONREAD 确认管道已排空，下一块开始前给合成器留 16 毫秒处理确认。部分写入时只等待管道可写。小管道会尝试扩大到 64 KiB，不修改系统限制。这是对已测合成器的兼容处理，无法替任意接收程序担保落盘。同一次拖动若已进入原生桥接，随后转到普通 X 窗口时会停止，避免误投递。此时请直接拖到目标或使用复制粘贴。
 
@@ -240,7 +242,7 @@ taba update outer.zip --inner folder/work.7z --at docs text.txt --replace
 
 每层都要通过能力和路径检查。加密、固实、分卷、签名、安装包、RAR、链接、重名歧义、未知附加数据、ZIP64 或无法保真的属性需要另存。ZIP 只处理单磁盘标准布局，中央目录不超过 64 MiB，目录与本地头合计不超过 128 MiB。保留原有名称编码、注释、时间和属性。替换内容由 SDK 重新压缩，未修改的本地记录原样复制。非固实 7z 通过 SDK 按原索引复制和替换。新建普通 7z 关闭固实模式。Linux 还检查原文件所有者、硬链接、权限和安全标签。不丢弃额外 ACL 或不识别的扩展属性。
 
-在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。Linux 在交换后通过锁定的原文件描述符再次计算摘要，并核对权限与版本。若发现写入竞争，只在两个文件仍匹配时撤回交换。新件也被修改时保留两份并报冲突，按提示核对备份。清理前对被替换的旧文件再次检查写入占用，即使此时文件大小和时间都没变。有写入者时保留备份和交付清单。Windows 用禁止原位写入的句柄复核后调用 ReplaceFileW。对支持 [POSIX 删除语义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex) 的文件系统，已核对的私有暂存文件可以在旧版本仍有共享读者时移除，已有读者可继续读取旧内容。若清理失败，按提示检查已发布的路径和保留的备份。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
+在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。Linux 预检在只读句柄上检查有效写权限。只有获得排他锁的提交者才用读写方式打开原件确认权限，随后关闭写句柄再检查是否有其他写入者。交换后通过原文件描述符再次计算摘要，并核对权限与版本。若发现写入竞争，只在两个文件仍匹配时撤回交换。新件也被修改时保留两份并报冲突，按提示核对备份。清理前对被替换的旧文件再次检查写入占用，即使此时文件大小和时间都没变。有写入者时保留备份和交付清单。Windows 用禁止原位写入的句柄复核后调用 ReplaceFileW。对支持 [POSIX 删除语义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex) 的文件系统，已核对的私有暂存文件可以在旧版本仍有共享读者时移除，已有读者可继续读取旧内容。若清理失败，按提示检查已发布的路径和保留的备份。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
 
 Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败。延迟交换，分别测试保留原时间和长度的改写、路径替换、撤销写权限、旧描述符写入及新旧文件同时被改动。还会在检查后和交换后分别打开写入句柄或移动整个父目录。移动目录时核对已回滚的原包、原路径下无关的新文件和错误提示中实际保留的恢复目录。另检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。
 
@@ -259,7 +261,7 @@ taba edit save ID --output new-file.txt
 taba edit discard ID --sha256 HASH
 ```
 
-ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换刚完成、旧件已改名两个时间点分别中断合成任务。
+ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换刚完成、旧件已改名两个时间点分别中断合成任务。加 --concurrent 75 可对 ZIP 和非固实 7z 各执行 75 轮四进程同步写回，需系统 7z。每轮仅允许一份副本提交，独立读回后另存并核对其余三份。
 
 若进程在外包交换后中断，新件可能已在正式路径，旧件可能位于同级私有暂存区内的 updated-0.zip、updated-0.7z 或 restore.archive。先确认任务已停止，复制并测试各版本，检查实际内容与摘要。不要凭文件名判断新旧。Ctrl+E 或 edit list、edit check 可找回仍在的编辑记录，先用 edit save 导出最后的编辑内容。若记录未更新，原来的确认无法再次授权覆盖已变化的包。
 
