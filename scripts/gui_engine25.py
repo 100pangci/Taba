@@ -305,9 +305,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if pixel[:3]!=form_pixel[:3]:return
                 time.sleep(.04)
             raise RuntimeError('创建表单仍在屏幕上')
+        marks={}
         def capture(label):
             time.sleep(.32)
             sp.run(['magick','import','-silent','-window',str(window.id),'-strip',out/f'{mode}-{label}.png'],check=True,timeout=8)
+            if scenario=='201':
+                frames=[l for l in trace.read_text(errors='replace').splitlines() if l.startswith('TABA_UI frame ')]
+                marks[label]=int(frames[-1].split(' marked=')[1].split()[0])
         def require_text(stage,geometry,expected,options=(),language='chi_sim',psm='7'):
             pixels=sp.check_output(['magick',out/f'{mode}-{stage}.png','-crop',geometry,'+repage',*options,'png:-'],timeout=8)
             text=sp.check_output(['tesseract','stdin','stdout','-l',language,'--psm',psm],input=pixels,timeout=10).decode()
@@ -503,7 +507,12 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             menu(3,2);capture('reset')
             assert json.loads(cfg.read_bytes())['widths'][0]==36
             for stage,count in [('one',1),('toggled',0),('range',3),('inverted',1),('all',4),('clear',0)]:
-                require_text(stage,'95x22+4+636',[f'已选{count}项'],['-resize','300%'])
+                assert marks[stage]==count,(stage,marks[stage])
+                if count:
+                    require_text(stage,'95x22+4+636',[f'已选{count}项'],['-resize','300%'])
+                else:
+                    require_text(stage,'190x22+4+636',['0文件夹','4文件','4B'],['-resize','300%'])
+            (out/'selection.json').write_text(json.dumps(marks,indent=2)+'\n')
             commands=[line.split()[-1] for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI command ')]
             if commands[-9:]!=['Actions','Select','Anchor','Range','Invert','All','Clear','Layout','Reset']:raise RuntimeError('选区操作顺序不符')
             checks=['marked_one','context_toggle','column_width','layout_reset','selection_counts']

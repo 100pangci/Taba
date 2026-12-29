@@ -253,8 +253,14 @@ for package in [kind]:
                     if checks.get('column_width') and checks.get('layout_reset') and all(selection_stage(k) for k in ('layout','width','resized','reset')):
                         mark(6);selection_commands('Layout','Reset')
                     expected_selection={'one':1,'toggled':0,'range':3,'inverted':1,'all':4,'clear':0}
-                    if checks.get('selection_counts') and all(selection_stage(k) for k in expected_selection) and (gui or all(
-                            f'已选 {count} 项' in (p.parent/f'engine-{mode}-{stage}.txt').read_text() for stage,count in expected_selection.items())):
+                    if gui:
+                        proof=p.parent/'selection.json'
+                        observed_selection=json.loads(proof.read_bytes()) if proof.is_file() and not proof.is_symlink() else {}
+                        verified=all(observed_selection.get(stage)==count for stage,count in expected_selection.items())
+                    else:
+                        verified=all(selection_stage(stage) and f'已选 {count} 项' in
+                            (p.parent/f'engine-{mode}-{stage}.txt').read_text() for stage,count in expected_selection.items())
+                    if checks.get('selection_counts') and all(selection_stage(k) for k in expected_selection) and verified:
                         mark(1,2,3,4);selection_commands('Anchor','Range','Invert','All','Clear')
                 if n==2:
                     if strict and mixed_evidence(package,gui,elf,release['sha256'],batch):mark(9)
