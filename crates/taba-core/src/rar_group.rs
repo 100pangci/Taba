@@ -267,7 +267,9 @@ fn recovery_sizes(source: &Path) -> Option<Vec<u64>> {
         return None;
     }
     header[11..]
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .map(|entry| Some(u64::from_le_bytes(entry[..8].try_into().ok()?)))
         .collect()
 }
