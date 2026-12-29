@@ -882,6 +882,7 @@ fn the_context_menu_states_its_scope_and_one_shortcut() {
         assert!(commands.iter().all(|&cmd| ui.reason(cmd).is_none()));
         assert_eq!(ui.menu_label(Menu::Context, Cmd::Extract), "解压到（2 项）");
         assert_eq!(ui.menu_label(Menu::Context, Cmd::Delete), "删除（2 项）");
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Test), "测试整个压缩包");
         // The main menu keeps its plain labels.
         assert_eq!(ui.menu_label(Menu::Main(1), Cmd::Extract), "解压到");
         // One chord is shown. The aliases stay bound.
@@ -902,6 +903,12 @@ fn the_context_menu_states_its_scope_and_one_shortcut() {
             .find(|t| t.text.contains("关闭菜单"))
             .expect("the popup footer");
         assert!(status.text.contains("已选 2 项"), "{}", status.text);
+        ui.prefs.language = Language::English;
+        assert_eq!(
+            ui.menu_label(Menu::Context, Cmd::Test),
+            "Test entire archive"
+        );
+        assert_eq!(ui.menu_label(Menu::Main(1), Cmd::Test), "Test");
     }
 }
 #[test]

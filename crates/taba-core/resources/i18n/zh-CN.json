@@ -42,6 +42,7 @@
   "menu.action": "操作 ▾",
   "menu.close": "关闭菜单",
   "menu.scope": "已选 {count} 项",
+  "menu.test_archive": "测试整个压缩包",
   "menu.scan": "扫描目录中的压缩包并解压",
   "menu.check": "扫描目录中的压缩包并测试",
   "menu.batch": "批量解压到",

@@ -212,6 +212,11 @@ impl Ui {
         if menu != Menu::Context {
             return name.into();
         }
+        // Integrity checks always cover the open archive, even when only
+        // a few entries are marked for extraction.
+        if cmd == Cmd::Test && b.archive().is_some() {
+            return lang.text("menu.test_archive").into();
+        }
         // The context menu works on the marked entries. A single marked row
         // counts as one, an unmarked cursor row is the fallback scope.
         let n = if b.pos.marked.is_empty() {

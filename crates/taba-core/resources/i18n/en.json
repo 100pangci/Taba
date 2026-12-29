@@ -42,6 +42,7 @@
   "menu.action": "Actions ▾",
   "menu.close": "Close menu",
   "menu.scope": "{count} selected",
+  "menu.test_archive": "Test entire archive",
   "menu.scan": "Scan and extract archives",
   "menu.check": "Scan and test archives",
   "menu.batch": "Extract archives",

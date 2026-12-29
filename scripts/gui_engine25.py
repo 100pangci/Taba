@@ -1285,6 +1285,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
             wait_frame('marked=2','menu=Some(Context)');capture('context')
             require_text('context','139x25+141+245',['Extract','(2)'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            require_text('context','176x25+141+271',['Testentirearchive'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
             click_control('Extract','entries')
             wait_frame('field=path','depth=1','marked=2')
             ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))

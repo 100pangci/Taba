@@ -116,7 +116,8 @@ def terminal(exe, cfg, root, work, output):
         x, y, _ = t.find('打印机.inf')
         t.counts['mouse'] += 1
         os.write(t.fd, f'\x1b[<2;{x};{y}M\x1b[<2;{x};{y}m'.encode())
-        t.capture('context', 'Extract (2)')
+        context = t.capture('context', 'Extract (2)')
+        assert 'Test entire archive' in context and 'Delete (2)' in context
         t.click_text('Extract (2)')
         t.wait_for('Destination')
         t.key('ctrl-a')
