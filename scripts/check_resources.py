@@ -1,0 +1,126 @@
+"""Check the embedded catalogs, palettes and the pinned subset of Fluent UI."""
+import collections
+import hashlib
+import json
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+CLASSIC = ROOT / "crates/taba-classic"
+DESKTOP = ROOT / "crates/taba-desktop"
+LOCALES = ROOT / "crates/taba-core/resources/i18n"
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate resource key {key}")
+        result[key] = value
+    return result
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf8"), object_pairs_hook=unique)
+
+
+def placeholders(text):
+    fields = re.findall(r"\{([a-z][a-z_0-9]*)\}", text)
+    assert len(fields) == text.count("{") == text.count("}"), text
+    return collections.Counter(fields)
+
+
+def translation(reference, catalog):
+    assert catalog.keys() == reference.keys(), reference.keys() ^ catalog.keys()
+    for key, value in catalog.items():
+        assert value.strip() and placeholders(value) == placeholders(reference[key]), key
+        if key.endswith(".one"):
+            assert key[:-4] + ".other" in catalog, key
+
+
+def theme(roles, palette):
+    assert roles == palette.keys(), roles ^ palette.keys()
+    for role, color in palette.items():
+        assert re.fullmatch(r"[a-f0-9]{8}" if role == "shade" else r"[a-f0-9]{6}", color), role
+
+
+def reject_invalid_resources(roles):
+    # Exercise the same validation paths as real resources, including the
+    # duplicate check which would be lost after decoding into a dict.
+    for check_bad in [
+        lambda: unique([("x", "a"), ("x", "b")]),
+        lambda: translation({"action": "Open"}, {}),
+        lambda: translation({"scope": "Open {name}"}, {"scope": "Open {size}"}),
+        lambda: translation({"a.one": "one"}, {"a.one": "one"}),
+        lambda: theme(roles, {"text": "ffffff"}),
+    ]:
+        try:
+            check_bad()
+        except (AssertionError, ValueError):
+            continue
+        raise AssertionError("invalid sample was accepted")
+
+
+def check_legacy_labels(reference, catalog):
+    legacy = {}
+    for key, source in reference.items():
+        if key.startswith(("cli.", "compact.")) or "{" in source:
+            continue
+        assert legacy.setdefault(source, catalog[key]) == catalog[key], key
+
+
+def check():
+    if not __debug__:
+        raise RuntimeError("resource checks require assertions")
+    labels = read(LOCALES / "zh-CN.json")
+    for locale in sorted(LOCALES.glob("*.json")):
+        catalog = read(locale)
+        translation(labels, catalog)
+        check_legacy_labels(labels, catalog)
+    commands = re.findall(r'^    (\w+),\d,"', (CLASSIC / "src/command.rs").read_text(encoding="utf8"), re.M)
+    assert {"cmd." + cmd for cmd in commands} == {k for k in labels if k.startswith("cmd.")}
+    for path in (ROOT / "crates").glob("taba-*/src/**/*.rs"):
+        refs = re.findall(r'\.(?:text|format)\(\s*"([a-z]+\.[a-zA-Z0-9_]+)"', path.read_text(encoding="utf8"))
+        assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())
+    source = (CLASSIC / "src/palette.rs").read_text(encoding="utf8")
+    roles = set(re.findall(r"\w+", re.search(r"palette!\((.*?)\);", source, re.S)[1]))
+    for path in sorted((CLASSIC / "resources/themes").glob("*.json")):
+        theme(roles, read(path))
+    reject_invalid_resources(roles)
+    # Extra resource fixtures must pass without any command handlers.
+    translation(labels, {k: "[" + v + "]" for k, v in labels.items()})
+    theme(roles, {k: "001122ff" if k == "shade" else "112233" for k in roles})
+
+    icons = DESKTOP / "resources/fluent"
+    manifest = read(icons / "manifest.json")
+    assert manifest["source"] == "https://github.com/microsoft/fluentui-system-icons"
+    assert re.fullmatch("[a-f0-9]{40}", manifest["commit"])
+    source = (DESKTOP / "src/icons.rs").read_text(encoding="utf8")
+    refs = set(re.findall(r'fluent/([^"]+\.svg)', source))
+    assert refs == {p.name for p in icons.glob("*.svg")}
+    assert set(re.findall(r"Cmd::(\w+) =>", source)) == set(commands)
+    license_path = "third-party/FLUENT-ICONS.txt"
+    assert "Microsoft Corporation" in (ROOT / license_path).read_text(encoding="utf8")
+    for script in ["build-linux.sh", "package.ps1"]:
+        assert Path(license_path).name in (ROOT / "scripts" / script).read_text(encoding="utf8")
+    paths = {(icons / name).relative_to(ROOT).as_posix() for name in refs} | {license_path}
+    assert paths == manifest["files"].keys(), paths ^ manifest["files"].keys()
+    for name in sorted(paths):
+        entry = manifest["files"][name]
+        raw = (ROOT / name).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == entry["sha256"], name
+        if name == license_path:
+            assert entry["path"] == "LICENSE"
+            continue
+        assert entry["path"].endswith("/SVG/" + Path(name).name), name
+        svg = ET.fromstring(raw)
+        assert svg.tag.endswith("}svg") and "viewBox" in svg.attrib
+        assert b"href=" not in raw and b"<script" not in raw
+        if name.endswith("_color.svg"):
+            assert b"Gradient" in raw and b"url(#" in raw, name
+    print(f"{len(commands)} commands, {len(labels)} messages, {len(roles)} colors, {len(refs)} Fluent icons")
+
+
+if __name__ == "__main__":
+    check()

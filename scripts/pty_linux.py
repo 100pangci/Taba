@@ -129,6 +129,8 @@ class Terminal:
                 os.write(self.fd, b"\x1b[1;1R")
             if b"\x1b[c" in buf:
                 os.write(self.fd, b"\x1b[?1;2c")
+            if hasattr(self, "record_output"):
+                self.record_output(buf)
             self.stream.feed(buf)
             if getattr(self,'measure_open',False):
                 screen=self.text_screen()
@@ -288,6 +290,7 @@ class Terminal:
         mapping = {
             'f1': b'\x1bOP', 'f2': b'\x1bOQ', 'f3': b'\x1bOR', 'f4': b'\x1bOS',
             'f5': b'\x1b[15~', 'f6': b'\x1b[17~', 'f7': b'\x1b[18~', 'f8': b'\x1b[19~',
+            'f11': b'\x1b[23~', 'f12': b'\x1b[24~', 'shift-f10': b'\x1b[21;2~',
             'f9': b'\x1b[20~', 'f10': b'\x1b[21~', 'tab': b'\t', 'shift-tab': b'\x1b[Z',
             'down': b'\x1b[B', 'up': b'\x1b[A', 'right': b'\x1b[C', 'left': b'\x1b[D',
             'enter': b'\r', 'space': b' ', 'esc': b'\x1b', 'back': b'\x7f',
@@ -351,8 +354,8 @@ class Terminal:
 def base_env(root):
     env = {**os.environ, 'HOME': str(root), 'XDG_CONFIG_HOME': str(root / 'cfg'),
            'XDG_STATE_HOME': str(root / 'state'), 'XDG_RUNTIME_DIR': str(root / 'run'),
-           'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
-    for k in ['DISPLAY', 'WAYLAND_DISPLAY']:
+           'TERM': 'xterm-256color', 'LANG': 'C.UTF-8', 'LC_MESSAGES': 'zh_CN.UTF-8'}
+    for k in ['DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL']:
         env.pop(k, None)
     return env
 

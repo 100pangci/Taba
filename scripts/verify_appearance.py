@@ -1,0 +1,189 @@
+"""Linux locale and color regression. Use a packaged binary, synthetic data and a private PTY."""
+import argparse
+import codecs
+import hashlib
+import importlib.util
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import tempfile
+import termios
+import time
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+FIXTURE = HERE.parent / 'crates/taba-core/tests/data/打印机驱动.zip'
+
+
+def digest(payload):
+    return hashlib.sha256(payload).hexdigest()
+
+
+def fingerprints(folder):
+    return {file.relative_to(folder).as_posix(): digest(file.read_bytes())
+            for file in folder.rglob('*') if file.is_file()}
+
+
+def expected():
+    with zipfile.ZipFile(FIXTURE) as src:
+        return {name: digest(src.read('Drivers/x64/' + name)) for name in ('打印机.inf', '打印机.cat')}
+
+
+def cli(exe, cfg, env, work):
+    def run(*args):
+        return subprocess.run([exe, *args], capture_output=True, timeout=15, cwd=work, env=env)
+    snapshots = []
+    for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
+        cfg.write_text(json.dumps(dict(language=lang, theme=theme, terminal_theme=theme)))
+        assert label in run('extract', '--help').stdout.decode()
+        docs = []
+        for command, path in [('list', FIXTURE), ('test', FIXTURE), ('test', 'missing.zip')]:
+            result = run(command, path, '--json')
+            assert bool(result.returncode) == (path == 'missing.zip')
+            docs.append((result.returncode, json.loads(result.stdout)))
+        target = work / 'output'
+        result = run('extract', FIXTURE, '--base', 'Drivers/x64', '--entry', '打印机.inf',
+                     '--entry', '打印机.cat', '--dest', target, '--json')
+        assert not result.returncode and fingerprints(target) == expected()
+        docs.append(json.loads(result.stdout))
+        target.rename(work / lang)
+        snapshots.append(docs)
+    assert snapshots[0] == snapshots[1], 'JSON changed with language'
+    return ['help', 'list', 'test', 'missing', 'extract', 'exit_codes', 'sha256']
+
+
+def terminal(exe, cfg, root, work, output):
+    spec = importlib.util.spec_from_file_location('pty_linux', HERE / 'pty_linux.py')
+    ui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ui)
+    ui.exe, ui.output = exe, output
+    env = ui.base_env(root)
+    env.pop('NO_COLOR', None)
+    env['COLORTERM'] = 'truecolor'
+    cfg.write_text(json.dumps(dict(language='zh-CN', theme='light', terminal_theme='light')))
+    archive = work / FIXTURE.name
+    archive.write_bytes(FIXTURE.read_bytes())
+    start = time.monotonic()
+    frames = []
+    decoder = codecs.getincrementaldecoder('utf-8')()
+
+    class Recorder(ui.Terminal):
+        def record_output(self, payload):
+            frames.append([round(time.monotonic() - start, 4), 'o', decoder.decode(payload)])
+
+    def quit_clean(t):
+        t.key('q')
+        assert t.process.wait(timeout=5) == 0
+        assert termios.tcgetattr(t.fd) == t.initial_termios
+
+    t = Recorder(work, 80, 24, env=env, root=root, prefix='switch')
+    try:
+        t.wait_for(FIXTURE.name)
+        t.key('enter', 'enter', 'down', 'enter')
+        t.wait_for('打印机.inf')
+        t.key('space', 'down', 'space')
+        t.capture('selected', '已选 2 项')
+        t.key('f11', 'f12')
+        view = t.capture('english', '2 selected')
+        assert '58 B' in view and 'x64' in view and view.count('[x]') == 2
+        x, y, _ = t.find('打印机.inf')
+        t.counts['mouse'] += 1
+        os.write(t.fd, f'\x1b[<2;{x};{y}M\x1b[<2;{x};{y}m'.encode())
+        t.capture('context', 'Extract (2)')
+        t.click_text('Extract (2)')
+        t.wait_for('Destination')
+        t.key('ctrl-a')
+        t.paste('delivery')
+        t.key('f11', 'f12', 'f11', 'f12', 'f11', 'f12')
+        t.capture('form', 'delivery')
+        t.key('enter')
+        t.wait_for('Completed')
+        t.capture('result')
+        assert fingerprints(work / 'delivery') == expected()
+        assert archive.read_bytes() == FIXTURE.read_bytes()
+        t.key('esc', 'f8')
+        task = t.capture('tasks', 'Completed')
+        job = re.search(r'#\d+', task)[0]
+        t.key('f12', 'f12')
+        assert job in t.capture('tasks-zh', '完成')
+        t.key('esc')
+        quit_clean(t)
+    finally:
+        t.close()
+    with (output / 'tui.cast').open('w') as cast:
+        for line in [dict(version=2, width=80, height=24, title='Taba'), *frames]:
+            cast.write(json.dumps(line, ensure_ascii=False) + '\n')
+    prefs = json.loads(cfg.read_bytes())
+    assert (prefs['terminal_theme'], prefs['theme'], prefs['language']) == ('dark', 'light', 'zh-CN')
+    colors = {}
+    for name, term, opts, token in [
+            ('truecolor', 'xterm-256color', dict(COLORTERM='truecolor'), '38;2;'),
+            ('indexed', 'xterm-256color', dict(COLORTERM=''), '38;5;'),
+            ('ansi', 'xterm', dict(COLORTERM=''), '38;5;'),
+            ('plain', 'xterm', dict(NO_COLOR='1'), '\x1b[7m')]:
+        data = []
+        class ColorTest(ui.Terminal):
+            def record_output(self, payload):
+                data.append(payload)
+        t = ColorTest(work, 80, 24, env=dict(env, TERM=term, **opts), root=root, prefix=name)
+        try:
+            t.wait_for(FIXTURE.name)
+            t.capture('restart', '已选')
+            raw = b''.join(data)
+            assert token.encode() in raw, name
+            if name in ('indexed', 'ansi'):
+                levels = [int(v) for v in re.findall(rb'[34]8;5;(\d+)', raw)]
+                assert levels and (max(levels) >= 16) == (name == 'indexed')
+            if name == 'plain':
+                assert b'38;' not in raw and b'48;' not in raw
+            t.key('m')
+            t.wait_for('关闭菜单')
+            t.key('esc')
+            t.resize(63, 19)
+            t.wait_for('80 × 24')
+            t.capture('small')
+            t.resize(104, 31)
+            t.wait_for(FIXTURE.name)
+            t.capture('restored')
+            quit_clean(t)
+            colors[name] = '80x24, 63x19, 104x31, termios'
+        finally:
+            t.close()
+    return dict(colors=colors, checks=['selection', 'context', 'form', 'F8', 'restart', 'sha256'])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('exe', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--cli-only', action='store_true')
+    opts = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError('verification requires assertions')
+    os.umask(0o077)
+    exe = opts.exe.resolve(strict=True)
+    output = opts.out.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    result = dict(elf=digest(exe.read_bytes()), files=expected())
+    with tempfile.TemporaryDirectory(prefix='taba-appearance-') as tmp:
+        root = Path(tmp)
+        cfg = root / 'cfg/taba/settings.json'
+        cfg.parent.mkdir(parents=True)
+        (root / 'run').mkdir()
+        work = root / '中文路径'
+        work.mkdir()
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=str(root / 'cfg'),
+                   XDG_STATE_HOME=str(root / 'state'), XDG_RUNTIME_DIR=str(root / 'run'))
+        for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL'):
+            env.pop(key, None)
+        result['cli'] = cli(exe, cfg, env, root)
+        if not opts.cli_only:
+            result['terminal'] = terminal(exe, cfg, root, work, output)
+    (output / 'appearance.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

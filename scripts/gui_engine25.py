@@ -241,6 +241,10 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
+        # Chinese OCR fixtures must not inherit the host language or dark mode.
+        config=root/'cfg/taba/settings.json'
+        config.parent.mkdir(exist_ok=True,parents=True)
+        config.write_text(json.dumps({'language':'zh-CN','theme':'light'}))
         if scenario=='101':
             # KDE 的 KIO 需要独立会话总线，避免借用现有桌面的选择器进程。
             bus=sp.Popen(['dbus-daemon','--session','--nofork','--print-address=1'],stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
@@ -313,7 +317,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 xtest.fake_input(d,X.ButtonPress,1);xtest.fake_input(d,X.ButtonRelease,1);d.sync();clicks+=1;time.sleep(.06)
             time.sleep(.3)
         mouse=mode=='mouse'
-        mixed=mode=='mixed' and scenario=='driver'
+        mixed=mode=='mixed' and scenario in ('driver','appearance')
         if not mixed and mode not in ('keyboard','mouse'):raise RuntimeError('无效输入路线')
         def settings(label):
             if mouse:click(200,15);click(220,40)
@@ -475,13 +479,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             else:key('Escape','F9',*['Down']*8,'Return')
             assert app.wait(timeout=5)==0
             launch(work,'restart-');capture('restart');settings('settings')
-            if mouse:click(817,324);click(340,375)
+            if mouse:click(817,293);click(340,344)
             else:key('Tab','Tab','Tab','Right')
             capture('selected')
-            if mouse:click(183,384)
+            if mouse:click(183,353)
             else:key('Tab','Tab','space')
             capture('remove')
-            if mouse:click(700,577)
+            if mouse:click(700,608)
             else:key('Tab','Return')
             wait_frame('depth=0');capture('deleted')
             if presets() or (work/'pick.zip').exists():raise RuntimeError('删除预设或取消建包失败')
@@ -528,7 +532,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
                 time.sleep(.35)
                 xtest.fake_input(d,X.MotionNotify,x=geom.x+462,y=geom.y+178);d.sync();time.sleep(.6)
-                click(555,178)
+                # KIO adjusts the first popup's width to the installed actions.
+                menus=[w.get_geometry() for w in screen.query_tree().children
+                       if w not in (main,picker) and w.get_attributes().map_state==X.IsViewable
+                       and w.get_geometry().width>100 and w.get_geometry().height>60]
+                if len(menus)<2:raise RuntimeError('未展开新建子菜单')
+                folder=max(menus,key=lambda g:g.x)
+                click(folder.x-geom.x+54,folder.y-geom.y+18)
             else:
                 shift=d.keysym_to_keycode(XK.string_to_keysym('Shift_L'))
                 xtest.fake_input(d,X.KeyPress,shift);key('Tab','Tab');xtest.fake_input(d,X.KeyRelease,shift);d.sync();keys+=1
@@ -1025,7 +1035,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             else:key('Escape')
             for label,y,token in [('opened',183,'needle.txt'),('back',207,'outside.txt'),('next',183,'needle.txt'),('filtered',183,'needle.txt'),('unfiltered',207,'other.txt')]:
                 require_text(label,f'145x22+64+{y}',[token],['-resize','300%','-contrast-stretch','1%x1%'],'eng')
-            require_text('about','225x24+166+201',['Linux'],['-resize','300%'],'eng')
+            require_text('about','180x45+166+183',['Linux'],['-resize','300%','-contrast-stretch','1%x1%'],'eng','6')
             checks=['navigation_commands']
         elif scenario=='131':
             for stage in ('cancel','resume'):
@@ -1176,6 +1186,46 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if choice==4:checks.append('four_layouts')
             if mouse:click(793,422)
             else:key('Escape')
+        elif scenario=='appearance':
+            import zipfile,hashlib
+            if not mixed:raise RuntimeError('外观测试需要 mixed 输入')
+            capture('start')
+            key('Return','Return','Down','Return','space','Down','space')
+            wait_frame('marked=2','loading=false','language=Chinese','dark=false')
+            capture('marked')
+            key('F11','F12')
+            wait_frame('marked=2','loading=false','language=English','dark=true')
+            capture('switched')
+            require_text('switched','140x25+0+634',['2selected','58B'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            xtest.fake_input(d,X.MotionNotify,x=geom.x+110,y=geom.y+218)
+            xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
+            wait_frame('marked=2','menu=Some(Context)');capture('context')
+            require_text('context','139x25+141+245',['Extract','(2)'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            click(165,256)
+            wait_frame('field=path','depth=1','marked=2')
+            ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))
+            xtest.fake_input(d,X.KeyPress,ctrl);key('a');xtest.fake_input(d,X.KeyRelease,ctrl);d.sync()
+            write_path('delivery')
+            key('F11','F12','F11','F12','F11','F12')
+            wait_frame('dark=true','language=English','field=path','marked=2')
+            capture('form')
+            boundary=trace.stat().st_size;key('Return')
+            wait_frame('busy=false','field=-','depth=1',after=boundary);capture('result')
+            with zipfile.ZipFile(fixture) as z:
+                expected={n:hashlib.sha256(z.read('Drivers/x64/'+n)).hexdigest() for n in ('打印机.cat','打印机.inf')}
+            files={p.relative_to(work/'delivery').as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in work.rglob('*') if p.is_file() and p!=work/fixture.name}
+            assert files==expected and (work/fixture.name).read_bytes()==fixture.read_bytes()
+            key('Escape','F8');wait_frame('language=English','depth=1');capture('tasks')
+            key('F12','F12');wait_frame('language=Chinese','depth=1');capture('tasks-zh')
+            key('Escape','F9',*['Down']*8,'Return')
+            assert app.wait(timeout=5)==0
+            prefs=json.loads(config.read_bytes())
+            assert (prefs['theme'],prefs['language'])==('dark','zh-CN')
+            launch(work,'restarted-')
+            wait_frame('language=Chinese','dark=true','active=true')
+            capture('restart')
+            checks=dict(sha256=files,selection=True,form=True,tasks=True,restart=True)
         elif sys.argv[4:]==['driver']:
 
             import zipfile, hashlib
@@ -1337,8 +1387,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             cfg=root/'cfg/taba/settings.json'
             for label,value in [('explicit',path),('missing','/usr/bin/notrar'),('reset','')]:
                 if mouse:
-                    if label!='explicit':click(805,480)
-                    click(390,480)
+                    if label!='explicit':click(805,449)
+                    click(390,449)
                 else:
                     key(*['Tab']*8)
                     if label!='explicit':
@@ -1348,13 +1398,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                             xtest.fake_input(d,X.KeyRelease,d.keysym_to_keycode(XK.string_to_keysym(name)))
                         keys+=2;d.sync();time.sleep(.1);key('BackSpace')
                 wait_frame('depth=1','field=rar','type=edit');write_path(value);capture(label+'-edit')
-                if mouse:click(700,577)
+                if mouse:click(700,608)
                 else:key('Return')
                 wait_frame('depth=0');capture(label+'-saved')
                 assert cfg.exists() and (json.loads(cfg.read_bytes()).get('rar_engine') or '')==value,label
                 settings(label)
                 if label=='missing':
-                    if mouse:click(792,577)
+                    if mouse:click(792,608)
                     else:key('Escape')
                     wait_frame('depth=0')
                     if mouse:click(110,194,2)
@@ -1392,13 +1442,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     if mouse:click(661,548)
                     else:key('Escape')
                     wait_frame('depth=0');settings('recheck')
-            if mouse:click(792,577)
+            if mouse:click(792,608)
             else:key('Escape')
         wait_frame('depth=0','loading=false','busy=false');capture('return')
         if not scenario:
             for stage,expected in [('auto',['RAR引擎可用','PATH']),('explicit',['RAR引擎可用','设置']),('missing',['RAR引擎不可用']),('recheck',['RAR引擎不可用']),('reset',['RAR引擎可用','PATH'])]:
                 # 只读引擎状态行，避免上方随机缓存目录被识别为状态的一部分。
-                require_text(stage,'625x24+166+173',expected,['-resize','300%'],'chi_sim+eng','7')
+                require_text(stage,'625x24+166+142',expected,['-resize','300%'],'chi_sim+eng','7')
             checks=dict(explicit=True,missing=True,reset=True,automatic=True,rechecked=True,read_disabled=True,form_retained=True)
         if mouse:click(25,15);click(75,240)
         else:key('F9',*['Down']*8,'Return')

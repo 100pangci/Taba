@@ -55,6 +55,7 @@ jobs:
       - name: 校验脚本和文档
         run: |
           python3 -I scripts/parity.py --check
+          python3 -I scripts/check_resources.py
           python3 -I -m compileall -q scripts
           for script in scripts/*.sh; do bash -n "$script"; done
           git diff --exit-code
@@ -97,7 +98,9 @@ jobs:
       - run: cargo build --locked -p taba-console --features gui
       - name: Linux 无图形 CLI 回归
         if: runner.os == 'Linux'
-        run: scripts/verify-linux.sh target/debug/taba
+        run: |
+          scripts/verify-linux.sh target/debug/taba
+          python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
       - name: Windows 中文 ZIP 与 JSON 契约
         if: runner.os == 'Windows'
         shell: pwsh
