@@ -16,6 +16,8 @@ mod discovery;
 mod inputs;
 mod repair;
 mod runner;
+#[cfg(target_os = "linux")]
+pub use crate::rar_group::recovery_target;
 use discovery::{Engine, locate};
 pub use discovery::{probe, probe_with};
 pub use repair::repair;

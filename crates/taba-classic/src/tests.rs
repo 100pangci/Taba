@@ -2820,3 +2820,31 @@ fn rar_menu_remains_interactive_before_reply() {
         assert!(ui.menu.is_none());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn delayed_rev_suggestion_respects_user_edits_and_dismissal() {
+    let root = sandbox();
+    let path = root.path().join("Archive.part1.rev");
+    fs::write(&path, b"Rar!\x1aRev").unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "Archive.part1.rev");
+        ui.reset_rar();
+        ui.rar_probe = Some(serde_json::json!({"reconstruct_one":true}));
+        ui.execute(Cmd::Repair);
+        assert_eq!(ui.dialogs[0].get("output"), "");
+        let (tx, rx) = mpsc::channel();
+        ui.dialogs[0].suggestion = Some(Suggestion(Control::default(), rx));
+        ui.editor().unwrap().insert("manual.rar");
+        tx.send(Some(path.with_file_name("Archive.part2.rar")))
+            .unwrap();
+        ui.poll();
+        assert_eq!(ui.dialogs[0].get("output"), "manual.rar");
+        ui.close_dialog();
+        ui.execute(Cmd::Repair);
+        ui.close_dialog();
+        ui.poll();
+        assert!(ui.dialogs.is_empty());
+    }
+}

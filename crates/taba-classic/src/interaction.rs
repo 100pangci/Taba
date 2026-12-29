@@ -328,7 +328,7 @@ impl Ui {
                 if let Some(source) = self.repair_source() {
                     let rev = source.extension().is_some_and(|e| e == "rev");
                     let target = if rev {
-                        source.with_extension("rar")
+                        PathBuf::new()
                     } else {
                         source.with_extension("repaired.rar")
                     };
@@ -340,12 +340,23 @@ impl Ui {
                     d.lines = vec![
                         format!("来源：{}", source.display()),
                         if rev {
-                            "仅重建一个缺卷。请填写缺少的 .partN.rar 原名，整组验证后另存。"
+                            "仅重建一个缺卷。无法确定时请填写缺失的 .partN.rar 原名，整组验证后另存。"
                         } else {
                             "仅支持单卷。验证通过后另存，不覆盖已有文件。"
                         }
                         .into(),
                     ];
+                    d.repair_stamp = stamp(&source).ok();
+                    #[cfg(target_os = "linux")]
+                    if rev {
+                        let control = Control::default();
+                        let worker = control.clone();
+                        let (tx, rx) = mpsc::channel();
+                        d.suggestion = Some(Suggestion(control, rx));
+                        self.readers.push(std::thread::spawn(move || {
+                            let _ = tx.send(rar::recovery_target(&source, &worker).ok().flatten());
+                        }));
+                    }
                     d.fields = vec![Field::text(
                         "output",
                         "另存为",
@@ -595,6 +606,7 @@ impl Ui {
     pub fn changed(&mut self) {
         if let Some(d) = self.dialogs.last_mut() {
             d.error.clear();
+            d.suggestion = None;
             d.show = d.index("show") == 1;
         }
         self.refresh_mapping();
@@ -887,6 +899,12 @@ impl Ui {
                     }
                 }
                 Sheet::Repair(source) => {
+                    if d.repair_stamp.is_none() || stamp(source).ok() != d.repair_stamp {
+                        return Err(Error::new(Code::Changed, "修复来源已变化，请重新选择"));
+                    }
+                    if d.get("output").trim().is_empty() {
+                        return Err(Error::invalid("请填写缺少的数据卷原名"));
+                    }
                     let source = source.clone();
                     let target = normal(&resolve_input(&dir, d.get("output")))?;
                     self.pop();

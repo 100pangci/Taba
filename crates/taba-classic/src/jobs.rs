@@ -636,6 +636,23 @@ impl Ui {
     }
     pub fn poll(&mut self) -> bool {
         self.poll_rar();
+        if let Some(d) = self.dialogs.last_mut()
+            && let Some(pending) = &d.suggestion
+        {
+            match pending.1.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => (),
+                result => {
+                    d.suggestion = None;
+                    if let Ok(Some(path)) = result
+                        && d.get("output").is_empty()
+                        && let Some(editor) = d.fields[0].editor()
+                    {
+                        editor.set(path.display().to_string());
+                        self.invalidate_input();
+                    }
+                }
+            }
+        }
         self.readers.retain(|h| !h.is_finished());
         // Exit owns the top layer. In-flight callbacks wait until the user
         // chooses to return or cancel instead of obscuring that decision.

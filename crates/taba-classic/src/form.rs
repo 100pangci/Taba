@@ -376,7 +376,15 @@ pub enum Sheet {
         child: String,
     },
 }
+pub(crate) struct Suggestion(pub Control, pub mpsc::Receiver<Option<PathBuf>>);
+impl Drop for Suggestion {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
 pub struct Dialog {
+    pub(crate) suggestion: Option<Suggestion>,
+    pub(crate) repair_stamp: Option<Stamp>,
     /// Captured when the form opens. A background navigation cannot change
     /// how relative destination names are resolved at submission.
     pub directory: PathBuf,
@@ -431,6 +439,8 @@ impl Dialog {
             sheet,
             lines: Vec::new(),
             rar_pending: false,
+            suggestion: None,
+            repair_stamp: None,
             fields: Vec::new(),
             buttons: buttons.to_vec(),
             focus: 0,

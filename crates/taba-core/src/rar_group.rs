@@ -227,3 +227,98 @@ mod tests {
         assert_eq!(suggest_dest(&p), d.path().join("a.part2"));
     }
 }
+
+/// Suggest only a single interior gap. The REV ordinal is independent of the
+/// missing data ordinal. Reconstruction still verifies the engine's output.
+#[cfg(target_os = "linux")]
+pub fn recovery_target(source: &Path, c: &Control) -> Result<Option<PathBuf>> {
+    c.check()?;
+    let Some((stem, rev)) = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once(".part"))
+    else {
+        return Ok(None);
+    };
+    if stem.is_empty()
+        || source.extension().is_none_or(|e| e != "rev")
+        || rev.len() > 4
+        || !rev.bytes().all(|b| b.is_ascii_digit())
+        || !rev.parse::<u32>().is_ok_and(|n| (1..=4096).contains(&n))
+    {
+        return Ok(None);
+    }
+    let mut files = BTreeMap::new();
+    for item in fs::read_dir(
+        source
+            .parent()
+            .ok_or_else(|| Error::invalid("缺少来源目录"))?,
+    )? {
+        c.check()?;
+        let path = item?.path();
+        let Some(m) = name(&path) else { continue };
+        if !m.stem.eq_ignore_ascii_case(stem) || m.width == 0 {
+            continue;
+        }
+        if m.index >= 4096
+            || m.width > 4
+            || files.insert(m.index, (m.width, path.clone())).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(&(width, _)) = files.get(&0) else {
+        return Ok(None);
+    };
+    let Some((&last, _)) = files.last_key_value() else {
+        return Ok(None);
+    };
+    if last as usize != files.len() {
+        return Ok(None);
+    }
+    let mut gap = None;
+    for index in 0..=last {
+        c.check()?;
+        let expected = source.with_file_name(format!("{stem}.part{:0width$}.rar", index + 1));
+        if let Some((_, path)) = files.get(&index) {
+            if *path != expected || inspect(path)? != Header::Volume(Some(index)) {
+                return Ok(None);
+            }
+        } else {
+            gap = Some(expected);
+        }
+    }
+    Ok(gap)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn recovery_requires_one_consistent_interior_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(format!("Archive.part{n}.rar"));
+    let add = |n: &str| {
+        let mut bytes = b"Rar!\x1a\x07\x01\x00\0\0\0\0\x04\x01\0\x03".to_vec();
+        bytes.push(n.parse::<u8>().unwrap() - 1);
+        fs::write(path(n), bytes).unwrap();
+    };
+    let rev = dir.path().join("Archive.part1.rev");
+    fs::write(&rev, b"Rar!\x1aRev").unwrap();
+    let c = Control::default();
+    let suggest = || recovery_target(&rev, &c).unwrap();
+    add("03");
+    assert_eq!(suggest(), None);
+    add("01");
+    fs::write(dir.path().join("Archive2.part02.rar"), b"other").unwrap();
+    assert_eq!(suggest(), Some(path("02")));
+    add("3");
+    assert_eq!(suggest(), None);
+    fs::remove_file(path("3")).unwrap();
+    add("05");
+    assert_eq!(suggest(), None);
+    add("02");
+    assert_eq!(suggest(), Some(path("04")));
+    add("04");
+    assert_eq!(suggest(), None);
+    c.cancel();
+    assert!(recovery_target(&rev, &c).is_err());
+}
