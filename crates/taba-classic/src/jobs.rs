@@ -2,6 +2,7 @@ use crate::*;
 pub(super) struct Navigation {
     pub control: Control,
     pub loc: Location,
+    external: Option<Arc<transfer::Incoming>>,
     travel: Travel,
     locate: Option<String>,
     rx: mpsc::Receiver<Result<View>>,
@@ -33,6 +34,7 @@ impl Navigation {
     }
 }
 pub(super) enum Operation {
+    Transfer(Box<transfers::Action>),
     Document(Box<edits::Action>),
     Enqueue(Box<Operation>),
     Create(PathBuf, Vec<PathBuf>, CreateOptions),
@@ -54,6 +56,7 @@ impl Operation {
     fn label_id(&self) -> &'static str {
         match self {
             Self::Document(action) => action.label(),
+            Self::Transfer(action) => action.label(),
             Self::Enqueue(op) => op.label_id(),
             Self::Salvage(..) => "salvage.title",
             Self::Repair(..) => "form.repair",
@@ -73,6 +76,7 @@ impl Operation {
     fn localized_object(&self, lang: Language) -> String {
         match self {
             Self::Document(action) => action.object(),
+            Self::Transfer(action) => action.object(),
             Self::Enqueue(op) => op.localized_object(lang),
             Self::Create(p, s, _) => lang.format(
                 "task.create",
@@ -182,6 +186,7 @@ impl Operation {
         binding: &Binding,
     ) -> Result<Outcome> {
         match self {
+            Self::Transfer(action) => Ok(Outcome::Transfer(Box::new(action.run(pass, c)?))),
             Self::Document(action) => {
                 Ok(Outcome::Document(Box::new(action.run(pass, c, binding)?)))
             }
@@ -222,6 +227,25 @@ impl Operation {
                 plan.as_deref(),
                 c,
             )?)),
+            Self::Create(p, sources, settings) if binding.external.is_some() => {
+                let input = binding.external.as_ref().unwrap();
+                if input.paths() != sources {
+                    return Err(Error::option("error.context"));
+                }
+                Ok(Outcome::Written(input.create(
+                    p,
+                    settings,
+                    binding.engine.as_ref().map(rar::ProbeIdentity::path),
+                    c,
+                    |_| {
+                        if binding.engine.as_ref().is_some_and(|e| !e.current()) {
+                            Err(preflight::engine_changed())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )?))
+            }
             Self::Create(p, sources, settings) => Ok(Outcome::Written(create_guarded(
                 p,
                 sources,
@@ -284,6 +308,7 @@ impl Operation {
     }
 }
 enum Outcome {
+    Transfer(Box<transfers::Event>),
     Document(Box<edits::Event>),
     #[cfg(target_os = "linux")]
     Submitted(serde_json::Value),
@@ -327,8 +352,13 @@ impl Job {
         self.control.finish(phase);
     }
     fn final_result(&self, res: Result<Outcome>) -> Result<Outcome> {
-        let waiting = matches!(&res, Ok(Outcome::Plan(_) | Outcome::Archive(..)))
-            || matches!(&res,Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword));
+        let waiting = matches!(
+            &res,
+            Ok(Outcome::Plan(_)
+                | Outcome::Archive(..)
+                | Outcome::Transfer(_)
+                | Outcome::Document(_))
+        ) || matches!(&res,Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword));
         if waiting && self.control.snapshot().phase == Phase::Cancelling {
             Err(Error::cancelled())
         } else {
@@ -502,6 +532,22 @@ impl Ui {
         secret: Option<Secret>,
         fresh: bool,
     ) {
+        let external = if secret.is_some() {
+            self.nav.as_ref().and_then(|n| n.external.clone())
+        } else {
+            None
+        };
+        self.load_from(loc, travel, locate, secret, fresh, external)
+    }
+    pub(super) fn load_from(
+        &mut self,
+        loc: Location,
+        travel: Travel,
+        locate: Option<String>,
+        secret: Option<Secret>,
+        fresh: bool,
+        external: Option<Arc<transfer::Incoming>>,
+    ) {
         self.stop_preflight();
         let retry = secret.is_some();
         let reuse = if retry {
@@ -533,6 +579,7 @@ impl Ui {
         let sort = self.browser.sort_for(&loc.place, self.prefs.sort);
         self.message = self.language().text("nav.read").into();
         self.nav = Some(Navigation {
+            external: external.clone(),
             control: control.clone(),
             loc: loc.clone(),
             travel,
@@ -546,12 +593,18 @@ impl Ui {
                 if let Some(source) = binding {
                     source.verify(&control)?;
                 }
+                if let Some(input) = &external {
+                    input.verify(&control)?;
+                }
                 let cat = Catalog::navigate(
                     &loc.place,
                     cat,
                     secret.as_ref().map(|p| p.as_str()),
                     &control,
                 )?;
+                if let Some(input) = &external {
+                    input.verify(&control)?;
+                }
                 let mut destination = loc;
                 if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
                     cat.restore_location(&mut destination)
@@ -589,6 +642,7 @@ impl Ui {
             Control::default(),
             None,
             Binding {
+                external: None,
                 source,
                 engine: None,
             },
@@ -728,6 +782,12 @@ impl Ui {
                 .collect::<Vec<_>>()
         };
         match res {
+            Ok(Outcome::Transfer(event)) => {
+                j.control.finish(phase);
+                self.record(&j.control, j.op.label(), &history(&lines));
+                self.transfer_event(*event);
+                return;
+            }
             Ok(Outcome::Document(event)) => {
                 j.control.finish(phase);
                 self.record(&j.control, j.op.label(), &history(&lines));

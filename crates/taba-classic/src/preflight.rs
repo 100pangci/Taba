@@ -5,11 +5,15 @@ use crate::*;
 #[derive(Clone, Default)]
 pub(super) struct Binding {
     pub source: Option<SourceSnapshot>,
+    pub external: Option<Arc<transfer::Incoming>>,
     pub engine: Option<rar::ProbeIdentity>,
 }
 
 impl Binding {
     pub fn verify(&self, c: &Control) -> Result<()> {
+        if let Some(input) = &self.external {
+            input.verify(c)?;
+        }
         if let Some(source) = &self.source {
             source.verify(c)?;
         }

@@ -22,7 +22,9 @@ mod interaction;
 mod jobs;
 mod picker;
 mod preflight;
+mod transfers;
 use preflight::Binding;
+pub use transfers::{DropZone, FileRequest, SendKind};
 mod range;
 mod scene;
 mod settings;
@@ -439,6 +441,7 @@ pub struct Ui {
     pub prefs: Preferences,
     saves: settings::Saves,
     edits: edits::Session,
+    transfers: transfers::Session,
     pub native: Option<PlatformRequest>,
     pub clipboard: Option<String>,
     pub capture: Option<Capture>,
@@ -500,6 +503,7 @@ impl Ui {
             prefs,
             saves: settings::Saves::default(),
             edits: edits::Session::default(),
+            transfers: transfers::Session::default(),
             native: None,
             clipboard: None,
             capture: None,

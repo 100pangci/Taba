@@ -692,6 +692,15 @@ impl Ui {
                     .map(|v| v.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join("、");
+                if let Some(input) = &d.binding.external {
+                    names = input
+                        .names()
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("、");
+                }
                 if sources.len() > 3 {
                     names.push('…')
                 }
@@ -731,6 +740,9 @@ impl Ui {
                         ("names", Argument::Raw(names)),
                     ],
                 ));
+                if d.binding.external.as_ref().is_some_and(|i| i.grouped()) {
+                    d.message(Message::text("transfer.parents"));
+                }
                 match &target {
                     Ok(p) => d.lines.push(format!("{}{}", p.display(), split_suffix)),
                     Err(_) => d.message(Message::text("hint.invalid")),

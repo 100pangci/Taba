@@ -160,7 +160,8 @@ impl Action {
                 Ok(Event::Discarded(snapshot.copy.id().into()))
             }
             Self::Plan(a, base, paths) => {
-                let plan = Arc::new(UpdatePlan::append(a, base, paths, c)?);
+                let input = transfer::Incoming::read(paths.clone(), c)?;
+                let plan = Arc::new(input.append(a, base, c)?);
                 let mut d = Dialog::named(
                     Sheet::Document(DocumentDialog::Confirm(a.clone(), plan.clone())),
                     "cmd.Append",
@@ -385,6 +386,7 @@ impl Ui {
             None => Origin::Disk(b.place().source.join(&r.id)),
         };
         let binding = Binding {
+            external: None,
             source: b.snapshot(true),
             engine: None,
         };

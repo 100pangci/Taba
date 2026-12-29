@@ -161,7 +161,16 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
             for &cmd in COMMANDS {
                 let mut ui = if matches!(
                     cmd,
-                    Delete | Extract | Test | Info | Locate | Unfilter | Preview | Append
+                    Delete
+                        | Extract
+                        | Test
+                        | Info
+                        | Locate
+                        | Unfilter
+                        | Preview
+                        | Append
+                        | CopyFiles
+                        | PasteFiles
                 ) {
                     x64(dir, terminal)
                 } else {
@@ -211,6 +220,16 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Open {
                     ui.prefs.last = ui.last_open.clone();
                 }
+                if matches!(cmd, CopyFiles | PasteFiles) {
+                    focus(&mut ui, "Drivers/x64/说明.txt");
+                    if cmd == PasteFiles {
+                        ui.execute(Cmd::CopyFiles);
+                        settle(&mut ui);
+                        assert!(ui.has_session_files());
+                        ui.navigate(Place::disk(dir.join("输出")).into(), Travel::Visit, None);
+                        settle(&mut ui);
+                    }
+                }
                 if cmd == OpenWith {
                     focus(&mut ui, "说明.txt");
                 }
@@ -229,6 +248,17 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    CopyFiles => {
+                        settle(&mut ui);
+                        assert!(ui.has_session_files());
+                    }
+                    PasteFiles => {
+                        fields(&ui, &["path", "browse", "scope", "conflict"]);
+                        let task = ui.review().unwrap();
+                        assert!(
+                            matches!(task,Review::Extract{request,..} if request.selection.entries==["说明.txt"]&&request.dest==std::path::absolute(dir.join("输出")).unwrap())
+                        )
+                    }
                     OpenWith => fields(&ui, &["program"]),
                     Edits => {
                         settle(&mut ui);
@@ -3750,5 +3780,63 @@ fn nested_navigation_tracks_full_names_and_restores_every_parent() {
         assert_eq!(ui.browser.row().unwrap().id, "素材/damaged.zip");
         // An outstanding reader still owns its stage after navigating out.
         test(&nested, None, &Control::default()).unwrap();
+    }
+}
+
+#[test]
+fn file_commands_preserve_text_input_and_reject_late_or_replaced_sources() {
+    for terminal in [true, false] {
+        let sandbox = sandbox();
+        let mut ui = x64(sandbox.path(), terminal);
+        focus(&mut ui, "Drivers/x64/说明.txt");
+        keys(&mut ui, "ctrl-l ctrl-a ctrl-c ctrl-v");
+        assert_eq!(ui.focus, Focus::Address);
+        assert!(!ui.has_session_files() && !ui.busy());
+        keys(&mut ui, "escape ctrl-c");
+        settle(&mut ui);
+        assert!(ui.has_session_files());
+        assert!(!ui.exit);
+        ui.navigate(
+            Place::disk(sandbox.path().join("输出")).into(),
+            Travel::Visit,
+            None,
+        );
+        settle(&mut ui);
+        keys(&mut ui, "ctrl-v");
+        settle(&mut ui);
+        assert!(matches!(ui.review().unwrap(),Review::Extract{request,..}
+            if request.selection.base=="Drivers/x64" && request.selection.entries==["说明.txt"]));
+        keys(&mut ui, "escape");
+        if terminal {
+            continue;
+        }
+        ui.enable_file_transfers();
+        keys(&mut ui, "ctrl-v");
+        let Some(FileRequest::Read(id)) = ui.take_file_request() else {
+            panic!("missing read")
+        };
+        keys(&mut ui, "escape");
+        ui.files_read(id, Ok(vec![sandbox.path().join("说明.txt")]));
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+        let path = sandbox.path().join("说明.txt").canonicalize().unwrap();
+        ui.receive_files(
+            DropZone::Create,
+            ui.browser.generation,
+            Ok(vec![path.clone()]),
+        );
+        settle(&mut ui);
+        let Review::Add {
+            sources, output, ..
+        } = ui.review().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sources.as_slice(), std::slice::from_ref(&path));
+        assert_eq!(output.parent().unwrap(), ui.current_dir());
+        fs::write(path, b"different version").unwrap();
+        keys(&mut ui, "enter");
+        settle(&mut ui);
+        assert!(!output.exists());
+        assert!(!ui.dialogs.is_empty());
     }
 }

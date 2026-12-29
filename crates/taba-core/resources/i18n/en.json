@@ -1203,5 +1203,22 @@
   "transfer.invalid": "Only complete local file lists are accepted. Remote URIs, links and special files are refused.",
   "transfer.empty": "No local files on the clipboard",
   "transfer.overlap": "Sources overlap or have indistinguishable names. Add them separately.",
-  "transfer.prepare": "Preparing files for transfer"
+  "transfer.prepare": "Preparing files for transfer",
+  "cmd.CopyFiles": "Copy files",
+  "cmd.PasteFiles": "Paste files",
+  "transfer.parents": "Matching names keep their parent folders. Unselected siblings are excluded.",
+  "transfer.ready": "Files copied. Paste in a file manager before closing Taba.",
+  "transfer.dragging": "Drag to the file manager to copy. Esc cancels.",
+  "transfer.dropped": "The destination accepted the file list. Check the copy there.",
+  "transfer.released": "Another application owns the clipboard",
+  "transfer.reading": "Reading clipboard files. Esc cancels.",
+  "transfer.session": "Selection copied in this session on {host}. Use Ctrl+V in a disk folder to extract.",
+  "transfer.disk": "Go to a disk folder on this host and press Ctrl+V to extract the selection.",
+  "transfer.exit": "Files are still on the clipboard. Quitting may end paste support. Plaintext files remain for about 20 minutes or until a later run. Save a copy or return to finish pasting.",
+  "transfer.unavailable": "System file transfer is unavailable. Use F6 to extract or Alt+I to append.",
+  "transfer.stale": "Focus, clipboard or drag changed. The existing contents were left alone.",
+  "transfer.open": "Open archive",
+  "transfer.create": "Create archive from dropped files",
+  "transfer.append": "Add to current archive folder",
+  "transfer.auto": "Open one archive or create an archive from files"
 }

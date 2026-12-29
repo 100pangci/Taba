@@ -34,6 +34,8 @@ commands! {
     Exit,0,"",[];
     OpenArchive,0,"Alt+O",["alt-o"];
     OpenWith,0,"Alt+W",["alt-w"];
+    CopyFiles,0,"Ctrl+C",["ctrl-c"];
+    PasteFiles,0,"Ctrl+V",["ctrl-v"];
     Add,1,"Alt+A / F2",["alt-a","f2"];
     Extract,1,"Alt+E / F6",["alt-e","f6"];
     Test,1,"Alt+T / F7",["alt-t","f7"];
@@ -190,12 +192,14 @@ impl Ui {
                 OpenArchive,
                 OpenWith,
                 Append,
+                CopyFiles,
+                PasteFiles,
             ]
             .into_iter()
             .filter(|&cmd| self.reason(cmd).is_none())
             .collect(),
             Menu::Blank => [
-                Up, Refresh, Open, Find, Layout, Tasks, Settings, Help, Append,
+                Up, Refresh, Open, Find, Layout, Tasks, Settings, Help, Append, PasteFiles,
             ]
             .into_iter()
             .filter(|&cmd| cmd != Append || self.reason(cmd).is_none())
@@ -307,6 +311,8 @@ impl Ui {
                     | OpenWith
                     | Edits
                     | Append
+                    | CopyFiles
+                    | PasteFiles
             )
         {
             return Some(self.language().text("error.busy").into());
@@ -347,6 +353,16 @@ impl Ui {
             {
                 Some("edit.unsafe")
             }
+            CopyFiles if !archive => Some("error.archive"),
+            CopyFiles if empty && !marked => Some("error.source"),
+            PasteFiles if !self.transfers.native && !self.has_session_files() => {
+                Some("transfer.empty")
+            }
+            PasteFiles if archive && !self.transfers.native => Some("transfer.disk"),
+            PasteFiles if archive && b.view.catalog.unsafe_reason.is_some() => {
+                Some("extract.ambiguity")
+            }
+            PasteFiles if archive => b.view.catalog.update_block,
             Append if !archive => Some("error.archive"),
             Append if b.view.catalog.unsafe_reason.is_some() => Some("extract.ambiguity"),
             Append => b.view.catalog.update_block,

@@ -338,6 +338,7 @@ impl Field {
     }
 }
 pub enum Sheet {
+    TransferExit,
     Document(DocumentDialog),
     Salvage(PathBuf),
     Repair(PathBuf),

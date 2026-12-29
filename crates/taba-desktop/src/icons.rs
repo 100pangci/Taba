@@ -6,6 +6,10 @@ type Image = Arc<RenderImage>;
 
 fn menu(cmd: Cmd) -> &'static str {
     match cmd {
+        Cmd::CopyFiles => {
+            include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
+        }
+        Cmd::PasteFiles => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),
         Cmd::OpenArchive => include_str!("../resources/fluent/ic_fluent_open_16_regular.svg"),
         Cmd::OpenWith => include_str!("../resources/fluent/ic_fluent_edit_16_regular.svg"),
         Cmd::Append => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),

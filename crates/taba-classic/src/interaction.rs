@@ -252,6 +252,8 @@ impl Ui {
             OpenWith => self.open_document(true),
             Edits => self.show_edits(),
             Append => self.append_prompt(),
+            CopyFiles => self.copy_files(SendKind::Clipboard),
+            PasteFiles => self.paste_files(),
             Up | Unfilter => {
                 if let Some((loc, at)) = b.up() {
                     self.travel(loc, at)
@@ -358,6 +360,7 @@ impl Ui {
                     self.push(Dialog::salvage(
                         source,
                         Binding {
+                            external: None,
                             source: self.browser.snapshot(false),
                             engine: None,
                         },
@@ -380,6 +383,7 @@ impl Ui {
                     ));
                     d.message(Message::text("recovery.wait"));
                     d.binding = Binding {
+                        external: None,
                         source: self.browser.snapshot(false),
                         engine: self.rar_identity.clone(),
                     };
@@ -696,7 +700,7 @@ impl Ui {
                 d.message(Message::text("form.exitnote"));
                 self.push(d)
             }
-        } else {
+        } else if !self.confirm_transfer_exit() {
             self.exit_after_work();
         }
     }
@@ -840,7 +844,7 @@ impl Ui {
             }
             return Success(());
         }
-        if self.document_button(b)? || self.business(b)? {
+        if self.transfer_button(b) || self.document_button(b)? || self.business(b)? {
             return Success(());
         }
         let language = self.language();
@@ -855,6 +859,7 @@ impl Ui {
                     let form = Dialog::salvage(
                         source.clone(),
                         Binding {
+                            external: None,
                             source: d.binding.source.clone(),
                             engine: None,
                         },
@@ -1319,6 +1324,25 @@ impl Ui {
             self.changed();
             return;
         }
+        if self.dialogs.is_empty() && self.menu.is_none() && self.focus == Focus::List {
+            if k == "escape" && self.transferring(None) {
+                self.cancel_job();
+                return;
+            }
+            if k == "escape" && self.cancel_paste() {
+                return;
+            }
+            if !self.busy() && !self.is_loading() {
+                if k == "ctrl-c" && self.reason(Cmd::CopyFiles).is_none() {
+                    self.execute(Cmd::CopyFiles);
+                    return;
+                }
+                if k == "ctrl-v" {
+                    self.execute(Cmd::PasteFiles);
+                    return;
+                }
+            }
+        }
         if k == "ctrl-c" {
             if self.terminal
                 && self
@@ -1491,10 +1515,11 @@ impl Ui {
         }
         // A chord the carrier cannot honor stays silent. The desktop has no
         // mouse capture, so Ctrl+G must not answer with an error either.
-        if let Some(command) = COMMANDS
-            .iter()
-            .find(|cmd| cmd.keys().contains(&k) && !(**cmd == Cmd::Mouse && !self.terminal))
-        {
+        if let Some(command) = COMMANDS.iter().find(|cmd| {
+            !matches!(cmd, Cmd::CopyFiles | Cmd::PasteFiles)
+                && cmd.keys().contains(&k)
+                && !(**cmd == Cmd::Mouse && !self.terminal)
+        }) {
             self.execute(*command);
             return;
         }

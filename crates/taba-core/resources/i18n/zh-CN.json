@@ -1203,5 +1203,22 @@
   "transfer.invalid": "仅接受完整的本地文件列表，不接受远端地址、链接或特殊文件",
   "transfer.empty": "剪贴板没有可用的本地文件",
   "transfer.overlap": "所选来源重复、包含彼此或重名无法区分，请分别加入",
-  "transfer.prepare": "正在准备传输文件"
+  "transfer.prepare": "正在准备传输文件",
+  "cmd.CopyFiles": "复制文件",
+  "cmd.PasteFiles": "粘贴文件",
+  "transfer.parents": "同名项保留各自的父目录名，未选中的同级文件不会加入。",
+  "transfer.ready": "文件已复制，可在文件管理器粘贴。退出前请完成粘贴。",
+  "transfer.dragging": "拖动到文件管理器以复制，Esc 取消",
+  "transfer.dropped": "接收方已接收文件列表，请在目标核对结果",
+  "transfer.released": "其他应用已接管剪贴板",
+  "transfer.reading": "正在读取文件剪贴板，Esc 取消",
+  "transfer.session": "已在主机 {host} 的本次会话复制选区。到磁盘目录按 Ctrl+V 提取。",
+  "transfer.disk": "请到当前主机的磁盘目录按 Ctrl+V 提取会话选区",
+  "transfer.exit": "仍有待粘贴的文件。退出可能使剪贴板失效，退出后明文暂存至少保留约 20 分钟，下次运行时清理。可先另存或返回完成粘贴。",
+  "transfer.unavailable": "系统文件传输不可用，可用 F6 提取或 Alt+I 追加",
+  "transfer.stale": "焦点、剪贴板或拖动已变化，未接管原内容",
+  "transfer.open": "打开归档",
+  "transfer.create": "用拖入的来源建包",
+  "transfer.append": "加入当前包内目录",
+  "transfer.auto": "打开单个归档或用来源建包"
 }
