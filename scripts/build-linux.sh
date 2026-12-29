@@ -63,5 +63,6 @@ for kind in $variants; do
     package "$kind" "$src/release" "$dist/headless"
     name=$(python3 -I scripts/distribution.py --stem "$kind")
     if grep -Ei 'lib(xcb|xkbcommon|X11|wayland)' "$work/$name.elf"; then exit 1; fi
+    log "appearance-$kind" python3 -I scripts/verify_appearance.py --cli-only "$work/$name/taba" "$work/appearance-$kind"
     log "compound-$kind" python3 -I scripts/verify_compound.py "$work/$name/taba"
 done

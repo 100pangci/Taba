@@ -39,6 +39,21 @@ class Audit(unittest.TestCase):
     def test_positive(self):
         self.check_cell('通过')
 
+    def test_appearance_needs_persistence_and_screen_evidence(self):
+        source = SOURCE/'01-all' if (SOURCE/'01-all').exists() else SOURCE
+        name = 'tui-keys-102'
+        folder = self.root/'full'/name
+        shutil.copytree(source/'full'/name, folder)
+        for victim, expected in [(None, ('通过', '通过')),
+                                 ('engine-keyboard-language.txt', ('通过', '未测试')),
+                                 ('appearance.json', ('未测试', '未测试'))]:
+            if victim:
+                (folder/victim).unlink()
+            self.check_cell('通过')
+            commands = json.loads((self.root/'matrix.json').read_text())['command_audit']
+            self.assertEqual(tuple(commands[cmd]['full/tui-keys'] for cmd in
+                                   ('CycleTheme', 'CycleLanguage')), expected)
+
     def test_missing_column(self):
         shutil.rmtree(self.folder)
         self.check_cell('未测试')

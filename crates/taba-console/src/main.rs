@@ -49,7 +49,6 @@ fn main() -> ExitCode {
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
     let signals = launch::Signals::collect();
-    let interactive = signals.interactive;
     match launch::route(&args[1..], signals) {
         launch::Route::Gui(path) => return launch::desktop(path, signals),
         launch::Route::Error(message) => {
@@ -142,7 +141,7 @@ fn main() -> ExitCode {
     };
     #[cfg(feature = "tui")]
     if let cli::Command::Tui { path } = app.command {
-        if !interactive {
+        if !signals.interactive {
             return cli::output(
                 "tui",
                 false,

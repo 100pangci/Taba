@@ -228,7 +228,7 @@ fn console_scope_restores_on_panic_and_error() {
 
 #[cfg(all(test, unix))]
 #[test]
-#[ignore = "run via scripts/console_probes.py in an isolated Linux PTY"]
+#[ignore = "run via scripts/restore_linux.py in an isolated Linux PTY"]
 fn console_scope_restores_on_panic_and_error() {
     use std::panic::{catch_unwind, set_hook, take_hook};
     let raw = || terminal::is_raw_mode_enabled().unwrap();

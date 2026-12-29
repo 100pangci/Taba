@@ -99,6 +99,9 @@ jobs:
       - name: Linux 无图形 CLI 回归
         if: runner.os == 'Linux'
         run: |
+          cargo clippy --locked -p taba-console --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p taba-console --all-targets --features gui -- -D warnings
+          python3 -I scripts/restore_linux.py
           scripts/verify-linux.sh target/debug/taba
           python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
       - name: Windows 中文 ZIP 与 JSON 契约
@@ -121,7 +124,7 @@ jobs:
           if ($apps.Count -ne 1 -or $apps[0].Name -ne 'taba.exe') { throw 'Unexpected Windows application layout' }
           python -I scripts/feature_gate.py "$out/taba.exe" --variant full
           if ($LASTEXITCODE) { throw 'Missing front end' }
-          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate') {
+          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
       - name: 保存 Windows 便携包
@@ -179,6 +182,7 @@ jobs:
               test -s "$dir/$part"
             done
             cmp engine/7z2606-src.tar.xz "$dir/engine/7z2606-src.tar.xz"
+            cmp third-party/FLUENT-ICONS.txt "$dir/third-party/FLUENT-ICONS.txt"
           done
           test -z "$(git status --porcelain)"
       - name: 保存无头测试包与 SHA-256
