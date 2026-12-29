@@ -118,7 +118,7 @@ impl Tree<'_> {
             #[cfg(target_os = "linux")]
             let listing = guard.anchor();
             #[cfg(not(target_os = "linux"))]
-            let listing = dir;
+            let listing = dir.to_path_buf();
             for item in fs::read_dir(&listing)? {
                 c.check()?;
                 let entry = item?;
