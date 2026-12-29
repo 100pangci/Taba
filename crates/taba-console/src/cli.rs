@@ -302,7 +302,7 @@ impl Document<'_> {
                     writeln!(w, "{} 0x{:X}", lang.text("cli.header"), r.warnings)?;
                 }
                 if let Some(comp) = &r.compression {
-                    writeln!(w, "{}", safe_text(&comp.describe()))?;
+                    writeln!(w, "{}", safe_text(&comp.describe_in(lang)))?;
                 }
                 for name in &r.created_parents {
                     writeln!(w, "{}  {}", lang.text("cli.parents"), safe_text(name))?;

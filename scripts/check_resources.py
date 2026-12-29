@@ -106,7 +106,10 @@ def check():
     commands = re.findall(r'^    (\w+),\d,"', (CLASSIC / "src/command.rs").read_text(encoding="utf8"), re.M)
     assert {"cmd." + cmd for cmd in commands} == {k for k in labels if k.startswith("cmd.")}
     for path in (ROOT / "crates").glob("taba-*/src/**/*.rs"):
-        refs = re.findall(r'\.(?:text|format)\(\s*"([a-z]+\.[a-zA-Z0-9_]+)"', path.read_text(encoding="utf8"))
+        rust = path.read_text(encoding="utf8")
+        refs = re.findall(r'(?:\.(?:text|format)|Message::new|Argument::Text)\(\s*"([\w.]+)"', rust)
+        for key in re.findall(r'(?:\.count|Argument::Count)\(\s*"([\w.]+)"', rust):
+            refs.extend([key + ".one", key + ".other"])
         assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())
     source = (CLASSIC / "src/palette.rs").read_text(encoding="utf8")
     roles = set(re.findall(r"\w+", re.search(r"palette!\((.*?)\);", source, re.S)[1]))

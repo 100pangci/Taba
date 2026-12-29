@@ -384,12 +384,15 @@ impl Drop for Suggestion {
 }
 /// Keep the key and parameters for each dynamic line. A filename equal
 /// to a translated label is still just data.
+#[derive(Clone, Debug)]
 pub(crate) enum Argument {
     Raw(String),
+    Diagnostic(String),
     Text(&'static str),
     Count(&'static str, usize),
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct Message {
     key: &'static str,
     arguments: Vec<(&'static str, Argument)>,
@@ -412,6 +415,7 @@ impl Message {
             .map(|(name, value)| {
                 let text = match value {
                     Argument::Raw(s) => std::borrow::Cow::Borrowed(s.as_str()),
+                    Argument::Diagnostic(s) => std::borrow::Cow::Owned(lang.detail(s)),
                     Argument::Text(id) => std::borrow::Cow::Borrowed(lang.text(id)),
                     Argument::Count(id, n) => std::borrow::Cow::Owned(lang.count(id, *n)),
                 };

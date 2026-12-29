@@ -156,15 +156,21 @@ pub struct Compression {
 }
 impl Compression {
     pub fn describe(&self) -> String {
+        self.describe_in(crate::Language::Chinese)
+    }
+    pub fn describe_in(&self, lang: crate::Language) -> String {
         let names = if self.methods.is_empty() {
-            "无非空数据".into()
+            lang.text("task.no_data").into()
         } else {
             self.methods.join(" / ")
         };
         if let Some(v) = self.dictionary_limit {
-            format!("实际方法 {names}，字典上限 {}，小文件可能缩小字典", size(v))
+            lang.format(
+                "task.compression",
+                &[("methods", &names), ("size", &size(v))],
+            )
         } else {
-            format!("实际方法 {names}")
+            lang.format("task.method", &[("methods", &names)])
         }
     }
 }
@@ -483,14 +489,17 @@ pub enum Conflict {
     Overwrite,
 }
 impl Conflict {
-    pub fn label(self) -> &'static str {
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Ask => "逐项询问",
-            Self::Fail => "冲突中止",
-            Self::Skip => "跳过",
-            Self::Rename => "自动改名",
-            Self::Overwrite => "覆盖",
+            Self::Ask => "form.ask",
+            Self::Fail => "form.stop",
+            Self::Skip => "form.skip",
+            Self::Rename => "form.rename",
+            Self::Overwrite => "form.replace",
         }
+    }
+    pub fn label(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
     }
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

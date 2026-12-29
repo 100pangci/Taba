@@ -7,7 +7,7 @@ pub(crate) struct PlanInfo {
     pub source: PathBuf,
     pub members: Vec<PathBuf>,
     pub selected: bool,
-    pub summary: Vec<String>,
+    pub summary: Vec<Message>,
     pub dest: Option<PathBuf>,
     pub bytes: Option<u64>,
     pub diagnostic: Option<String>,
@@ -244,13 +244,13 @@ impl BatchState {
     }
 }
 
+const LAYOUT_LABELS: [&str; 4] = ["batch.each", "batch.relative", "batch.merge", "batch.same"];
 pub(crate) fn layout_names() -> [&'static str; 4] {
-    [
-        "每个压缩包单独目录",
-        "保留相对目录",
-        "全部合并到目的地",
-        "与原包同目录",
-    ]
+    LAYOUT_LABELS.map(|key| Language::Chinese.text(key))
+}
+
+fn byte_summary(bytes: Option<u64>) -> Argument {
+    bytes.map_or(Argument::Text("form.unknown"), |n| Argument::Raw(size(n)))
 }
 pub(crate) const LAYOUTS: [&str; 4] = ["per-archive", "preserve", "merge", "beside"];
 
@@ -351,17 +351,23 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
                         collisions += 1;
                     }
                     if info.summary.len() < 5 {
-                        info.summary.push(format!("→ {}", target.display()))
+                        info.summary.push(Message::new(
+                            "batch.path",
+                            [("path", Argument::Raw(target.display().to_string()))],
+                        ))
                     }
                 }
             }
             budget.add_entries(archive.entries.len() as u64, total)?;
             info.summary.insert(
                 0,
-                format!(
-                    "{} 项 · 展开 {} · 可能冲突 {collisions} 项",
-                    archive.entries.len(),
-                    total.map(size).unwrap_or_else(|| "未知".into())
+                Message::new(
+                    "batch.summary",
+                    [
+                        ("entries", Argument::Count("entries", archive.entries.len())),
+                        ("size", byte_summary(total)),
+                        ("collisions", Argument::Raw(collisions.to_string())),
+                    ],
                 ),
             );
         }
@@ -599,89 +605,121 @@ impl Ui {
     }
 
     pub(super) fn render_batch_lines(&mut self) {
-        let Some(d) = self.dialogs.last() else {
+        use Argument::{Diagnostic, Raw, Text};
+        let Some(d) = self.dialogs.last_mut() else {
             return;
         };
-        let Sheet::Batch { paths, .. } = &d.sheet else {
+        let Sheet::Batch { paths, test } = &d.sheet else {
             return;
         };
-        let paths = paths.clone();
-        let layout = d.index("layout");
-        let layout_name = layout_names().get(layout).copied().unwrap_or("未知");
-        let conflict = POLICIES
-            .get(d.index("conflict"))
-            .copied()
-            .unwrap_or(Conflict::Fail);
-        let scan = d.index("scan") == 1;
-        let recursive = d.index("recursive") == 1;
-        let background = d.index("background") == 1;
-        let mut lines = vec![
-            format!("来源 {} 项", paths.len()),
-            format!(
-                "目的地 {}   ·   布局 {}   ·   冲突 {}",
-                d.get("path"),
-                layout_name,
-                conflict.label()
-            ),
-            format!(
-                "扫描 {}   ·   递归 {}   ·   {}",
-                if scan { "开" } else { "关" },
-                if recursive { "开" } else { "关" },
-                if background {
-                    "后台提交"
-                } else {
-                    "前台执行"
-                }
-            ),
-        ];
-        if matches!(d.sheet, Sheet::Batch { test: true, .. }) {
-            lines[1] = "只测试，不写出解压文件".into();
+        let (count, test) = (paths.len(), *test);
+        d.lines.clear();
+        d.messages.clear();
+        d.error.clear();
+        d.message(Message::new(
+            "batch.sources",
+            [("count", Raw(count.to_string()))],
+        ));
+        if test {
+            d.message(Message::new("batch.test", []));
+        } else {
+            let layout = LAYOUT_LABELS
+                .get(d.index("layout"))
+                .copied()
+                .unwrap_or("form.unknown");
+            let conflict = POLICIES
+                .get(d.index("conflict"))
+                .copied()
+                .unwrap_or(Conflict::Fail);
+            d.message(Message::new(
+                "batch.target",
+                [
+                    ("path", Raw(d.get("path").to_owned())),
+                    ("layout", Text(layout)),
+                    ("conflict", Text(conflict.label_id())),
+                ],
+            ));
         }
-        let mut error = String::new();
-        if let Some(b) = self.batch.as_ref() {
-            if let Some(e) = &b.error {
-                error = e.clone();
-                lines.push(format!("计划失败：{e}"));
-            } else if let Some(plans) = &b.plans {
-                let infos = plans.infos();
-                lines.push(format!(
-                    "选中 {}/{} 个逻辑包，共 {} 卷",
-                    infos.iter().filter(|i| i.selected).count(),
-                    infos.len(),
-                    infos.iter().map(|i| i.members.len()).sum::<usize>()
-                ));
-                for (i, info) in infos.iter().enumerate() {
-                    if i >= 12 {
-                        lines.push(format!("… 其余 {} 项", infos.len() - i));
-                        break;
-                    }
-                    let dest = info
-                        .dest
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "（内存测试）".into());
-                    let size = info.bytes.map(size).unwrap_or_else(|| "–".into());
-                    lines.push(format!(
-                        "{} {}  →  {}  ·  {}",
-                        if info.selected { "[x]" } else { "[ ]" },
-                        info.source.display(),
-                        dest,
-                        size
+        let switch = |id| {
+            Text(if d.index(id) == 1 {
+                "form.on"
+            } else {
+                "form.off"
+            })
+        };
+        d.message(Message::new(
+            "batch.behavior",
+            [
+                ("scan", switch("scan")),
+                ("recursive", switch("recursive")),
+                (
+                    "mode",
+                    Text(if d.index("background") == 1 {
+                        "batch.background"
+                    } else {
+                        "batch.foreground"
+                    }),
+                ),
+            ],
+        ));
+        let Some(b) = &self.batch else { return };
+        if let Some(e) = &b.error {
+            d.error.clone_from(e);
+            d.message(Message::new(
+                "batch.failed",
+                [("error", Diagnostic(e.clone()))],
+            ));
+        } else if let Some(plans) = &b.plans {
+            let infos = plans.infos();
+            let volumes = infos.iter().map(|i| i.members.len()).sum::<usize>();
+            let selected = infos.iter().filter(|i| i.selected).count();
+            d.message(Message::new(
+                "batch.selection",
+                [
+                    ("selected", Raw(selected.to_string())),
+                    ("archives", Raw(infos.len().to_string())),
+                    ("volumes", Raw(volumes.to_string())),
+                ],
+            ));
+            for (i, info) in infos.iter().enumerate() {
+                if i >= 12 {
+                    d.message(Message::new(
+                        "batch.more",
+                        [("count", Raw((infos.len() - i).to_string()))],
                     ));
-                    if let Some(line) = info.summary.first() {
-                        lines.push(line.clone());
-                    }
-                    if let Some(diagnostic) = &info.diagnostic {
-                        lines.push(format!("  注意  {diagnostic}"));
-                    }
+                    break;
                 }
-            } else if b.pending || b.rx.is_some() {
-                lines.push("正在生成批处理计划…  可继续编辑目的地或取消。".into());
+                let dest = info
+                    .dest
+                    .as_ref()
+                    .map_or(Text("task.test_memory"), |p| Raw(p.display().to_string()));
+                d.message(Message::new(
+                    "batch.mapping",
+                    [
+                        (
+                            "mark",
+                            Raw(if info.selected { "[x]" } else { "[ ]" }.into()),
+                        ),
+                        ("source", Raw(info.source.display().to_string())),
+                        ("dest", dest),
+                        (
+                            "size",
+                            Raw(info.bytes.map(size).unwrap_or_else(|| "–".into())),
+                        ),
+                    ],
+                ));
+                if let Some(line) = info.summary.first() {
+                    d.message(line.clone());
+                }
+                if let Some(diagnostic) = &info.diagnostic {
+                    d.message(Message::new(
+                        "batch.notice",
+                        [("error", Diagnostic(diagnostic.clone()))],
+                    ));
+                }
             }
-        }
-        if let Some(d) = self.dialogs.last_mut() {
-            d.lines = lines;
-            d.error = error;
+        } else if b.pending || b.rx.is_some() {
+            d.message(Message::new("batch.plan", []));
         }
     }
 
@@ -807,15 +845,24 @@ impl Ui {
         if let Some(target) = &row.dest {
             d.set("path", target.display().to_string());
         }
-        d.lines = vec![format!(
-            "共 {} 卷 · 输入 {}",
-            row.members.len(),
-            row.bytes.map(size).unwrap_or_else(|| "未知".into())
-        )];
+        d.lines.clear();
+        d.messages.clear();
+        d.message(Message::new(
+            "batch.inputs",
+            [
+                ("volumes", Argument::Raw(row.members.len().to_string())),
+                ("size", byte_summary(row.bytes)),
+            ],
+        ));
         if let Some(diagnostic) = &row.diagnostic {
-            d.lines.push(diagnostic.clone());
+            d.message(Message::new(
+                "batch.notice",
+                [("error", Argument::Diagnostic(diagnostic.clone()))],
+            ));
         }
-        d.lines.extend(row.summary.iter().cloned());
+        for message in &row.summary {
+            d.message(message.clone());
+        }
         d.lines
             .extend(row.members.iter().map(|p| p.display().to_string()));
     }
@@ -838,7 +885,7 @@ impl Ui {
             let dest = normal(&resolve_input(&d.directory, d.get("path")))?;
             if row.dest.as_ref() != Some(&dest) {
                 row.dest = Some(dest);
-                row.summary = vec!["目的地已调整，提交前将重新检查冲突".into()];
+                row.summary = vec![Message::new("task.mapping_changed", [])];
                 #[cfg(target_os = "linux")]
                 {
                     plans.plans[index].dest.clone_from(&row.dest);

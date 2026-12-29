@@ -242,7 +242,7 @@ fn child_summary(child: &QueueChild, lang: Language) -> String {
         }
     }
     if let Some(err) = &child.error {
-        s.push_str(&format!("  ·  {}", lang.label(err)));
+        s.push_str(&format!("  ·  {}", lang.detail(err)));
     }
     if let Some(result) = &child.result
         && let Some(obj) = result.as_object()

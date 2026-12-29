@@ -2259,6 +2259,20 @@ fn scan_and_edit_logical_archive_plans() {
             assert!(start.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(10));
         }
+        // Re-render the same plan without resubmitting the scan or changing
+        // any of its source names.
+        let dialog = ui.dialogs.last().unwrap();
+        let translated = (0..dialog.lines.len())
+            .map(|row| dialog.translated(row, Language::English).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(translated.contains("Archives selected") && translated.contains("打印机驱动.zip"));
+        assert!(translated.contains(if test {
+            "Test only."
+        } else {
+            "Possible conflicts"
+        }));
+        assert!(dialog.lines.iter().any(|s| s.contains("个逻辑包")));
         let initial = ui.batch_plans().unwrap();
         let text = initial
             .plans

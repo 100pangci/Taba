@@ -35,6 +35,8 @@ def cli(exe, cfg, env, work):
     def run(*args):
         return subprocess.run([exe, *args], capture_output=True, timeout=15, cwd=work, env=env)
     snapshots = []
+    payload = work / 'payload.txt'
+    payload.write_bytes(b'taba-cli' * 200)
     for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
         cfg.write_text(json.dumps(dict(language=lang, theme=theme, terminal_theme=theme)))
         assert label in run('extract', '--help').stdout.decode()
@@ -51,6 +53,21 @@ def cli(exe, cfg, env, work):
             result = run(command, path, '--json')
             assert bool(result.returncode) == (path == 'missing.zip')
             docs.append((result.returncode, json.loads(result.stdout)))
+        for structured in (True, False):
+            archive = work / 'portable.zip'
+            opts = ['--format', 'zip'] + (['--json'] if structured else [])
+            created = run('create', archive, payload, *opts)
+            assert not created.returncode, created.stderr
+            with zipfile.ZipFile(archive) as src:
+                assert src.namelist() == ['payload.txt'] and src.read('payload.txt') == payload.read_bytes()
+            archive.rename(work / f'{lang}-{structured}.zip')
+            invalid = run('create', 'wrong.bad', payload, *opts)
+            assert invalid.returncode and not (work / 'wrong.bad').exists()
+            if structured:
+                docs.extend((item.returncode, json.loads(item.stdout)) for item in (created, invalid))
+            else:
+                assert ('Actual method' if lang == 'en' else '实际方法') in created.stdout.decode()
+                assert ('end in .zip' if lang == 'en' else '扩展名应为 .zip') in invalid.stderr.decode()
         target = work / 'output'
         result = run('extract', FIXTURE, '--base', 'Drivers/x64', '--entry', '打印机.inf',
                      '--entry', '打印机.cat', '--dest', target, '--json')
@@ -59,7 +76,7 @@ def cli(exe, cfg, env, work):
         target.rename(work / lang)
         snapshots.append(docs)
     assert snapshots[0] == snapshots[1], 'JSON changed with language'
-    return ['help', 'diagnostic', 'list', 'test', 'missing', 'extract', 'exit_codes', 'sha256']
+    return ['help', 'diagnostic', 'list', 'test', 'missing', 'create', 'invalid_extension', 'extract', 'exit_codes', 'sha256']
 
 
 def terminal(exe, cfg, root, work, output):

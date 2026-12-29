@@ -171,11 +171,109 @@ impl Language {
         }
         text
     }
+    /// Read the fixed portions of pre-existing diagnostics at presentation
+    /// time. Preserve paths, engine output, JSON and stored job records.
+    pub fn detail(self, message: &str) -> String {
+        if self == Self::Chinese {
+            return message.to_owned();
+        }
+        if let Some(&id) = LEGACY.get(message) {
+            return self.text(id).to_owned();
+        }
+        for id in [
+            "error.extension",
+            "error.format",
+            "error.save_as",
+            "error.space",
+            "error.compound",
+            "error.duplicate",
+            "error.create_format",
+            "error.read_format",
+            "error.invalid_name",
+            "error.pending",
+            "error.record",
+            "error.stopped",
+            "error.retained",
+            "batch.limit_archives",
+            "batch.limit_volumes",
+            "batch.limit_input",
+            "batch.limit_entries",
+            "batch.limit_size",
+            "batch.limit_targets",
+        ] {
+            if let Some(value) = self.legacy_template(id, message) {
+                return value;
+            }
+        }
+        if let Some((error, index)) = message
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once(" (条目 #"))
+            && index.parse::<u32>().is_ok()
+            && LEGACY.contains_key(error)
+        {
+            return self.format(
+                "error.indexed",
+                &[("error", self.label(error)), ("index", index)],
+            );
+        }
+        if let Some(option) = message
+            .strip_prefix("当前 rar 未提供")
+            .and_then(|s| s.strip_suffix("选项"))
+        {
+            return self.format("rar.missing_option", &[("option", self.label(option))]);
+        }
+        if let Some((source, rest)) = message.split_once(" 指定路径不可用（")
+            && matches!(source, "设置" | "TABA_RAR")
+            && let Some((path, error)) = rest
+                .strip_suffix("。清空设置或移除 TABA_RAR 恢复自动探测")
+                .and_then(|s| s.rsplit_once("）。"))
+        {
+            return self.format(
+                "rar.path_invalid",
+                &[
+                    ("source", self.label(source)),
+                    ("path", path),
+                    ("error", self.label(error).trim_end_matches('.')),
+                ],
+            );
+        }
+        if let Some((path, rest)) = message
+            .strip_suffix("，请检查安装或清空路径恢复自动探测")
+            .and_then(|s| s.rsplit_once(" ("))
+            && let Some((source, error)) = rest.split_once(")：")
+            && matches!(source, "设置" | "TABA_RAR" | "PATH" | "系统目录")
+        {
+            return self.format(
+                "rar.path_issue",
+                &[
+                    ("source", self.label(source)),
+                    ("path", path),
+                    ("error", self.label(error).trim_end_matches('.')),
+                ],
+            );
+        }
+        message.to_string()
+    }
+    // Only for known legacy forms with a literal prefix and one or two
+    // opaque fields. Never substitute into an already interpolated string.
+    fn legacy_template(self, id: &str, message: &str) -> Option<String> {
+        let (prefix, rest) = Self::Chinese.text(id).split_once('{')?;
+        let body = message.strip_prefix(prefix)?;
+        let (first, end) = rest.split_once('}')?;
+        if let Some((separator, tail)) = end.split_once('{') {
+            let (second, suffix) = tail.split_once('}')?;
+            let (a, b) = body.strip_suffix(suffix)?.split_once(separator)?;
+            Some(self.format(id, &[(first, a), (second, b)]))
+        } else {
+            Some(self.format(id, &[(first, body.strip_suffix(end)?)]))
+        }
+    }
+
     pub fn diagnostic(self, e: &crate::Error) -> String {
         if self == Self::Chinese {
             return e.to_string();
         }
-        let description = self.label(&e.message);
+        let description = self.detail(&e.message);
         let mut text = if description == e.message
             && description.chars().any(|c| ('一'..='鿿').contains(&c))
         {
@@ -185,7 +283,7 @@ impl Language {
                 description
             )
         } else {
-            description.to_owned()
+            description
         };
         if let Some(path) = &e.path {
             text.push_str(" · ");
@@ -233,4 +331,41 @@ fn registration_round_trips_and_partial_catalog_falls_back_per_message() {
         Language::Chinese.text("cmd.Test")
     );
     assert_eq!(lookup(&fixture, "unknown.key"), "unknown.key");
+}
+
+#[test]
+fn diagnostic_templates_keep_opaque_data_and_protocol_values() {
+    use Language::*;
+    let cases = [
+        (
+            "扩展名应为 .zip，请修改文件名",
+            "Change the file name to end in .zip.",
+        ),
+        (
+            "请使用缺卷原名 {path}设置.part02.rar 另存",
+            "Save another copy under the original missing volume name {path}设置.part02.rar.",
+        ),
+        (
+            "空间不足，至少需要 500 MiB，可用 2 B",
+            "Not enough space. At least 500 MiB needed, 2 B available.",
+        ),
+        (
+            "批次总条目 4 超过上限 3",
+            "Entry count 4 exceeds the batch limit of 3.",
+        ),
+        ("origin · 设置", "origin · 设置"),
+    ];
+    for (base, translated) in cases {
+        let error = crate::Error::invalid(base).at("设置.zip");
+        let protocol = serde_json::to_value(&error).unwrap();
+        assert_eq!(English.detail(base), translated);
+        assert_eq!(Chinese.diagnostic(&error), format!("{base} · 设置.zip"));
+        assert_eq!(serde_json::to_value(error).unwrap(), protocol);
+    }
+    let indexed = English.detail("目标空间不足 (条目 #41)");
+    assert!(indexed.ends_with("(entry #41)"));
+    let probe = English.detail(
+        "设置 指定路径不可用（/设置/rar）。RAR 探测超时。清空设置或移除 TABA_RAR 恢复自动探测",
+    );
+    assert!(probe.contains("(/设置/rar)") && probe.contains("detection timed out"));
 }

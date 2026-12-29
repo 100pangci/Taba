@@ -1732,6 +1732,10 @@ fn localized_title(lang: Language, s: &str) -> String {
     if lang == Language::Chinese || lang.label(s) != s {
         return lang.label(s).to_owned();
     }
+    let detail = lang.detail(s);
+    if detail != s {
+        return detail;
+    }
     s.split(" · ")
         .map(|part| lang.label(part))
         .collect::<Vec<_>>()
@@ -1745,7 +1749,11 @@ pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> S
         return s.to_owned();
     }
     match &d.sheet {
-        Sheet::Preview | Sheet::Directory { .. } | Sheet::History | Sheet::Find => {
+        Sheet::Preview
+        | Sheet::Directory { .. }
+        | Sheet::History
+        | Sheet::Find
+        | Sheet::BatchEdit => {
             return s.to_owned();
         }
         Sheet::Progress | Sheet::Details | Sheet::Reading(_) => {
@@ -1799,11 +1807,7 @@ pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> S
         Sheet::Advanced if i == 0 => return crate::actions::localized_options(lang, s),
         Sheet::Settings if i == 1 => return s.to_owned(),
         Sheet::Settings | Sheet::Advanced | Sheet::Add { .. } if s.starts_with("RAR ") => {
-            return s
-                .split("  ·  ")
-                .map(|s| lang.label(s))
-                .collect::<Vec<_>>()
-                .join("  ·  ");
+            return localized_engine(lang, s);
         }
         #[cfg(target_os = "linux")]
         Sheet::Test { .. } if i == 0 => return s.to_owned(),
@@ -1832,6 +1836,9 @@ pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> S
     if let Some(code) = extract_warning(s) {
         return lang.format("archive.extract_warning", &[("code", code)]);
     }
+    if let Some(id) = s.strip_prefix("任务 ID  ") {
+        return format!("{}  {id}", lang.text("queue.id"));
+    }
     if let Some((key, rest)) = s.split_once(' ')
         && matches!(key, "目标" | "任务")
     {
@@ -1855,11 +1862,36 @@ fn localized_record(lang: Language, line: &str) -> String {
     lang.label(line).to_owned()
 }
 
+fn localized_engine(lang: Language, s: &str) -> String {
+    let Some((state, rest)) = s.split_once("  ·  ") else {
+        return lang.label(s).into();
+    };
+    if state == Language::Chinese.text("rar.fail") {
+        return format!("{}  ·  {}", lang.text("rar.fail"), lang.detail(rest));
+    }
+    // The middle fields contain an unmodified engine version and path.
+    if state == Language::Chinese.text("rar.ok")
+        && let Some((source, tail)) = rest.split_once("  ·  ")
+        && let Some((raw, message)) = tail.rsplit_once("  ·  ")
+    {
+        return format!(
+            "{}  ·  {}  ·  {raw}  ·  {}",
+            lang.text("rar.ok"),
+            lang.label(source),
+            lang.label(message)
+        );
+    }
+    format!("{}  ·  {rest}", lang.label(state))
+}
+
 fn localized_error(lang: Language, s: &str) -> String {
+    if s.starts_with(Language::Chinese.text("rar.fail")) {
+        return localized_engine(lang, s);
+    }
     if let Some((message, path)) = s.split_once(" · ") {
-        format!("{} · {path}", lang.label(message))
+        format!("{} · {path}", lang.detail(message))
     } else {
-        lang.label(s).into()
+        lang.detail(s)
     }
 }
 
@@ -1879,6 +1911,17 @@ fn localized_report(lang: Language, s: &str) -> String {
         return lang.format(
             "task.create",
             &[("sources", &lang.count("sources", n)), ("path", path)],
+        );
+    }
+    if let Some((folders, files)) = s
+        .strip_suffix(" 个文件")
+        .and_then(|raw| raw.split_once(" 个文件夹    "))
+        && let (Ok(folders), Ok(files)) = (folders.parse::<usize>(), files.parse::<usize>())
+    {
+        return format!(
+            "{}    {}",
+            lang.count("folders", folders),
+            lang.count("files", files)
         );
     }
     if let Some(summary) = s.strip_prefix("完成 ") {
@@ -1948,7 +1991,7 @@ fn localized_detail(lang: Language, s: &str) -> String {
                 .trim_end_matches(" 次")
                 .to_string(),
             "子项" => value.trim_end_matches(" 项").to_string(),
-            "阶段" | "错误" => lang.label(value).to_string(),
+            "阶段" | "错误" => lang.detail(value),
             _ if key.starts_with("子项 #") => {
                 return format!(
                     "{} #{}  {}",
