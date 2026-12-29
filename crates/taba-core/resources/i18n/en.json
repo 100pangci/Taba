@@ -1229,5 +1229,6 @@
   "edit.open_readonly": "Opened a private plaintext copy. The archive is read-only. Use Ctrl+E to save a copy or discard.",
   "task.history": "#{id}  {title}    {seconds}s",
   "task.folder_time": "Folder  {time}",
-  "task.file_info": "      {description}"
+  "task.file_info": "      {description}",
+  "batch.issue": "Failed  {source}  ·  {reason}"
 }

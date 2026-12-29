@@ -409,66 +409,106 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
     }
 }
 
-pub(crate) fn run_plans(plans: &BatchPlans, password: Option<&str>, c: &Control) -> Result<Report> {
+#[derive(Default)]
+pub(super) struct BatchReport {
+    pub report: Report,
+    pub issues: Vec<Message>,
+    cancelled: bool,
+}
+impl BatchReport {
+    pub fn phase(&self) -> Phase {
+        if self.cancelled {
+            Phase::Cancelled
+        } else if !self.issues.is_empty() || self.report.is_partial() {
+            Phase::Partial
+        } else {
+            Phase::Completed
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn merge(&mut self, r: Report) {
+        let report = &mut self.report;
+        report.warnings |= r.warnings;
+        report.completed.extend(r.completed);
+        report.created_parents.extend(r.created_parents);
+        report.skipped.extend(r.skipped);
+        report.renamed.extend(r.renamed);
+        report.failed.extend(r.failed);
+        if r.compression.is_some() {
+            report.compression = r.compression;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn issue(path: &Path, mut error: Error) -> Message {
+    let source = path.display().to_string();
+    if error.path.as_ref() == Some(&source) {
+        error.path = None;
+    }
+    let note = match error.code {
+        Code::PasswordRequired | Code::WrongPassword => Some(Message::text("batch.next")),
+        Code::Conflict => Some(Message::text("batch.waiting")),
+        _ => None,
+    };
+    let mut cause = vec![Message::error(error)];
+    cause.extend(note);
+    Message::new(
+        "batch.issue",
+        [
+            ("source", Argument::Raw(source)),
+            ("reason", Argument::Series(cause, " · ")),
+        ],
+    )
+}
+
+pub(crate) fn run_plans(
+    plans: &BatchPlans,
+    password: Option<&str>,
+    c: &Control,
+) -> Result<BatchReport> {
     #[cfg(target_os = "linux")]
     {
-        let mut report = Report::default();
+        let mut batch = BatchReport::default();
         let dests: Vec<Option<PathBuf>> = plans.plans.iter().map(|p| p.dest.clone()).collect();
         // 祖先输出先于后代执行；待密码或冲突的项只记失败并继续处理其余项，
         // 相当于让出执行槽，避免阻塞同批中互不重叠的输出。
         for index in safe_order(&dests) {
             let plan = &plans.plans[index];
-            c.check()?;
+            // A cancellation on a later child must not erase the inventory
+            // already published by earlier children of this foreground job.
+            if c.check().is_err() {
+                batch.cancelled = true;
+                break;
+            }
             if plan.skip {
-                report.skipped.push(plan.source.display().to_string());
+                batch.report.skipped.push(plan.source.display().to_string());
                 continue;
             }
             match taba_core::queue::run(plan, password, c) {
                 Ok(r) => {
                     if plan.dest.is_none() {
-                        report.completed.push(plan.source.display().to_string());
+                        batch
+                            .report
+                            .completed
+                            .push(plan.source.display().to_string());
                     }
-                    report.warnings = report.warnings.max(r.warnings);
-                    report.completed.extend(r.completed);
-                    report.created_parents.extend(r.created_parents);
-                    report.skipped.extend(r.skipped);
-                    report.renamed.extend(r.renamed);
-                    report.failed.extend(r.failed);
-                    if r.compression.is_some() {
-                        report.compression = r.compression;
-                    }
+                    batch.merge(r);
                 }
-                Err(e) => {
-                    if e.code == Code::Cancelled && e.partial.is_none() {
-                        return Err(e);
+                Err(mut error) => {
+                    if let Some(report) = error.partial.take() {
+                        batch.merge(*report);
                     }
-                    if let Some(r) = e.partial {
-                        report.warnings = report.warnings.max(r.warnings);
-                        report.completed.extend(r.completed);
-                        report.created_parents.extend(r.created_parents);
-                        report.skipped.extend(r.skipped);
-                        report.renamed.extend(r.renamed);
-                        report.failed.extend(r.failed);
+                    if error.code == Code::Cancelled {
+                        batch.cancelled = true;
+                        break;
                     }
-                    let note = match e.code {
-                        Code::PasswordRequired | Code::WrongPassword => {
-                            "需要密码，已让出继续处理其他项"
-                        }
-                        Code::Conflict => "存在冲突，已让出继续处理其他项",
-                        _ => "",
-                    };
-                    let message = if note.is_empty() {
-                        e.message
-                    } else {
-                        format!("{}（{note}）", e.message)
-                    };
-                    report
-                        .failed
-                        .push(format!("{}: {message}", plan.source.display()));
+                    batch.issues.push(issue(&plan.source, error));
                 }
             }
         }
-        Ok(report)
+        Ok(batch)
     }
     #[cfg(not(target_os = "linux"))]
     {

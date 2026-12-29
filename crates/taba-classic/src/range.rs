@@ -45,13 +45,9 @@ impl Ui {
             return;
         };
         let s = &choice.selection;
-        let name = choice.label();
         d.messages.clear();
         let scope_id = choice.label_id();
-        d.lines = vec![
-            arc.path.display().to_string(),
-            format!("起点 /{}   ·   {name}", s.base),
-        ];
+        d.lines = vec![arc.logical_name()];
         let scope_line = |summary: Option<&MappingSummary>| {
             Message::new(
                 "display.range",
@@ -76,7 +72,6 @@ impl Ui {
                 ],
             )
         };
-        d.messages.push((1, scope_line(choice.summary.as_ref())));
         if choice.summary.is_none() {
             if arc.entries.len() > sync_limit {
                 let (tx, result) = mpsc::channel();
@@ -90,39 +85,35 @@ impl Ui {
                     control,
                     result,
                 });
+                let range = scope_line(None);
+                d.message(range);
                 d.message(Message::text("hint.check"));
                 return;
             }
             match mapping_summary(arc, s) {
                 Ok(v) => choice.summary = Some(v),
                 Err(e) => {
+                    let range = scope_line(None);
+                    d.message(range);
                     d.set_problem(lang, Message::error(e));
                     return;
                 }
             }
         }
         if let Some(summary) = &choice.summary {
-            d.messages[0] = (1, scope_line(Some(summary)));
-            d.messages.push((
-                2,
-                Message::new(
-                    "display.output",
-                    [("examples", Argument::Raw(summary.examples.join("  /  ")))],
-                ),
+            let examples = summary.examples.join("  /  ");
+            let warnings = arc.warnings;
+            let range = scope_line(Some(summary));
+            d.message(range);
+            d.message(Message::new(
+                "display.output",
+                [("examples", Argument::Raw(examples))],
             ));
-            d.lines[1].push_str(&format!("   {} 项", summary.count));
-            d.lines
-                .push(format!("输出  {}", summary.examples.join("  /  ")));
-            if arc.warnings != 0 {
-                d.messages.push((
-                    3,
-                    Message::new(
-                        "archive.extract_warning",
-                        [("code", Argument::Raw(format!("{:X}", arc.warnings)))],
-                    ),
+            if warnings != 0 {
+                d.message(Message::new(
+                    "archive.extract_warning",
+                    [("code", Argument::Raw(format!("{warnings:X}")))],
                 ));
-                d.lines
-                    .push(format!("包头警告 0x{:X}，请核对提取结果。", arc.warnings));
             }
             d.previewed = Some(index);
         }

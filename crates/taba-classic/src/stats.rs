@@ -31,7 +31,7 @@ impl Ui {
             || self.stats.reader.is_some()
             || self.stats.after.is_some()
         {
-            return "计算中".into();
+            return self.language().text("task.rate").into();
         }
         self.stats.result.map(size).unwrap_or_else(|| "–".into())
     }

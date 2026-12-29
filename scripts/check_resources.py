@@ -126,6 +126,10 @@ def check():
             assert not re.search(r'\.history_(?:label|diagnostic)\(', rust), path
         if path.name == "jobs.rs":
             assert "render(Language::Chinese)" not in rust
+        if path.name in {"jobs.rs", "range.rs", "batch.rs", "stats.rs"} and "taba-classic" in path.parts:
+            # These controllers retain labels and arguments across a language change.
+            for line in rust.splitlines():
+                assert not re.search(r'"[^"]*[一-龥]', line.partition("//")[0]), (path.name, line)
         assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())
     source = (CLASSIC / "src/palette.rs").read_text(encoding="utf8")
     roles = set(re.findall(r"\w+", re.search(r"palette!\((.*?)\);", source, re.S)[1]))

@@ -711,10 +711,8 @@ impl Ui {
             for d in std::mem::take(&mut self.dialogs) {
                 if let Some((c, _)) = d.continuation {
                     match d.sheet {
-                        Sheet::Extract { arc, .. } => {
-                            self.cancel_form(&c, &arc.path, "cmd.Extract")
-                        }
-                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc.path, "cmd.Delete"),
+                        Sheet::Extract { arc, .. } => self.cancel_form(&c, &arc, "cmd.Extract"),
+                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc, "cmd.Delete"),
                         _ => {
                             c.cancel();
                             c.finish(Phase::Cancelled);
@@ -790,12 +788,12 @@ impl Ui {
                 }
                 Sheet::Extract { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
-                        self.cancel_form(&control, &arc.path, "cmd.Extract")
+                        self.cancel_form(&control, &arc, "cmd.Extract")
                     }
                 }
                 Sheet::Delete { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
-                        self.cancel_form(&control, &arc.path, "cmd.Delete")
+                        self.cancel_form(&control, &arc, "cmd.Delete")
                     }
                 }
                 Sheet::Conflict => {

@@ -313,7 +313,9 @@ impl Operation {
                 ))
             }
             Self::Extract(a, r) => Ok(Outcome::Written(extract(a, r, pass, c)?)),
-            Self::Batch(plans) => Ok(Outcome::Written(crate::batch::run_plans(plans, pass, c)?)),
+            Self::Batch(plans) => Ok(Outcome::Batch(Box::new(crate::batch::run_plans(
+                plans, pass, c,
+            )?))),
         }
     }
 }
@@ -327,10 +329,12 @@ enum Outcome {
     Archive(Arc<Archive>, Cmd, Option<Secret>),
     Summary(u64, Vec<Message>),
     Written(Report),
+    Batch(Box<batch::BatchReport>),
 }
 fn result_phase(res: &Result<Outcome>) -> Phase {
     match res {
         Ok(Outcome::Summary(warnings, _)) if *warnings != 0 => Phase::Partial,
+        Ok(Outcome::Batch(batch)) => batch.phase(),
         Ok(Outcome::Written(r)) if r.is_partial() => Phase::Partial,
         Ok(_) => Phase::Completed,
         Err(e) if e.code == Code::Cancelled => Phase::Cancelled,
@@ -376,7 +380,7 @@ impl Job {
         }
     }
 }
-fn report_lines(r: &Report) -> Vec<Message> {
+fn report_lines(r: &Report, issues: Vec<Message>) -> Vec<Message> {
     use Argument::*;
     let mut lines = vec![Message::new(
         "task.result",
@@ -384,7 +388,7 @@ fn report_lines(r: &Report) -> Vec<Message> {
             ("done", Raw(r.completed.len().to_string())),
             ("skipped", Raw(r.skipped.len().to_string())),
             ("renamed", Raw(r.renamed.len().to_string())),
-            ("failed", Raw(r.failed.len().to_string())),
+            ("failed", Raw((r.failed.len() + issues.len()).to_string())),
         ],
     )];
     if r.warnings != 0 {
@@ -415,6 +419,7 @@ fn report_lines(r: &Report) -> Vec<Message> {
         return lines;
     }
     // Exceptions must be visible before a potentially very long success list.
+    lines.extend(issues);
     lines.extend(r.failed.iter().map(|s| Message::pair("phase.error", s)));
     lines.extend(r.skipped.iter().map(|s| Message::pair("form.skip", s)));
     lines.extend(
@@ -461,13 +466,18 @@ impl Ui {
         }
         self.history.push(history);
     }
-    pub(super) fn cancel_form(&mut self, control: &Control, path: &Path, label: &'static str) {
+    pub(super) fn cancel_form(
+        &mut self,
+        control: &Control,
+        archive: &Archive,
+        label: &'static str,
+    ) {
         control.cancel();
         control.finish(Phase::Cancelled);
         self.record(
             control,
             status(label, "phase.stopped"),
-            &[Message::raw(path.display().to_string())],
+            &[Message::raw(archive.logical_name())],
         );
     }
     /// After a failed or cancelled first open, the containing folder is a
@@ -797,6 +807,7 @@ impl Ui {
             && match &res {
                 Err(e) => e.partial.as_deref().is_some_and(Report::has_output),
                 Ok(Outcome::Written(r)) => r.is_partial() && r.has_output(),
+                Ok(Outcome::Batch(batch)) => phase != Phase::Completed && batch.report.has_output(),
                 _ => false,
             };
         if self.pending_exit && !review {
@@ -864,6 +875,9 @@ impl Ui {
                 return;
             }
             Ok(Outcome::Summary(_, v)) => lines = v,
+            Ok(Outcome::Batch(batch)) => {
+                lines.extend(report_lines(&batch.report, batch.issues));
+            }
             Ok(Outcome::Written(r)) => {
                 if let Operation::Salvage(_, path) | Operation::ExportFiles(_, path) = j.op.as_ref()
                     && r.has_output()
@@ -897,7 +911,7 @@ impl Ui {
                         true,
                     )
                 }
-                lines.extend(report_lines(&r));
+                lines.extend(report_lines(&r, Vec::new()));
             }
             Err(e)
                 if matches!(e.code, Code::WrongPassword | Code::PasswordRequired)
@@ -986,7 +1000,7 @@ impl Ui {
                 let partial = e.partial.take();
                 lines.insert(0, Message::error(e));
                 if let Some(r) = partial {
-                    lines.extend(report_lines(&r));
+                    lines.extend(report_lines(&r, Vec::new()));
                 }
             }
         }

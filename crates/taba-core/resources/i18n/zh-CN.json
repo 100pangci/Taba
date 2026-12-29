@@ -1229,5 +1229,6 @@
   "edit.open_readonly": "已打开私有明文副本，原包只读。Ctrl+E 另存或清理",
   "task.history": "#{id}  {title}    {seconds}s",
   "task.folder_time": "文件夹  {time}",
-  "task.file_info": "      {description}"
+  "task.file_info": "      {description}",
+  "batch.issue": "失败  {source}  ·  {reason}"
 }

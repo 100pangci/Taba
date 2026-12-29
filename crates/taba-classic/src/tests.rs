@@ -844,6 +844,9 @@ fn selected_folder_size_is_deferred_and_versioned() {
         ui.execute(Cmd::Select);
         ui.poll();
         assert_eq!(ui.selected_size_label(), "计算中");
+        ui.prefs.language = Language::English;
+        assert_eq!(ui.selected_size_label(), "Calculating");
+        ui.prefs.language = Language::Chinese;
         let start = Instant::now();
         while ui.selected_size_label() == "计算中" {
             thread::sleep(Duration::from_millis(4));
@@ -3808,6 +3811,7 @@ fn nested_navigation_tracks_full_names_and_restores_every_parent() {
         );
         assert!(ui.reason(Delete).is_some());
         ui.execute(Extract);
+        assert_eq!(ui.dialogs.last().unwrap().lines[0], nested.logical_name());
         assert!(
             !ui.dialogs
                 .last()
@@ -4110,4 +4114,78 @@ fn desktop_resume_is_cancellable_and_never_opens_a_replaced_last_directory_as_an
     let mut restored = Ui::desktop(None, prefs);
     settle(&mut restored);
     assert_eq!(restored.browser.place().source, last);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_cancel_after_first_delivery_keeps_the_completed_inventory() {
+    let root = sandbox();
+    let first = root.path().join("打印机驱动.zip");
+    let next = root.path().join("取消{path}.zip");
+    fs::copy(&first, &next).unwrap();
+    let dest = root.path().join("输出");
+    let req = ExtractRequest {
+        selection: Selection::all(),
+        dest: dest.clone(),
+        conflict: Conflict::Ask,
+    };
+    let plan = batch::BatchPlans {
+        plans: vec![
+            queue::Plan::read(first, Some(&req)).unwrap(),
+            queue::Plan::read(next, Some(&req)).unwrap(),
+        ],
+        infos: Vec::new(),
+    };
+    let control = Control::default();
+    let task = control.clone();
+    let run = thread::spawn(move || batch::run_plans(&plan, None, &task));
+    let start = Instant::now();
+    while control.snapshot().collision.is_none() && !run.is_finished() {
+        if start.elapsed() > Duration::from_secs(5) {
+            control.cancel();
+            panic!("did not reach the second conflict");
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let waiting = control.snapshot().collision.is_some();
+    control.cancel();
+    let result = run.join().unwrap();
+    assert!(waiting);
+    assert!(dest.join("Drivers/x64/打印机.inf").is_file());
+    let result = result.expect("the already published file disappeared from the report");
+    assert_eq!(result.phase(), Phase::Cancelled);
+    assert!(
+        result
+            .report
+            .completed
+            .iter()
+            .any(|path| path.ends_with("打印机.inf"))
+    );
+    assert!(result.issues.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_issue_can_be_relocalized_without_translating_user_or_backend_text() {
+    let source = Path::new("取消/刷新{reason}.zip");
+    let entry = batch::issue(
+        source,
+        Error::msg(Code::WrongPassword, "engine.wrong").at(source),
+    );
+    let zh = entry.render(Language::Chinese);
+    let en = entry.render(Language::English);
+    assert!(zh.contains(Language::Chinese.text("batch.next")));
+    assert!(en.contains(Language::English.text("batch.next")));
+    assert!(en.contains(Language::English.text("engine.wrong")));
+    assert!(!en.contains(Language::Chinese.text("engine.wrong")));
+    for text in [en, zh] {
+        assert_eq!(text.matches(source.to_str().unwrap()).count(), 1);
+    }
+    let raw = "刷新 · 需要密码，已让出继续处理其他项 · {source} · 取消";
+    let diagnostic = batch::issue(source, Error::new(Code::Io, raw));
+    assert!(diagnostic.render(Language::English).contains(raw));
+    let conflict = batch::issue(source, Error::conflict("刷新"));
+    let english = conflict.render(Language::English);
+    assert!(english.contains(Language::English.text("batch.waiting")));
+    assert!(english.contains("刷新"));
 }
