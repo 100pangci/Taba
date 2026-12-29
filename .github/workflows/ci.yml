@@ -94,7 +94,7 @@ jobs:
       - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo test --locked -p taba-console --features gui
       - run: cargo test --locked -p taba-console --no-default-features
-      - run: cargo build --locked -p taba-console --no-default-features
+      - run: cargo build --locked -p taba-console --features gui
       - name: Linux 无图形 CLI 回归
         if: runner.os == 'Linux'
         run: scripts/verify-linux.sh target/debug/taba
@@ -154,30 +154,19 @@ jobs:
       - *integrity
       - *linux
       - *cache
-      - name: 构建完整包、终端包和精简 CLI
+      - name: 构建 Linux 完整包
         run: scripts/build-linux.sh
       - name: 校验归档、依赖和 CLI 行为
         run: |
-          scripts/verify-linux.sh dist/*.tar.gz target/p26-cli/release/taba
+          name=$(python3 -I scripts/distribution.py --stem full)
+          test "$(find dist -name '*.tar.gz' | wc -l)" -eq 1
+          scripts/verify-linux.sh "dist/$name.tar.gz"
           (cd dist && sha256sum -c ./*.sha256)
           {
             printf '### Linux x86_64\n\n```text\n'
-            sha256sum dist/*.tar.gz target/p26-cli/release/taba
+            sha256sum dist/*.tar.gz
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: 封装精简 CLI 并保留可执行权限
-        run: |
-          mkdir -p "$RUNNER_TEMP/Taba-cli/engine"
-          cp target/p26-cli/release/taba "$RUNNER_TEMP/Taba-cli/"
-          cp target/p26-cli/release/engine/7z.so engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$RUNNER_TEMP/Taba-cli/engine/"
-          cp docs/linux.md "$RUNNER_TEMP/Taba-cli/README.md"
-          package=$(python3 -I scripts/distribution.py --stem terminal)
-          cli=$(python3 -I scripts/distribution.py --stem cli)
-          tar -xzf "dist/$package.tar.gz" -C "$RUNNER_TEMP/Taba-cli" --strip-components=1 "$package/third-party"
-          test -s "$RUNNER_TEMP/Taba-cli/third-party/TAFFY.txt"
-          tar -C "$RUNNER_TEMP" -czf "dist/$cli.tar.gz" Taba-cli
-          (cd dist && sha256sum "$cli.tar.gz" > "$cli.tar.gz.sha256")
-          scripts/verify-linux.sh "$RUNNER_TEMP/Taba-cli/taba"
       - name: 校验发行材料与工作树
         run: |
           for file in dist/*.tar.gz; do
@@ -189,7 +178,7 @@ jobs:
             cmp engine/7z2606-src.tar.xz "$dir/engine/7z2606-src.tar.xz"
           done
           test -z "$(git status --porcelain)"
-      - name: 保存三个 Linux 构建与 SHA-256
+      - name: 保存 Linux 完整包与 SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Taba-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}

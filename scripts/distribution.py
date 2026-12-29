@@ -11,7 +11,6 @@ from typing import NamedTuple
 class Package(NamedTuple):
     system: str
     arch: str
-    variant: str
     label: str
     launch: str
 
@@ -20,16 +19,14 @@ class Package(NamedTuple):
         return ".zip" if self.system == "windows" else ".tar.gz"
 
     def stem(self, tag=""):
-        return "-".join(filter(None, ("Taba", tag, self.system, self.arch, self.variant)))
+        return "-".join(filter(None, ("Taba", tag, self.system, self.arch)))
 
 
 WINDOWS = ("windows", "x64")
 LINUX = ("linux", "x86_64")
 PACKAGES = {
-    "windows": Package(*WINDOWS, "", "便携版", r"`.\taba.exe --gui -- 路径` 或 `.\taba.exe`"),
-    "full": Package(*LINUX, "", "完整版", "`./taba --gui -- .` 或 `./taba`"),
-    "terminal": Package(*LINUX, "terminal", "终端版", "`./taba`，包含 TUI 与 CLI"),
-    "cli": Package(*LINUX, "cli", "精简命令行版", "`./taba --help`，仅 CLI"),
+    "windows": Package(*WINDOWS, "完整版", r"`.\taba.exe --gui -- 路径` 或 `.\taba.exe`"),
+    "full": Package(*LINUX, "完整版", "`./taba --gui -- .` 或 `./taba`"),
 }
 
 

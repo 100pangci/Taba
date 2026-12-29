@@ -18,8 +18,8 @@ GRAPHICS = {
     "d2d1.dll",
     "vulkan-1.dll",
 }
-# 只有含桌面界面的完整包才允许链接图形库，终端版与精简版必须保持纯终端依赖。
-VARIANTS = ("full", "terminal", "cli")
+# 完整包同时提供桌面和终端入口。
+VARIANTS = ("full",)
 
 
 def inspect(p, graphics_allowed):

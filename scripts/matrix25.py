@@ -94,7 +94,8 @@ def evidence_ok(folder,gui,route,flow):
     return bool(screens) and all(q.read_text().strip() for q in screens)
 
 read=lambda p:json.loads(p.read_text())
-for package in ['full','terminal']:
+routes=('gui-mouse','gui-keys','tui-mouse','tui-keys')
+for package in ['full']:
     manifest=root/f'{package}-files.json'
     if not manifest.exists():
         if strict:print(package,'01-16 缺少发行清单',file=sys.stderr)
@@ -108,7 +109,7 @@ for package in ['full','terminal']:
                 if hashlib.file_digest(tf.extractfile(name+'/'+entry),'sha256').hexdigest()!=release['files'].get(entry):sys.exit(package+'/01-16 程序摘要不符')
     with (Path(os.environ.get('TABA_DIST_DIR',repo/'dist'))/release['package']).open('rb') as archive:
         if hashlib.file_digest(archive,'sha256').hexdigest()!=release['sha256']:sys.exit(package+'/01-16 归档摘要不符')
-    for route in (['gui-mouse','gui-keys'] if package=='full' else [])+['tui-mouse','tui-keys']:
+    for route in routes:
         gui=route.startswith('gui')
         elf=release['files']['taba']
         launch='gui' if gui else 'tui'
@@ -544,4 +545,4 @@ table('验收项',[(f'{i:02} {label}',[r['status'] for r in rows if r['id']==i])
 table('共享命令独立复验',[(k,v.values()) for k,v in appendix.items()])
 (root/'matrix.md').write_text('\n'.join(lines))
 print(summary)
-if len(rows)!=96 or any(r['status']!='通过' for r in rows) or any('未测试' in v.values() for v in appendix.values()):sys.exit(1)
+if len(requirements)!=16 or len(rows)!=16*len(routes) or any(r['status']!='通过' for r in rows) or any('未测试' in v.values() for v in appendix.values()):sys.exit(1)

@@ -7,17 +7,16 @@ import sys
 source = Path(sys.argv[1]).resolve(strict=True)
 dest = Path(sys.argv[2])
 data = json.loads((source / 'matrix.json').read_text())
-columns = {'full/gui-mouse', 'full/gui-keys', 'full/tui-mouse', 'full/tui-keys',
-           'terminal/tui-mouse', 'terminal/tui-keys'}
+columns = {'full/gui-mouse', 'full/gui-keys', 'full/tui-mouse', 'full/tui-keys'}
 expected = {(col, n) for col in columns for n in range(1, 17)}
-if len(data['cells']) != 96 or {(c['column'], c['id']) for c in data['cells']} != expected:
+if len(data['cells']) != len(expected) or {(c['column'], c['id']) for c in data['cells']} != expected:
     sys.exit('缺列、重复或编号异常')
 if data['summary'] != {col: {'通过': 16} for col in columns}:
     sys.exit('未全部通过')
 
 
 def check_path(value):
-    if not re.fullmatch(r'(?:[0-9]{2}-all/)?(?:full|terminal)/(?:gui|tui)-(?:mouse|keys)-[0-9]+/run.json', value):
+    if not re.fullmatch(r'(?:[0-9]{2}-all/)?full/(?:gui|tui)-(?:mouse|keys)-[0-9]+/run.json', value):
         sys.exit('意外证据路径')
     return value
 
@@ -40,7 +39,7 @@ for cell in data['cells']:
     cells.append(row)
 
 commands = data['command_audit']
-if len(commands) != 33 or set(commands) != set(data['command_evidence']):
+if len(commands) != 34 or set(commands) != set(data['command_evidence']):
     sys.exit('命令附表不完整')
 links = {}
 for cmd, results in commands.items():

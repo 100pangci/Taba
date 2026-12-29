@@ -24,8 +24,6 @@ BINS = {
     "完整 Taba/taba.exe": "target/release/taba.exe",
     "完整 Taba/engine/7z.dll": "engine/7z.dll",
     "完整 Taba/engine/7z2606-src.tar.xz": "engine/7z2606-src.tar.xz",
-    "仅终端/taba.exe": "target/terminal/release/taba.exe",
-    "精简 CLI/taba.exe": "target/cli-only/release/taba.exe",
 }
 
 
@@ -79,7 +77,7 @@ def complete(path):
 
 def record_build(skip_render):
     logs = []
-    for n in range(1, 18):
+    for n in (1, 2, 3, 4, 7, 8, 10, 11, 12, 13, 14, 15):
         if n == 11 and skip_render:
             continue
         candidates = [
@@ -87,7 +85,7 @@ def record_build(skip_render):
         ]
         require(len(candidates) == 1, f"缺少或重复的构建步骤 {n}")
         logs.append(candidates[0])
-    logs.append(BUILD / "fixtures.log")
+    logs.extend(BUILD / name for name in ("02b-clippy-gui.log", "03b-tests-gui.log", "fixtures.log"))
     for path in logs:
         complete(path)
     files = logs + [BUILD / "environment.txt", BUILD / "isolation.txt"]
@@ -291,7 +289,7 @@ def acceptance(record):
             ),
             "PE 检查版本错误",
         )
-    logs = "pe pe-terminal pe-cli gate-terminal gate-cli tui-benchmark range-benchmark tui cli-full cli-terminal cli-cli-only cross-prepare gpui-cross cross list-large manual-check security crypto console-probes disconnect terminal-edges extra-routes task-routes partial independent independent-crypto".split()
+    logs = "pe gate-full tui-benchmark range-benchmark tui cli-full cross-prepare gpui-cross cross list-large manual-check security crypto console-probes disconnect terminal-edges extra-routes task-routes partial independent independent-crypto".split()
     if not pkg["probe_skipped"]:
         logs.append("desktop")
         desk = EVIDENCE / "desktop-benchmark.json"
@@ -432,12 +430,12 @@ def acceptance(record):
     )
     for path, version in [
         (EVIDENCE / "conpty/routes.json", exe),
-        (ACCEPT / "independent.json", parts["仅终端/taba.exe"]),
+        (ACCEPT / "independent.json", exe),
     ]:
         verify_routes(path, version, pair)
         files.append(path)
     cli = {}
-    for mode in ["full", "terminal", "cli-only"]:
+    for mode in ["full"]:
         path = ACCEPT / f"cli-{mode}.json"
         cli[mode] = verify_cli(path)
         files.append(path)

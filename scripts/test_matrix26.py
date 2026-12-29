@@ -16,8 +16,7 @@ class Audit(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for package in ('full', 'terminal'):
-            shutil.copy(SOURCE / f'{package}-files.json', self.root)
+        shutil.copy(SOURCE / 'full-files.json', self.root)
         self.folder = self.root / 'full/gui-mouse-1'
         shutil.copytree(SOURCE / 'full/gui-mouse-1', self.folder)
         self.runfile = self.folder / 'run.json'
@@ -26,7 +25,7 @@ class Audit(unittest.TestCase):
         proc = subprocess.run([sys.executable, '-I', SCRIPT, self.root, '--phase26'], capture_output=True, text=True)
         self.assertNotEqual(proc.returncode, 0, '单格不能成为全量通过')
         data = json.loads((self.root / 'matrix.json').read_text())
-        self.assertEqual(len(data['cells']), 96)
+        self.assertEqual(len(data['cells']), 64)
         row = next(r for r in data['cells'] if r['column']=='full/gui-mouse' and r['id']==3)
         self.assertEqual(row['status'], expected)
         if expected != '通过':
@@ -77,7 +76,7 @@ class Audit(unittest.TestCase):
             self.assertEqual(cell['status'],expected)
 
     def test_desktop_search(self):
-        source=SOURCE/'desktop04' if (SOURCE/'desktop04').exists() else SOURCE
+        source=next((SOURCE/name for name in ('04-all','desktop04') if (SOURCE/name).is_dir()),SOURCE)
         folder=self.root/'full/gui-keys-3'
         shutil.copytree(source/'full/gui-keys-3',folder)
         for expected in ('通过','部分通过'):
@@ -161,17 +160,17 @@ class Audit(unittest.TestCase):
         source=SOURCE/'14-all' if (SOURCE/'14-all').exists() else SOURCE
         for flow in (14,141,142):
             name=f'tui-keys-{flow}'
-            shutil.copytree(source/'terminal'/name,self.root/'terminal'/name)
+            shutil.copytree(source/'full'/name,self.root/'full'/name)
         for stage in (None,'paused','resumed'):
             if stage:
-                image=self.root/'terminal/tui-keys-141'/f'engine-keyboard-{stage}.txt'
+                image=self.root/'full/tui-keys-141'/f'engine-keyboard-{stage}.txt'
                 image.unlink()
             self.check_cell('通过')
             rows=json.loads((self.root/'matrix.json').read_text())['cells']
-            cell=next(r for r in rows if r['column']=='terminal/tui-keys' and r['id']==14)
+            cell=next(r for r in rows if r['column']=='full/tui-keys' and r['id']==14)
             if stage:
                 self.assertIn('控制',cell['missing'])
-                shutil.copy(source/'terminal/tui-keys-141'/image.name,image)
+                shutil.copy(source/'full/tui-keys-141'/image.name,image)
             else:self.assertEqual(cell['status'],'通过')
 
     def test_phase26_evidence_loss(self):
@@ -237,7 +236,7 @@ class Audit(unittest.TestCase):
                 if change=='mixed': row['result']['keys']=1
                 if change=='missing': del row['result']['checks']['content_match']
                 if change=='empty': row['result']={}
-                if change=='wrong-package': row['package_sha256']=json.loads((self.root/'terminal-files.json').read_text())['sha256']
+                if change=='wrong-package': row['package_sha256']='0'*64
                 self.runfile.write_text(json.dumps(row))
                 self.check_cell('部分通过' if change=='missing' else '失败')
 

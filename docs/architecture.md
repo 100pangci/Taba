@@ -1,6 +1,6 @@
 # Phase 2 Linux 平台
 
-Linux 仍由两个渲染器共享 Classic，精简 CLI 只依赖 core 与命令解析。`build.rs` 从仓库源码构建 7-Zip 动态库；Rust `engine.rs` 与 C++ `seven.cpp` 的 FFI 布局必须同时变更。引擎按条目索引写入编号暂存文件，输出名交由核心决定。RAR 编码与读取能力分离，不能从可创建推导出可修改。
+Linux 完整包的两个渲染器共享 Classic，脚本命令直接使用 core 与命令解析。`build.rs` 从仓库源码构建 7-Zip 动态库；Rust `engine.rs` 与 C++ `seven.cpp` 的 FFI 布局必须同时变更。引擎按条目索引写入编号暂存文件，输出名交由核心决定。RAR 编码与读取能力分离，不能从可创建推导出可修改。
 
 `queue/mod.rs` 的 Plan 只描述创建、测试或提取。提交前固定绝对路径、来源身份与物理卷，条目选择保存名称摘要，重开核对索引后再恢复原名。`queue/service.rs` 用本机 Unix socket、SO_PEERCRED、版本化长度帧和独立口令帧；单写者文件锁保护状态，临时文件同步、原子替换、目录同步后回执。空闲约 30 秒退出。每包有独立 Control，密码等待不占执行线程，冲突保留原决策现场。客户端查询完整快照，无需重放终端文本。进程消失后不接管旧 PID，不能确认的写入保留现场；重试是新任务，不是续压。
 
@@ -16,7 +16,7 @@ taba --tui / tui    → taba-console::tui (Ratatui, Crossterm) ─────�
 taba <command>      → taba-console::cli (Clap) ────────────────────────────────────────────────┴→ taba-core → 7z.dll
 ```
 
-四个 Cargo 包，一个可执行文件，三个入口。`taba --gui` 需要完整包的 `gui` 特性，`taba-desktop` 作为库被 `taba-console` 引入。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。精简 CLI 关闭全部特性后同时去掉 Classic、Ratatui、Crossterm 和 GPUI。可执行文件加载同目录下的 `engine/7z.dll`。没有进程间服务。
+四个 Cargo 包，一个可执行文件，三个入口。`taba --gui` 需要完整包的 `gui` 特性，`taba-desktop` 作为库被 `taba-console` 引入。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。每个平台只分发一个完整包。可执行文件加载同目录下的 `engine/7z.dll`。没有进程间服务。
 
 ## 从两次勾选到文件提交
 

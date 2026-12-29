@@ -8,15 +8,15 @@
 
 [CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。使用固定提交的 checkout 核对源码包与 DLL 摘要，不保存凭据。actionlint 在运行前核验 SHA-256。Rust 依赖缓存仅在推送时写入。
 
-Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Linux 完整包、终端包、精简 CLI 及 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Windows 和 Linux 完整包及各自的 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
 
 [安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
 # Linux 构建与复验
 
-Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。完整、终端、CLI 分开输出；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
+Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。只输出一个包含 GUI、TUI 和 CLI 的完整包；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
 
-GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。三种构建均使用锁文件，精简版部署时需一同复制 `target/p26-cli/release/engine/7z.so`。
+GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。完整包包含 `taba` 与 `engine/7z.so`，请保留相对路径。
 
 在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，桌面驱动脚本会以 `--gui` 启动同一个文件。`verify_cases.py` 需要通过兼容性探测的系统 rar 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
 
@@ -55,18 +55,15 @@ python scripts/evidence.py verify
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
-cargo build --release --workspace --locked
-cargo build --release --locked -p taba-console --target-dir target/terminal
-cargo build --release --locked -p taba-console --no-default-features --target-dir target/cli-only
+cargo build --release --workspace --locked --features taba-console/gui
 cargo test --locked -p taba-console --no-default-features
-cargo tree --locked -p taba-console -e normal,build
-cargo tree --locked -p taba-console --no-default-features -e normal,build
+cargo tree --locked -p taba-console --features gui -e normal,build
 ```
 
-打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/` 下的 Windows 便携 ZIP 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，另建没有桌面程序和资源的独立终端与精简 CLI 目录。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
+打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/` 下的 Windows 便携 ZIP 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，使用同一个程序复验三种入口。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
 
 - `scripts/evidence.py verify` 重新核对源码与锁文件摘要、成功日志、实际 ZIP 和展开的文件、程序与录屏版本、无输入的录屏事件、跨入口结果和 JSON 契约。构建和验收分别生成 `evidence/build/manifest.json` 与 `evidence/verified.json`。记录用于发现混用或过期的证据，不具备数字签名效力。
-- `scripts/verify.ps1 -Exe <路径>` 单独重放 CLI，精简版另加 `-CliOnly`。只有有意迁移输出契约时才用 `-Samples` 重建三份样例。
+- `scripts/verify.ps1 -Exe <路径>` 单独重放 CLI。只有有意迁移输出契约时才用 `-Samples` 重建三份样例。
 - `scripts/interactive.py <新名称> --exe <路径>` 直接启动 Taba 子进程并发送 Windows ConPTY 输入。记录只含输出，遇到口令回显立即失败。`scripts/terminal_edges.py` 覆盖改变尺寸、粘贴、拖动、混合选择和模式恢复。`scripts/console_probes.py` 在子进程发生真实读写后请求 Ctrl+C 取消。`scripts/task_routes.py` 验证解压及完整性测试暂停前后 Windows 进程读入计数。
 - `scripts/check_crypto.py` 在内存中生成一次性口令，检查错误口令、字典、卷尺寸、缺失中间卷、文件名加密及错误参数。`scripts/check_files.py` 覆盖真实 RAR、RAR5、独立 ZIP 读取、冲突竞争、危险名称、空目录、长路径及 SHA-256。
 - `scripts/disconnect.py` 专门启动独立的 ConPTY 测试宿主和样本进程。模拟 TUI 暂停、CLI 建包和 CLI 解压期间宿主退出，核对无半成品。另强制结束一次本脚本创建的 CLI 测试子进程，检查下次打开时的提示、说明文件预览和直接、递归误打包防护。不会操作其他进程。

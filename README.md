@@ -6,7 +6,7 @@ Linux x86_64 本地开发版：解包后在所在目录运行 `./taba --gui -- .
 
 ## 当前开发分支
 
-Windows x64 完整包使用 `taba.exe`，Linux x86_64 完整包使用 `taba`。保留旁边的 `engine` 和许可目录。Linux 终端包支持终端和脚本，精简包只支持脚本。完整包即使只运行 CLI 也要能加载系统的 XCB 和 xkbcommon（含 X11）动态库。没有这些库的服务器可选终端包。
+Windows x64 完整包使用 `taba.exe`，Linux x86_64 完整包使用 `taba`。保留旁边的 `engine` 和许可目录。每个平台只提供一个完整包，包含桌面、全屏终端和命令行。完整包即使只运行 CLI 也要能加载系统的 XCB 和 xkbcommon（含 X11）动态库。无显示会话的服务器也需安装这些运行库。
 
 ```sh
 ./taba --gui -- "资料/驱动 包.zip"
