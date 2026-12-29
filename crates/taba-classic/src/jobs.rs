@@ -889,7 +889,7 @@ impl Ui {
                     && let Some(mut form) = j.retry_form.take()
                 {
                     j.control.finish(phase);
-                    form.error = self.language().diagnostic(&e);
+                    form.set_problem(self.language(), Message::error(e.clone()));
                     if let Sheet::Repair(source) = &form.sheet
                         && !source
                             .extension()
@@ -927,7 +927,7 @@ impl Ui {
                             ("phase", self.language().text("task.target_conflict")),
                         ],
                     );
-                    d.error = self.language().text("form.filename_taken").into();
+                    d.set_problem(self.language(), Message::text("form.filename_taken"));
                     d.invalid_field = Some("name");
                     d.focus = 0;
                     if let Some(ed) = d.edit() {

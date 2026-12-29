@@ -660,7 +660,7 @@ impl Ui {
     }
     pub fn changed(&mut self) {
         if let Some(d) = self.dialogs.last_mut() {
-            d.error.clear();
+            d.clear_problem();
             if d.suggestion.is_some() {
                 d.target_edited = true;
             }
@@ -841,7 +841,11 @@ impl Ui {
             if let Some(d) = self.dialogs.last().filter(|d| !d.error.is_empty()) {
                 let mut detail = Dialog::named(Sheet::Message, "button.details", &[Button::Ok]);
                 detail.title(Message::text(Button::Explain.label_id()));
-                detail.lines.push(d.error.clone());
+                if let Some((_, msg)) = &d.problem {
+                    detail.message(msg.clone());
+                } else {
+                    detail.lines.push(d.error.clone());
+                }
                 detail.message(Message::text("form.close_back"));
                 self.push(detail);
             }
@@ -855,7 +859,7 @@ impl Ui {
             return Success(());
         };
         let dir = d.directory.clone();
-        d.error.clear();
+        d.clear_problem();
         match b {
             Rescue => {
                 if let Sheet::Repair(source) = &d.sheet {
@@ -1126,7 +1130,7 @@ impl Ui {
                         "nav.copied"
                     })
                     .into();
-                d.error.clear();
+                d.clear_problem();
             }
             _ => (),
         }
@@ -1854,7 +1858,7 @@ impl Ui {
             Target::Field(i) => {
                 if let Some(d) = self.dialogs.last_mut() {
                     if let Some(why) = d.fields[i].disabled {
-                        d.error = self.prefs.language.current().text(why).into();
+                        d.set_problem(self.prefs.language.current(), Message::text(why));
                         return;
                     }
                     if matches!(d.fields[i].value, Value::Line(_)) {

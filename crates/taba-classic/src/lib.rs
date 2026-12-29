@@ -465,7 +465,7 @@ pub struct Ui {
     rar_message: Option<Message>,
     pub(crate) queue_jobs: Vec<queue_ui::QueueJob>,
     pub(crate) queue_rows: Vec<queue_ui::QueueRow>,
-    pub(crate) queue_error: Option<String>,
+    pub(crate) queue_error: Option<Error>,
     pub(crate) queue_started: bool,
     queue_read: Option<queue_ui::QueueRead>,
     queue_write: Option<queue_ui::QueueRead>,
@@ -626,9 +626,10 @@ impl Ui {
         self.push(d)
     }
     pub fn fail(&mut self, e: Error) {
-        self.message = self.language().diagnostic(&e);
+        let lang = self.language();
+        self.message = lang.diagnostic(&e);
         if let Some(d) = self.dialogs.last_mut() {
-            d.error = self.message.clone();
+            d.set_problem(lang, Message::error(e));
             if matches!(d.sheet, Sheet::Extract { .. } | Sheet::Open) && d.get("path").is_empty() {
                 d.invalid_field = Some("path");
             } else if matches!(d.sheet, Sheet::Repair(_)) && d.get("output").trim().is_empty() {

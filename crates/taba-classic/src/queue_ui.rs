@@ -454,7 +454,7 @@ impl Ui {
                 self.queue_error = None;
             }
             Err(e) => {
-                self.queue_error = Some(self.language().diagnostic(&e));
+                self.queue_error = Some(e.clone());
                 if e.code == Code::Changed
                     && let Some((job, child)) = retry
                     && self.dialogs.last().is_some_and(|d| d.token == token)
@@ -536,7 +536,11 @@ impl Ui {
         if let Some(b) = focus_button {
             d.focus_button(b);
         }
-        d.error = self.queue_error.clone().unwrap_or_default();
+        if let Some(e) = self.queue_error.clone() {
+            d.set_problem(lang, Message::error(e));
+        } else {
+            d.clear_problem();
+        }
         self.dirty = true;
     }
 

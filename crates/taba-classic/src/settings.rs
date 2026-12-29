@@ -197,11 +197,11 @@ impl Ui {
         if confirming {
             self.saves.confirming = Some((self.dialogs.last().map(|d| d.token), c));
 
-            let message = self.language().text("settings.saving").to_owned();
+            let lang = self.language();
             if let Some(d) = self.dialogs.last_mut() {
-                d.error = message;
+                d.set_problem(lang, Message::text("settings.saving"));
             } else {
-                self.message = message;
+                self.message = lang.text("settings.saving").into();
             }
             self.invalidate_input();
         }
@@ -226,7 +226,13 @@ impl Ui {
                     self.message =
                         format!("{} · {}", lang.text("session_only"), lang.diagnostic(&e));
                     if let Some(d) = self.dialogs.last_mut() {
-                        d.error.clone_from(&self.message);
+                        d.set_problem(
+                            lang,
+                            Message::value(Argument::Series(
+                                vec![Message::text("session_only"), Message::error(e)],
+                                " · ",
+                            )),
+                        );
                     }
                 }
                 continue;
@@ -252,12 +258,19 @@ impl Ui {
                     self.invalidate_input();
                 }
                 Err(e) => {
-                    let message =
-                        format!("{} · {}", lang.text("settings.draft"), lang.diagnostic(&e));
+                    // Put the reason ahead of the retry hint and raw path,
+                    // so it remains visible in short or narrow forms.
+                    let mut e = e;
+                    let path = e.path.take();
+                    let mut parts = vec![Message::error(e), Message::text("settings.draft")];
+                    if let Some(path) = path {
+                        parts.push(Message::raw(path));
+                    }
+                    let message = Message::value(Argument::Series(parts, " · "));
                     if let Some(i) = index {
-                        self.dialogs[i].error = message;
+                        self.dialogs[i].set_problem(lang, message);
                     } else {
-                        self.message = message;
+                        self.message = message.render(lang);
                     }
                     self.invalidate_input();
                 }

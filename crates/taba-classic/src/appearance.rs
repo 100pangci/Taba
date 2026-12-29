@@ -173,7 +173,13 @@ impl Ui {
             let lang = self.prefs.language.current();
             self.message = format!("{} · {}", lang.text("session_only"), lang.diagnostic(&e));
             if let Some(d) = self.dialogs.last_mut() {
-                d.error.clone_from(&self.message);
+                d.set_problem(
+                    lang,
+                    Message::value(Argument::Series(
+                        vec![Message::text("session_only"), Message::error(e)],
+                        " · ",
+                    )),
+                );
             }
         }
     }

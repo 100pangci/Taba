@@ -41,7 +41,7 @@ impl Ui {
         d.previewed = None;
         d.top = 0;
         let Some(choice) = scopes.get_mut(index) else {
-            d.error = lang.text("hint.range").into();
+            d.set_problem(lang, Message::text("hint.range"));
             return;
         };
         let s = &choice.selection;
@@ -96,7 +96,7 @@ impl Ui {
             match mapping_summary(arc, s) {
                 Ok(v) => choice.summary = Some(v),
                 Err(e) => {
-                    d.error = lang.diagnostic(&e);
+                    d.set_problem(lang, Message::error(e));
                     return;
                 }
             }
@@ -160,7 +160,7 @@ impl Ui {
                 }
                 Err(e) => {
                     d.lines.truncate(2);
-                    d.error = lang.diagnostic(&e)
+                    d.set_problem(lang, Message::error(e))
                 }
             }
             // Reflow may move fields or buttons beneath a held mouse button.

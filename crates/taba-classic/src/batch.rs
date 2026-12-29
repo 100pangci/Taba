@@ -569,7 +569,7 @@ impl Ui {
                     b.cancel();
                 }
                 if let Some(d) = self.dialogs.last_mut() {
-                    d.error = e.message;
+                    d.set_problem(self.prefs.language.current(), Message::error(e));
                 }
                 return;
             }
@@ -589,7 +589,7 @@ impl Ui {
         let (count, test) = (paths.len(), *test);
         d.lines.clear();
         d.messages.clear();
-        d.error.clear();
+        d.clear_problem();
         d.message(Message::new(
             "batch.sources",
             [("count", Raw(count.to_string()))],
@@ -638,7 +638,7 @@ impl Ui {
         ));
         let Some(b) = &self.batch else { return };
         if let Some(e) = &b.error {
-            d.error = lang.diagnostic(e);
+            d.set_problem(lang, Message::error(e.clone()));
             d.message(Message::new(
                 "batch.failed",
                 [("error", Argument::Error(Box::new(e.clone())))],

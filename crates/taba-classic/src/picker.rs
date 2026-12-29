@@ -158,13 +158,13 @@ impl Ui {
                         dir: v.dir,
                         paths: v.paths,
                     };
-                    d.error.clear();
+                    d.clear_problem();
                     d.top = 0;
                     d.chosen = 0;
                 }
                 Err(e) => {
                     d.focus = 0;
-                    d.error = lang.diagnostic(&e);
+                    d.set_problem(lang, Message::error(e));
                 }
             }
             self.dirty = true;

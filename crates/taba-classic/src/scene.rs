@@ -170,6 +170,9 @@ impl Scene {
         ui.menu_changed();
         let t = ui.terminal;
         let lang = ui.language();
+        if let Some(d) = ui.dialogs.last_mut() {
+            d.render_problem(lang);
+        }
         if ui
             .events
             .surface

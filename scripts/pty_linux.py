@@ -91,7 +91,7 @@ def make_large_zip(path, count=100000):
 
 
 class Terminal:
-    def __init__(self, cwd, width=100, height=32, env=None, prefix=None, root=None, secrets=(), counts=None):
+    def __init__(self, cwd, width=100, height=32, env=None, prefix=None, root=None, secrets=(), counts=None, command_prefix=()):
         self.screen = pyte.Screen(width, height)
         self.stream = pyte.ByteStream(self.screen)
         self.fd, slave = pty.openpty()
@@ -104,7 +104,7 @@ class Terminal:
         def attach():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        self.process = sp.Popen([exe], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
+        self.process = sp.Popen([*command_prefix, exe], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
         os.close(slave)
         self.read(.4)
 

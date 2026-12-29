@@ -522,7 +522,10 @@ pub struct Dialog {
     pub focus: usize,
     pub top: usize,
     pub show: bool,
+    /// Last rendered inline message. The typed source survives language
+    /// changes and is also used by the full diagnostic view.
     pub error: String,
+    pub(crate) problem: Option<(Language, Message)>,
     pub(crate) invalid_field: Option<&'static str>,
     pub chosen: usize,
     pub browse_key: &'static str,
@@ -607,6 +610,22 @@ impl Dialog {
             Err(e) => self.message(Message::error(e)),
         }
     }
+    pub(crate) fn set_problem(&mut self, lang: Language, message: Message) {
+        self.error = message.render(lang);
+        self.problem = Some((lang, message));
+    }
+    pub(crate) fn clear_problem(&mut self) {
+        self.problem = None;
+        self.error.clear();
+    }
+    pub(crate) fn render_problem(&mut self, lang: Language) {
+        if let Some((previous, message)) = &mut self.problem
+            && *previous != lang
+        {
+            self.error = message.render(lang);
+            *previous = lang;
+        }
+    }
     pub(crate) fn title(&mut self, message: Message) {
         self.title = message.render(Language::Chinese);
         self.title_message = Some(message);
@@ -676,6 +695,7 @@ impl Dialog {
             top: 0,
             show: false,
             error: String::new(),
+            problem: None,
             invalid_field: None,
             chosen: 0,
             browse_key: "path",

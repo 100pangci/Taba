@@ -3851,3 +3851,41 @@ fn file_commands_preserve_text_input_and_reject_late_or_replaced_sources() {
         assert!(!ui.dialogs.is_empty());
     }
 }
+
+#[test]
+fn inline_and_full_diagnostics_retranslate_without_touching_the_draft_or_path() {
+    for terminal in [true, false] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        ui.execute(Cmd::Settings);
+        let path = "刷新/取消/{error} 目标空间不足.txt";
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("rar", path);
+        let problem = Error::msg(Code::Conflict, "settings.changed").at(path);
+        ui.fail(problem);
+        assert!(
+            ui.dialogs
+                .last()
+                .unwrap()
+                .error
+                .starts_with("其他窗口已修改")
+        );
+        ui.key("f12", false);
+        let _ = frame(&mut ui);
+        let d = ui.dialogs.last().unwrap();
+        assert!(d.error.starts_with("Another window changed"));
+        assert!(d.error.ends_with(path));
+        assert_eq!(d.get("rar"), path);
+        ui.key("f1", false);
+        assert_eq!(ui.dialogs.len(), 2);
+        for (lang, label) in [
+            (Language::Chinese, "其他窗口已修改"),
+            (Language::English, "Another window changed"),
+        ] {
+            let detail = ui.dialogs.last().unwrap().translated(0, lang).unwrap();
+            assert!(detail.starts_with(label) && detail.ends_with(path));
+        }
+        keys(&mut ui, "escape escape");
+        assert_eq!(ui.language(), Language::Chinese);
+    }
+}

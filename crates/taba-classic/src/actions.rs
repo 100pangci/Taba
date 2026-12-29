@@ -604,7 +604,7 @@ impl Ui {
         d.lines = wrap(&p.text, if self.terminal { 65 } else { 74 });
         d.copy_text = Some(p.text);
         if d.lines.is_empty() {
-            d.lines.push("（空文件）".into())
+            d.message(Message::text("nav.preview_empty"))
         }
         self.push(d);
     }
@@ -766,16 +766,13 @@ impl Ui {
                 } else {
                     None
                 };
-                d.error = validation.map_or_else(
-                    || {
-                        if occupied {
-                            lang.text("form.exists").into()
-                        } else {
-                            String::new()
-                        }
-                    },
-                    |e| lang.diagnostic(&e),
-                );
+                if let Some(e) = validation {
+                    d.set_problem(lang, Message::error(e));
+                } else if occupied {
+                    d.set_problem(lang, Message::text("form.exists"));
+                } else {
+                    d.clear_problem();
+                }
             }
             Sheet::Advanced => {
                 if focus == Some("volume")
