@@ -95,6 +95,7 @@ impl Drop for Restore {
             DisableMouseCapture,
             DisableFocusChange,
             DisableBracketedPaste,
+            crossterm::style::ResetColor,
             Show,
             LeaveAlternateScreen
         );

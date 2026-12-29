@@ -705,7 +705,11 @@ impl Ui {
                             );
                         }
                         if self.browser.archive().is_none() {
-                            self.last_open = Some(self.current_dir());
+                            // JSON 设置不能表示 Unix 原始字节，保留上次可恢复目录。
+                            let dir = self.current_dir();
+                            if dir.to_str().is_some() {
+                                self.last_open = Some(dir);
+                            }
                         }
                         if self
                             .dialogs

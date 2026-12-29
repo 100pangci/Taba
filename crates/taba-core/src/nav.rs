@@ -160,6 +160,15 @@ pub struct Catalog {
 }
 impl Catalog {
     pub fn read(path: &Path, password: Option<&str>, c: &Control) -> Result<Arc<Self>> {
+        // Linux 目录枚举只使用系统原始路径；不经有损字符串重建路径。
+        // 写入、归档条目及协议仍分别执行原有的路径检查。
+        #[cfg(target_os = "linux")]
+        let path = if path.is_dir() && path.to_str().is_none() {
+            std::path::absolute(path).map_err(|e| Error::io(e, path))?
+        } else {
+            normal(path)?
+        };
+        #[cfg(not(target_os = "linux"))]
         let path = normal(path)?;
         let mut cat = Self {
             source: path.clone(),
