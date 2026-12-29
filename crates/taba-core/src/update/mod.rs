@@ -44,7 +44,7 @@ pub struct UpdatePlan {
 fn changed(path: &Path) -> Error {
     Error::msg(Code::Changed, "update.changed").at(path)
 }
-fn source_digest(path: &Path, expected: &Stamp, c: &Control) -> Result<[u8; 32]> {
+pub(crate) fn source_digest(path: &Path, expected: &Stamp, c: &Control) -> Result<[u8; 32]> {
     let file = open_snapshot(path, expected)?;
     let digest = hash_open(&file, c)?;
     if stamp(path)? != *expected {
@@ -311,7 +311,7 @@ impl UpdatePlan {
     }
 
     pub fn commit(&self, a: &Archive, replace: bool, c: &Control) -> Result<Report> {
-        self.commit_checked(a, replace, c, || Ok(()))
+        self.commit_checked(a, replace, c, || Ok(()), |_, _| {})
     }
     pub(crate) fn commit_checked(
         &self,
@@ -319,6 +319,7 @@ impl UpdatePlan {
         replace: bool,
         c: &Control,
         check: impl Fn() -> Result<()>,
+        mut committed: impl FnMut(&Stamp, [u8; 32]),
     ) -> Result<Report> {
         if !replace && let Some(t) = self.targets.iter().find(|t| t.replace_index.is_some()) {
             return Err(Error::conflict(&t.path));
@@ -381,6 +382,7 @@ impl UpdatePlan {
                 {
                     return Err(changed(source));
                 }
+                committed(&published.stamps[0], wanted);
                 Ok(())
             })();
             if let Err(mut e) = confirmed {

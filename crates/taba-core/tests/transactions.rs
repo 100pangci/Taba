@@ -808,3 +808,167 @@ fn inside_out_commit_rechecks_disk_edit_and_parent_archive() {
             .starts_with(".taba-")
     }));
 }
+
+#[test]
+fn durable_editor_replacement_reuse_reopen_rebase_conflict_and_explicit_discard() {
+    use edit::Store;
+    let root = sandbox();
+    let dir = root.path();
+    let source = dir.join("data.zip");
+    let path = dir.join("edit.txt");
+    fs::write(&path, "base").unwrap();
+    create(
+        &source,
+        &[path],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let storage = dir.join("edits");
+    let index = list(&source, None, &Control::default()).unwrap();
+    let store = Store::open(&storage).unwrap();
+    let make = || {
+        store
+            .checkout(&index, "edit.txt", None, &Control::default())
+            .unwrap()
+    };
+    let first = make();
+    let second = make();
+    assert_ne!(first.path(), second.path());
+    let initial = first.snapshot(&Control::default()).unwrap();
+    assert!(!initial.modified());
+    let saved_time = fs::metadata(first.path()).unwrap().modified().unwrap();
+    fs::write(first.path(), "save").unwrap();
+    File::options()
+        .write(true)
+        .open(first.path())
+        .unwrap()
+        .set_modified(saved_time)
+        .unwrap();
+    let stale = first.snapshot(&Control::default()).unwrap();
+    assert!(stale.modified());
+    let pending = dir.join("save.temp");
+    fs::write(&pending, "edit").unwrap();
+    fs::rename(&pending, first.path()).unwrap();
+    assert_eq!(
+        stale.apply(&Control::default()).unwrap_err().code,
+        Code::Changed
+    );
+    assert_eq!(
+        initial.discard(&Control::default()).unwrap_err().code,
+        Code::Changed
+    );
+    let restored = Store::open(&storage).unwrap();
+    assert_eq!(
+        restored
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .len(),
+        2
+    );
+    let load = |id: &str| {
+        restored
+            .load(id)
+            .unwrap()
+            .snapshot(&Control::default())
+            .unwrap()
+    };
+    let state = load(first.id());
+    assert!(state.modified());
+    let fresh = state.apply(&Control::default()).unwrap();
+    assert!(!load(fresh.id()).modified());
+    fs::write(fresh.path(), "more").unwrap();
+    let again = load(fresh.id()).apply(&Control::default()).unwrap();
+    let current = list(&source, None, &Control::default()).unwrap();
+    assert_eq!(current.entries.len(), 1);
+    assert_eq!(
+        preview_entry(&current, "edit.txt", None, &Control::default())
+            .unwrap()
+            .text,
+        "more"
+    );
+    fs::write(second.path(), "also").unwrap();
+    let conflict = load(second.id());
+    assert_eq!(
+        conflict.apply(&Control::default()).unwrap_err().code,
+        Code::Changed
+    );
+    let exported = dir.join("other.txt");
+    conflict.export(&exported, &Control::default()).unwrap();
+    assert_eq!(fs::read_to_string(&exported).unwrap(), "also");
+    assert_eq!(
+        conflict
+            .export(&exported, &Control::default())
+            .unwrap_err()
+            .code,
+        Code::Conflict
+    );
+    conflict.discard(&Control::default()).unwrap();
+    load(again.id()).discard(&Control::default()).unwrap();
+    assert!(
+        restored
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .is_empty()
+    );
+}
+#[test]
+fn reject_executables_and_disguised_documents_before_launch_or_retention() {
+    let root = sandbox();
+    let dir = root.path();
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    let files = [
+        ("script.sh", "echo bad"),
+        ("shell.txt", "#!/bin/sh\necho test"),
+        ("link.desktop", "[Desktop Entry]"),
+        ("name.lnk.txt", "ignored"),
+        ("fake.txt", "MZ12345"),
+        ("bad.pdf", "plain text"),
+        ("fake.jpg", "[InternetShortcut]"),
+        ("fake.log", "[Desktop Entry]\nType=Application"),
+    ];
+    let sources = files
+        .iter()
+        .map(|(name, value)| {
+            let p = dir.join(name);
+            fs::write(&p, value).unwrap();
+            p
+        })
+        .collect::<Vec<_>>();
+    let path = dir.join("test.7z");
+    create(
+        &path,
+        &sources,
+        &CreateOptions {
+            format: Format::Seven,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    for (name, _) in files {
+        assert_eq!(
+            store
+                .checkout(&a, name, None, &Control::default())
+                .unwrap_err()
+                .code,
+            Code::Unsupported
+        );
+        assert_eq!(
+            edit::Launch::prepare(&dir.join(name), &edit::Editor::Default, &Control::default())
+                .unwrap_err()
+                .code,
+            Code::Unsupported
+        );
+    }
+    assert!(
+        store
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .is_empty()
+    );
+}

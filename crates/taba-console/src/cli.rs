@@ -122,6 +122,13 @@ pub enum Command {
         )]
         path: PathBuf,
     },
+    #[command(about=help_text("cli.edit"),help_template=help_template(true))]
+    Edit {
+        #[arg(long,global=true,help=help_text("cli.json"))]
+        json: bool,
+        #[command(subcommand)]
+        action: EditTask,
+    },
     #[command(about = help_text("cli.list"), help_template=help_template(false))]
     List(Source),
     #[command(about = help_text("cli.test"), help_template=help_template(false))]
@@ -192,6 +199,43 @@ pub enum Command {
         common: Common,
     },
 }
+#[derive(Subcommand)]
+pub enum EditTask {
+    #[command(about=help_text("cli.checkout"),help_template=help_template(false))]
+    Checkout {
+        #[arg(help=help_text("cli.source"))]
+        archive: PathBuf,
+        #[arg(long,help=help_text("cli.inner"))]
+        inner: Vec<String>,
+        #[arg(long,help=help_text("cli.edit_member"))]
+        entry: String,
+        #[arg(long,help=help_text("cli.stdin"))]
+        password_stdin: bool,
+    },
+    #[command(about=help_text("cli.edits"),help_template=help_template(false))]
+    List,
+    #[command(about=help_text("cli.edit_check"),help_template=help_template(false))]
+    Check { id: String },
+    #[command(about=help_text("cli.apply"),help_template=help_template(false))]
+    Apply {
+        id: String,
+        #[arg(long,help=help_text("cli.digest"))]
+        sha256: String,
+    },
+    #[command(about=help_text("cli.export"),help_template=help_template(false))]
+    Save {
+        id: String,
+        #[arg(long,help=help_text("cli.edit_dest"))]
+        output: PathBuf,
+    },
+    #[command(about=help_text("cli.discard"),help_template=help_template(false))]
+    Discard {
+        id: String,
+        #[arg(long,help=help_text("cli.digest"))]
+        sha256: String,
+    },
+}
+
 #[derive(Args)]
 pub struct Source {
     #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
@@ -255,7 +299,6 @@ fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Payload {
-    #[cfg(any(windows, target_os = "linux"))]
     Extra(serde_json::Value),
     Help {
         text: String,
@@ -296,13 +339,62 @@ fn written(r: Report) -> Response {
         data: Payload::Write(r),
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
 fn extra(v: serde_json::Value) -> Response {
     Response {
         data: Payload::Extra(v),
         partial: false,
     }
 }
+fn edit_task(action: EditTask, c: &Control) -> Result<Response> {
+    use EditTask::*;
+    use serde_json::json;
+    let describe = |copy: &edit::Copy| json!({"id":copy.id(),"location":copy.logical_name(),"writable":copy.writable(),"file":copy.path()});
+    let checked = |copy: &edit::Copy| -> Result<Response> {
+        let snapshot = copy.snapshot(c)?;
+        let mut data = describe(copy);
+        data["changed"] = json!(snapshot.modified());
+        data["sha256"] = json!(hex_lower(&snapshot.digest));
+        Ok(extra(data))
+    };
+    let store = edit::Store::system()?;
+    let expected = |id: &str, digest: &str| -> Result<edit::Snapshot> {
+        let current = store.load(id)?.snapshot(c)?;
+        if hex_lower(&current.digest) != digest {
+            return Err(Error::msg(Code::Changed, "edit.changed"));
+        }
+        Ok(current)
+    };
+    match action {
+        List => {
+            let entries = store.inventory(c)?;
+            let mut result = extra(
+                json!({"copies":entries.copies.iter().map(describe).collect::<Vec<_>>(),"damaged":entries.damaged}),
+            );
+            result.partial = !entries.damaged.is_empty();
+            Ok(result)
+        }
+        Checkout {
+            archive,
+            inner,
+            entry,
+            password_stdin,
+        } => {
+            let pass = password(password_stdin)?;
+            let secret = pass.as_ref().map(|s| s.as_str());
+            let a = list_chain(&archive, &inner, secret, c)?;
+            let copy = store.checkout(&a, &entry, secret, c)?;
+            checked(&copy)
+        }
+        Check { id } => checked(&store.load(&id)?),
+        Apply { id, sha256 } => checked(&expected(&id, &sha256)?.apply(c)?),
+        Save { id, output } => Ok(written(store.load(&id)?.snapshot(c)?.export(&output, c)?)),
+        Discard { id, sha256 } => {
+            expected(&id, &sha256)?.discard(c)?;
+            Ok(extra(json!({"discarded":id})))
+        }
+    }
+}
+
 impl Document<'_> {
     fn write_json(&self, w: &mut impl Write) -> io::Result<()> {
         serde_json::to_writer(&mut *w, self).map_err(io::Error::other)?;
@@ -314,7 +406,6 @@ impl Document<'_> {
             writeln!(w, "{}", safe_text(&lang.diagnostic(e)))?;
         }
         match &self.data {
-            #[cfg(any(windows, target_os = "linux"))]
             Some(Payload::Extra(v)) => writeln!(w, "{v:#}")?,
             Some(Payload::Help { text }) => writeln!(w, "{text}")?,
             Some(Payload::Update {
@@ -521,6 +612,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 &archive, &output, group, None, c,
             )?))
         }
+        Command::Edit { action, .. } => edit_task(action, c),
         Command::List(s) => {
             #[cfg(target_os = "linux")]
             if s.common.background {

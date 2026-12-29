@@ -179,3 +179,20 @@ taba update outer.zip --inner folder/work.7z --at docs text.txt --replace
 在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
 
 Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败，并检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。
+
+## 编辑副本与恢复
+
+可编辑的成员先单独取到用户私有目录。Linux 使用 XDG_STATE_HOME 下的 taba/edits，未指定时用 ~/.local/state/taba/edits。Windows 使用 LOCALAPPDATA 下的 taba/edits。副本是明文，记录包含源包位置、归档链、索引和校验信息，绝不存口令。最多 64 份，单份取出上限 512 MiB，取出时合计上限 8 GiB。外部编辑器自己写入的备份和后续增长不由 Taba 控制。
+
+退出、退回父目录、启动器退出、成功写回或写回失败均保留副本。可以再次修改并确认更新。停止编辑，核对成功写回或另存后，明确放弃才会删除。目录还有编辑器备份时拒绝删除。异常记录保留供核对。删除不保证物理介质、文件系统快照或编辑器历史中的数据被擦除。
+
+```sh
+taba edit checkout bundle.zip --inner docs.zip --entry chapter/notes.txt --json
+taba edit list --json
+taba edit check ID --json
+taba edit apply ID --sha256 HASH
+taba edit save ID --output new-file.txt
+taba edit discard ID --sha256 HASH
+```
+
+ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。

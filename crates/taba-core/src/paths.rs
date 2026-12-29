@@ -214,7 +214,7 @@ pub fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or("")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
     pub size: u64,
     pub modified: Option<u64>,

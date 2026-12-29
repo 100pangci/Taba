@@ -61,7 +61,7 @@ def cli(exe, cfg, env, work):
         error = run('test', 'missing.zip')
         assert error.returncode and 'missing.zip' in error.stderr.decode()
         assert ('Archive not found' if lang == 'en' else '找不到压缩包') in error.stderr.decode()
-        for command in ('list', 'test', 'create', 'extract', 'update', 'repair', 'jobs', 'batch', 'engines'):
+        for command in ('list', 'test', 'create', 'extract', 'update', 'edit', 'repair', 'jobs', 'batch', 'engines'):
             help_text = run(command, '--help')
             assert not help_text.returncode and b'--help' in help_text.stdout, command
             if lang == 'en':

@@ -1,0 +1,493 @@
+//! Durable, explicit document leases. Opening a launcher, leaving a layer,
+//! writing back or closing Taba never implies consent to delete plaintext.
+use crate::{stage::remove_verified, update::source_digest, *};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+mod document;
+pub use document::{Document, Editor, Launch, candidate};
+const MANIFEST: &str = "record.json";
+const LIMIT: u64 = 512 * 1024 * 1024;
+const MAX_COPIES: usize = 64;
+const MAX_RECORD: u64 = 1024 * 1024;
+
+fn bad() -> Error {
+    Error::msg(Code::Changed, "edit.invalid")
+}
+fn limit() -> Error {
+    Error::msg(Code::Limit, "edit.limit")
+}
+fn changed() -> Error {
+    Error::msg(Code::Changed, "edit.changed")
+}
+fn base() -> Result<PathBuf> {
+    let absolute = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(target_os = "linux")]
+    let base =
+        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|p| p.join(".local/state")));
+    #[cfg(not(target_os = "linux"))]
+    let base = absolute("LOCALAPPDATA");
+    Ok(base
+        .ok_or_else(|| Error::option("service.state"))?
+        .join("taba"))
+}
+
+pub(crate) fn private(path: &Path, create: bool) -> Result<DirGuard> {
+    if !path.is_absolute() {
+        return Err(bad());
+    }
+    let guard = DirGuard::take(path, create)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || reparse(&meta) {
+        return Err(bad());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no parameters and does not borrow memory.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return Err(Error::msg(Code::Permission, "edit.private"));
+        }
+        guard.verify(path)?;
+    }
+    Ok(guard)
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+    identity: u128,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u32,
+    directory: u128,
+    source: PathBuf,
+    original: Stamp,
+    archive_hash: [u8; 32],
+    chain: Vec<Member>,
+    member: Member,
+    baseline: [u8; 32],
+    read_only: bool,
+}
+#[derive(Clone, Debug)]
+pub struct Copy {
+    folder: PathBuf,
+    record: Record,
+    revision: Stamp,
+}
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub copy: Copy,
+    pub version: Stamp,
+    pub digest: [u8; 32],
+}
+#[derive(Default, Debug)]
+pub struct Inventory {
+    pub copies: Vec<Copy>,
+    pub damaged: Vec<PathBuf>,
+}
+
+fn valid_id(name: &str) -> bool {
+    name.len() == 20
+        && name.starts_with("doc-")
+        && name[4..].bytes().all(|b| b.is_ascii_alphanumeric())
+}
+fn save(path: &Path, record: &Record, before: Option<&Stamp>) -> Result<Stamp> {
+    let bytes = serde_json::to_vec(record).map_err(|_| bad())?;
+    if bytes.len() as u64 > MAX_RECORD {
+        return Err(limit());
+    }
+    save_sidecar(path, before, &bytes)?;
+    stamp(path)
+}
+
+impl Store {
+    pub fn system() -> Result<Self> {
+        Self::open(&base()?.join("edits"))
+    }
+    pub fn existing() -> Result<Option<Self>> {
+        let root = base()?.join("edits");
+        if existing(&root)?.is_none() {
+            return Ok(None);
+        }
+        Self::open(&root).map(Some)
+    }
+    pub fn open(root: &Path) -> Result<Self> {
+        let root = normal(root)?;
+        let _guard = private(&root, true)?;
+        let identity = stamp(&root)?.id;
+        Ok(Self { root, identity })
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    fn check(&self) -> Result<DirGuard> {
+        let guard = private(&self.root, false)?;
+        if stamp(&self.root)?.id != self.identity {
+            return Err(bad());
+        }
+        Ok(guard)
+    }
+    pub fn inventory(&self, c: &Control) -> Result<Inventory> {
+        let _guard = self.check()?;
+        let mut result = Inventory::default();
+        for entry in fs::read_dir(&self.root)? {
+            c.check()?;
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().filter(|n| valid_id(n)) else {
+                continue;
+            };
+            if result.copies.len() + result.damaged.len() >= MAX_COPIES {
+                return Err(limit());
+            }
+            match self.load(id) {
+                Ok(copy) => result.copies.push(copy),
+                Err(_) => result.damaged.push(entry.path()),
+            }
+        }
+        result.copies.sort_by(|a, b| {
+            b.revision
+                .modified
+                .cmp(&a.revision.modified)
+                .then_with(|| a.id().cmp(b.id()))
+        });
+        Ok(result)
+    }
+    pub fn load(&self, id: &str) -> Result<Copy> {
+        let _guard = self.check()?;
+        if !valid_id(id) {
+            return Err(bad());
+        }
+        let folder = self.root.join(id);
+        let _lock = private(&folder, false)?;
+        let manifest = folder.join(MANIFEST);
+        let revision = stamp(&manifest)?;
+        if revision.size > MAX_RECORD {
+            return Err(bad());
+        }
+        let mut bytes = Vec::new();
+        open_snapshot(&manifest, &revision)?
+            .take(MAX_RECORD + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != revision.size || stamp(&manifest)? != revision {
+            return Err(bad());
+        }
+        let record: Record = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+        if record.version != 1
+            || !record.source.is_absolute()
+            || record.directory != stamp(&folder)?.id
+            || record.chain.len() >= MAX_LAYERS
+            || !candidate(&record.member.path)
+            || record
+                .chain
+                .iter()
+                .chain([&record.member])
+                .any(|m| relative(&m.path).as_ref().ok() != Some(&m.path))
+        {
+            return Err(bad());
+        }
+        let copy = Copy {
+            folder,
+            record,
+            revision,
+        };
+        copy.file_stamp()?;
+        Ok(copy)
+    }
+
+    /// Write a manifest before handing off the document. A killed process can
+    /// leave an incomplete record, which inventory reports for manual recovery.
+    pub fn checkout(
+        &self,
+        a: &Archive,
+        path: &str,
+        password: Option<&str>,
+        c: &Control,
+    ) -> Result<Copy> {
+        a.check_source_with(c)?;
+        let e = a.member(path, c)?;
+        if !candidate(&e.path) || e.attributes >> 16 & 0o111 != 0 {
+            return Err(Error::msg(Code::Unsupported, "edit.unsafe").at(path));
+        }
+        let len = e.size.filter(|n| *n <= LIMIT).ok_or_else(limit)?;
+        let _guard = self.check()?;
+        let _lease = lock_sidecar(&self.root.join("collection"), c)?;
+        let existing = self.inventory(c)?;
+        if existing.copies.len() + existing.damaged.len() >= MAX_COPIES {
+            return Err(limit());
+        }
+        let mut used = len;
+        for copy in existing.copies {
+            c.check()?;
+            used = used.saturating_add(copy.file_stamp()?.size);
+        }
+        if used > 8 * 1024 * 1024 * 1024 {
+            return Err(limit());
+        }
+        check_space(&self.root, len.saturating_mul(2).saturating_add(MAX_RECORD))?;
+        let tmp = Stage::open(&self.root)?;
+        tmp.reserve(Some(len))?;
+        extract::unpack(a, &[e.index], &tmp, password, c)?;
+        let material = tmp.path().join(e.index.to_string());
+        let baseline = extract::hash_open(&tmp.open_owned(&material, false)?, c)?;
+        Document::check(&e.path, tmp.open_owned(&material, false)?)?;
+        let archive_hash = source_digest(&a.path, &a.stamps[0], c)?;
+        a.check_source_with(c)?;
+        c.check()?;
+        let _again = self.check()?;
+        let folder = tempfile::Builder::new()
+            .prefix("doc-")
+            .rand_bytes(16)
+            .tempdir_in(&self.root)?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o700))?;
+        }
+        let folder = folder.keep();
+        let guard = private(&folder, false)?;
+        let record = Record {
+            version: 1,
+            directory: stamp(&folder)?.id,
+            source: a.path.clone(),
+            original: a.stamps[0].clone(),
+            archive_hash,
+            chain: a.chain.clone(),
+            member: Member {
+                path: e.path.clone(),
+                index: e.index,
+            },
+            baseline,
+            read_only: a.update_block().is_some() || extract::check_index(a, Some(c)).is_err(),
+        };
+        c.check()?;
+        let manifest = folder.join(MANIFEST);
+        let revision = save(&manifest, &record, None)?;
+        let copy = Copy {
+            folder,
+            record,
+            revision,
+        };
+        tmp.publish_to(&material, &copy.path(), Some(&guard))?;
+        let snapshot = copy.snapshot(c)?;
+        if snapshot.digest != baseline {
+            return Err(bad());
+        }
+        Ok(copy)
+    }
+}
+
+impl Copy {
+    pub fn id(&self) -> &str {
+        self.folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+    }
+    pub fn directory(&self) -> &Path {
+        &self.folder
+    }
+    pub fn path(&self) -> PathBuf {
+        let ext = Path::new(&self.record.member.path)
+            .extension()
+            .unwrap_or_default();
+        self.folder.join("document").with_extension(ext)
+    }
+    pub fn location(&self) -> Place {
+        Place {
+            source: self.record.source.clone(),
+            chain: self.record.chain.iter().map(|m| m.path.clone()).collect(),
+            base: parent_entry(&self.record.member.path).into(),
+        }
+    }
+    pub fn member(&self) -> &Member {
+        &self.record.member
+    }
+    pub fn logical_name(&self) -> String {
+        let mut place = self.location();
+        place.base.clone_from(&self.record.member.path);
+        place.address(true)
+    }
+    pub fn writable(&self) -> bool {
+        !self.record.read_only
+    }
+    fn check(&self) -> Result<DirGuard> {
+        let guard = private(&self.folder, false)?;
+        if stamp(&self.folder)?.id != self.record.directory
+            || stamp(&self.folder.join(MANIFEST))? != self.revision
+        {
+            return Err(bad());
+        }
+        Ok(guard)
+    }
+    pub fn file_stamp(&self) -> Result<Stamp> {
+        let _guard = self.check()?;
+        let (meta, s) = stamped_metadata(&self.path())?;
+        if !meta.is_file() {
+            return Err(bad());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
+                return Err(bad());
+            }
+        }
+        Ok(s)
+    }
+    pub fn snapshot(&self, c: &Control) -> Result<Snapshot> {
+        let version = self.file_stamp()?;
+        let digest = source_digest(&self.path(), &version, c)?;
+        Ok(Snapshot {
+            copy: self.clone(),
+            version,
+            digest,
+        })
+    }
+}
+
+impl Snapshot {
+    pub fn modified(&self) -> bool {
+        self.digest != self.copy.record.baseline
+    }
+    pub fn validate(&self, c: &Control) -> Result<()> {
+        if self.copy.file_stamp()? != self.version
+            || source_digest(&self.copy.path(), &self.version, c)? != self.digest
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    pub fn export(&self, destination: &Path, c: &Control) -> Result<Report> {
+        let target = normal(destination)?;
+        let dir = target
+            .parent()
+            .ok_or_else(|| Error::option("paths.parent"))?;
+        let _guard = DirGuard::take(dir, false)?;
+        if existing(&target)?.is_some() {
+            return Err(Error::conflict(target));
+        }
+        if target.starts_with(&self.copy.folder) {
+            return Err(Error::option("edit.location"));
+        }
+        self.validate(c)?;
+        check_space(dir, self.version.size)?;
+        Stage::write(dir, |tmp| {
+            let candidate = tmp.path().join("export");
+            modify::duplicate(tmp, &self.copy.path(), &candidate, c)?;
+            if extract::hash_open(&tmp.open_owned(&candidate, false)?, c)? != self.digest {
+                return Err(changed());
+            }
+            self.validate(c)?;
+            c.commit()?;
+            tmp.publish_to(&candidate, &target, Some(&_guard))?;
+            Ok(Report {
+                completed: vec![target.display().to_string()],
+                ..Report::default()
+            })
+        })
+    }
+    pub fn apply(&self, c: &Control) -> Result<Copy> {
+        let mut copy = self.copy.clone();
+        if !copy.writable() {
+            return Err(Error::msg(Code::ReadOnly, "edit.readonly"));
+        }
+        let _lease = lock_sidecar(&copy.folder.join(MANIFEST), c)?;
+        self.validate(c)?;
+        let r = &copy.record;
+        let place = copy.location();
+        let source = &place.source;
+        if stamp(source)? != r.original || source_digest(source, &r.original, c)? != r.archive_hash
+        {
+            return Err(Error::msg(Code::Changed, "update.changed").at(source));
+        }
+        if !self.modified() {
+            return Ok(copy);
+        }
+        let a = list_chain(source, &place.chain, None, c)?;
+        if a.chain != r.chain || a.stamps[0] != r.original {
+            return Err(changed());
+        }
+        let plan = UpdatePlan::replace_member(&a, &r.member, &copy.path(), c)?;
+        if plan.source_digest() != r.archive_hash {
+            return Err(changed());
+        }
+        let mut published = None;
+        let mut report = plan.commit_checked(
+            &a,
+            true,
+            c,
+            || self.validate(c),
+            |s, h| published = Some((s.clone(), h)),
+        )?;
+        let rebase = (|| -> Result<()> {
+            let (version, digest) = published.ok_or_else(changed)?;
+            let updated = list_chain(source, &place.chain, None, c)?;
+            if updated.stamps[0] != version || source_digest(source, &version, c)? != digest {
+                return Err(changed());
+            }
+            let e = updated.member(&copy.record.member.path, c)?;
+            copy.record.member.index = e.index;
+            copy.record.chain = updated.chain;
+            copy.record.original = version;
+            copy.record.archive_hash = digest;
+            copy.record.baseline = self.digest;
+            copy.revision = save(
+                &copy.folder.join(MANIFEST),
+                &copy.record,
+                Some(&copy.revision),
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = rebase {
+            let mut err = Error::msg(Code::Changed, "edit.rebase").caused_by(e);
+            report.warnings = 1;
+            err.partial = Some(Box::new(report));
+            return Err(err);
+        }
+        Ok(copy)
+    }
+    /// Only explicit discard may remove an edited copy. Never recurse through
+    /// unknown editor backup/lock files or follow a replacement symlink.
+    pub fn discard(&self, c: &Control) -> Result<()> {
+        let copy = &self.copy;
+        let _guard = copy.check()?;
+        let record = copy.folder.join(MANIFEST);
+        let lease = lock_sidecar(&record, c)?;
+        let lock = copy.folder.join("record.json.lock");
+        let lock_id = file_identity(&lease, &lock)?;
+        let doc = copy.path();
+        for entry in fs::read_dir(&copy.folder)? {
+            let p = entry?.path();
+            if p != doc && p != record && p != lock {
+                return Err(Error::msg(Code::Conflict, "edit.extra").at(&copy.folder));
+            }
+        }
+        self.validate(c)?;
+        c.commit()?;
+        if !remove_verified(&doc, self.version.id, false)
+            || !remove_verified(&record, copy.revision.id, false)
+        {
+            return Err(bad());
+        }
+        drop(lease);
+        drop(_guard);
+        if !remove_verified(&lock, lock_id, false)
+            || !remove_verified(&copy.folder, copy.record.directory, true)
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+}

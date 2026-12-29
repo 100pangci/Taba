@@ -20,7 +20,7 @@ encoding_rs = "0.8"
 crc32fast = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Globalization"] }
+windows-sys = { workspace = true, features = ["Win32_Globalization","Win32_UI_Shell"] }
 
 [build-dependencies]
 cc = "1"

@@ -1,6 +1,7 @@
 //! File and archive services, independent of presentation and input devices.
 mod compound;
 mod delivery;
+pub mod edit;
 mod engine;
 mod model;
 mod paths;
