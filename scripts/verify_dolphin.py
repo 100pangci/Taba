@@ -50,6 +50,47 @@ def validate(dest):
     lab.wait(lambda: files(dest) == expected, 'selected file and empty directory hashes', timeout=12)
 
 
+def take_over():
+    offset = press('Control_L+a', 'Control_L+c')
+    if t.backend == 'xwayland-native':
+        # KWin only offers a native selection to X clients after focus
+        # enters Xwayland. Require ownership loss before Taba asks to paste.
+        t.focus('taba')
+    t.offers('released', offset)
+    if t.backend != 'xwayland-native':
+        t.focus('taba')
+
+
+def long_clipboard():
+    with zipfile.ZipFile(source) as z:
+        wanted = {name: hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()}
+    assert sum(len(name.encode()) for name in wanted) > 48 * 1024
+    enter()
+    t.key('Control_L+a')
+    t.frame('marked=' + str(len(wanted)))
+    offset = press('Control_L+c')
+    t.offers('published', offset, timeout=45)
+    t.key('BackSpace')
+    t.frame('rows=1', kind='layout')
+    t.focus('dolphin')
+    t.key('Control_L+v')
+    lab.wait(lambda: len(list(recipient.iterdir())) >= len(wanted),
+             'all clipboard files arrived', timeout=45)
+    lab.wait(lambda: files(recipient) == wanted, 'long clipboard hashes')
+    if t.backend in ('xwayland', 'native-xwayland', 'x11'):
+        # Request from the same private X server as Dolphin. Never take
+        # ownership or acknowledge a copy on the file manager's behalf.
+        lab.sp.run([sys.executable, '-I', Path(__file__).with_name('read_x_selection.py')],
+                   env=t.dolphin_env or t.env, timeout=32, check=True)
+    take_over()
+    offset = press('Control_L+v')
+    t.offers('read', offset)
+    t.frame('field=name', 'depth=1')
+    # Verify the return leg by building and independently extracting a ZIP.
+    make_many(wanted)
+    print('clipboard both ways', len(wanted), 'exact files', flush=True)
+
+
 def copy_out():
     enter()
     enter()
@@ -71,9 +112,7 @@ def copy_out():
     t.key('Control_L+v')
     validate(second)
     print('second paste exact match', flush=True)
-    offset = press('Control_L+a', 'Control_L+c')
-    t.offers('released', offset)
-    t.focus('taba')
+    take_over()
     offset = press('Control_L+v')
     t.offers('read', offset)
     t.frame('field=name', 'depth=1')
@@ -106,8 +145,8 @@ def drag(start, end, cancel=False, copy=True, tag=None):
         time.sleep(.55)
         for i in range(1, 31):
             t.move(x + (dx-x)*i/30, y + (dy-y)*i/30)
-            time.sleep(.035)
-        time.sleep(.6)
+            time.sleep(.008 if case == 'drag-fast' else .035)
+        time.sleep(.1 if case == 'drag-fast' else .6)
         if tag:
             t.capture(tag, '940x95+24+' + str(46 * t.wayland))
         if cancel:
@@ -130,6 +169,10 @@ def drag_out():
     drag((89, 194 + 46 * t.wayland), (1520, 486))
     t.offers('published', offset)
     t.offers('finished', offset)
+    if case == 'drag-fast' and t.backend == 'native-xwayland' and not files(recipient):
+        # Dolphin may present its Copy Here menu if it processes the
+        # drop just after Ctrl is released. Use its explicit Copy action.
+        t.click(1580, 505)
     validate(recipient)
     print('native drag exact match', flush=True)
     t.focus('taba')
@@ -154,6 +197,27 @@ def drop_here(create=False):
     t.offers('drop', offset)
     t.focus('taba')
     return offset
+
+
+def many():
+    wanted = files(recipient)
+    assert len(wanted) == amount
+    assert sum(len(p.as_uri()) + 2 for p in recipient.iterdir()) > 4096
+    offset = drop_here(True)
+    t.frame('field=name', 'depth=1', offset=offset, timeout=10)
+    make_many(wanted)
+
+
+def make_many(wanted):
+    target = t.work/'many.zip'
+    t.key('Control_L+a', *'many', 'period', *'zip', 'Return')
+    lab.wait(target.exists, 'many-file archive', timeout=30)
+    t.frame('loading=false', 'busy=false', 'depth=1')
+    t.key('Escape')
+    t.frame('depth=0')
+    independent(target, wanted, 'many')
+    assert files(recipient) == wanted
+    print('verified all', len(wanted), 'files after long URI list transfer', flush=True)
 
 
 def drag_create(fmt):
@@ -237,7 +301,7 @@ def pick_two():
 def drag_cancel():
     pick_two()
     offset = t.trace.stat().st_size
-    drag((89, 194 + 46*t.wayland), (1520, 486), cancel=True, copy=False)
+    drag((89, 194 + 46*t.wayland), (1520, 486), cancel=True, copy=case == "cancel-copy")
     t.offers('published', offset)
     t.offers('released', offset)
     assert not files(recipient)
@@ -463,9 +527,7 @@ def driver_delivery():
     lab.wait(lambda: files(again) == expected, 'exact driver clipboard')
     assert files(recipient) == expected
     print('verified driver paste, return positions and all hashes', sorted(expected.values()), flush=True)
-    t.key('Control_L+a', 'Control_L+c')
-    t.offers('released', offset)
-    t.focus('taba')
+    take_over()
 
 with lab.Desktop(*sys.argv[1:4]) as t:
     case = sys.argv[4]
@@ -473,6 +535,11 @@ with lab.Desktop(*sys.argv[1:4]) as t:
     recipient.mkdir()
     if case == 'stalled':
         (recipient / 'outside.txt').write_bytes(b'new owner')
+    elif case in ('many', 'incr'):
+        amount = 160 if case == 'many' else 2240
+        for n in range(amount):
+            name = ('文' * (8 if case == 'incr' else 1)) + ' #%{' + str(n) + '}.txt'
+            (recipient/name).write_bytes(n.to_bytes(4, 'big'))
     elif case == 'geometry':
         (recipient / 'outer.zip').write_bytes(b'sample')
     elif case in ('create-zip','create-7z'):
@@ -484,7 +551,13 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         with zipfile.ZipFile(recipient / 'open.zip', 'w') as z:
             z.writestr('first', b'data')
             z.writestr('second', b'data')
-    if case == 'driver':
+    if case == 'clipboard-incr':
+        source = t.work/'outer.zip'
+        with zipfile.ZipFile(source, 'w') as z:
+            for n in range(1024):
+                name = '中文 # % ' + 'c' * 36 + str(n) + '.txt'
+                z.writestr(name, n.to_bytes(4, 'big'))
+    elif case == 'driver':
         source, expected = driver_packet(sys.argv[5])
     elif case in DRIVER_ROUTES:
         source, expected = vendor_packet(sys.argv[5], case)
@@ -498,15 +571,19 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         stalled_offer()
     elif case in ('exit','crash'):
         copy_exit(case=='crash')
-    elif case == 'cancel':
+    elif case in ('cancel', 'cancel-copy'):
         drag_cancel()
     elif case in DRIVER_ROUTES:
         driver_delivery()
+    elif case in ('many', 'incr'):
+        many()
+    elif case == 'clipboard-incr':
+        long_clipboard()
     elif case == 'clipboard':
         copy_out()
     elif case in ('create-zip','create-7z'):
         drag_create(case.split('-')[1])
-    elif case == 'drag-out':
+    elif case in ('drag-out', 'drag-fast'):
         drag_out()
     elif case == 'drag-open':
         t.focus('dolphin')

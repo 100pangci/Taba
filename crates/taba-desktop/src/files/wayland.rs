@@ -331,6 +331,26 @@ fn nonblocking(file: &impl AsRawFd) -> io::Result<()> {
     }
     Ok(())
 }
+// Poll a single transfer descriptor on its worker. Sleeping between
+// partial writes can leave a gap right at an Xwayland INCR boundary.
+fn ready(file: &impl AsRawFd, events: i16, started: Instant) -> bool {
+    let mut fds = libc::pollfd {
+        fd: file.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    while let Some(left) = DEADLINE.checked_sub(started.elapsed()) {
+        // SAFETY: The worker owns one live descriptor and one writable pollfd.
+        let n = unsafe { libc::poll(&mut fds, 1, left.as_millis() as i32) };
+        if n >= 0 {
+            return n > 0 && fds.revents & libc::POLLNVAL == 0;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break;
+        }
+    }
+    false
+}
 fn receive_pipe(mut pipe: io::PipeReader) -> Result<Data> {
     nonblocking(&pipe)?;
     let start = Instant::now();
@@ -345,7 +365,9 @@ fn receive_pipe(mut pipe: io::PipeReader) -> Result<Data> {
             Ok(n) if bytes.len() + n <= MAX_BYTES => bytes.extend_from_slice(&block[..n]),
             Ok(_) => return Err(Error::option("transfer.limit")),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5))
+                if !ready(&pipe, libc::POLLIN, start) {
+                    return Err(unavailable());
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
             Err(_) => return Err(unavailable()),
@@ -359,6 +381,20 @@ fn send_pipe(mut pipe: File, files: Arc<FileSet>, mime: String) {
     if nonblocking(&pipe).is_err() {
         return;
     }
+    // Give the compositor headroom for more than one INCR block. Only
+    // grow this transfer's pipe, never require a larger system pipe limit.
+    if bytes.len() > 64 * 1024 {
+        let wanted = bytes.len().min(1024 * 1024) as i32;
+        let fd = pipe.as_raw_fd();
+        // SAFETY: owned transfer descriptor. Both commands apply only to
+        // pipes. Other descriptors and restricted kernels use poll below.
+        unsafe {
+            let size = libc::fcntl(fd, libc::F_GETPIPE_SZ);
+            if size > 0 && size < wanted {
+                libc::fcntl(fd, libc::F_SETPIPE_SZ, wanted);
+            }
+        }
+    }
     let start = Instant::now();
     let mut rest = &bytes[..];
     while !rest.is_empty() && start.elapsed() < DEADLINE {
@@ -366,10 +402,12 @@ fn send_pipe(mut pipe: File, files: Arc<FileSet>, mime: String) {
             Ok(0) => break,
             Ok(n) => rest = &rest[n..],
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5))
+                if !ready(&pipe, libc::POLLOUT, start) {
+                    break;
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-            Err(_) => return,
+            Err(_) => break,
         }
     }
 }

@@ -55,8 +55,7 @@ pub(super) struct Bridge {
     hover: Option<Hover>,
     sweeper: Sweeper,
     send_pending: bool,
-    #[cfg(windows)]
-    shell: mpsc::Sender<Event>,
+    shell: Option<mpsc::Sender<Event>>,
 }
 impl Bridge {
     pub fn attach(window: &Window, ui: &mut Ui) -> Option<Self> {
@@ -66,17 +65,26 @@ impl Bridge {
         let (tx, rx) = mpsc::channel();
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let raw = HasWindowHandle::window_handle(window).ok()?.as_raw();
-        let driver: Box<dyn Driver> = match raw {
+        let (driver, shell): (Box<dyn Driver>, _) = match raw {
             #[cfg(target_os = "linux")]
-            RawWindowHandle::Xcb(handle) => Box::new(x11::X11::open(handle.window.get(), tx)),
+            RawWindowHandle::Xcb(handle) => {
+                // Some compositors send Xdnd directly to the application
+                // window. Validate those drops on the X worker as well.
+                let (send, direct) = mpsc::channel();
+                (
+                    Box::new(x11::X11::open(handle.window.get(), tx, direct)),
+                    Some(send),
+                )
+            }
             #[cfg(target_os = "linux")]
             RawWindowHandle::Wayland(handle) => {
-                Box::new(wayland::Wayland::open(window, handle, tx)?)
+                (Box::new(wayland::Wayland::open(window, handle, tx)?), None)
             }
             #[cfg(windows)]
-            RawWindowHandle::Win32(handle) => {
-                Box::new(windows::Windows::open(handle.hwnd.get(), tx.clone()))
-            }
+            RawWindowHandle::Win32(handle) => (
+                Box::new(windows::Windows::open(handle.hwnd.get(), tx.clone())),
+                Some(tx),
+            ),
             _ => return None,
         };
         ui.enable_file_transfers();
@@ -86,8 +94,7 @@ impl Bridge {
             hover: None,
             sweeper: Sweeper::start(),
             send_pending: false,
-            #[cfg(windows)]
-            shell: tx,
+            shell,
         })
     }
     pub fn send(&mut self, ui: &mut Ui) {
@@ -105,17 +112,23 @@ impl Bridge {
             self.driver.request(request);
         }
     }
-    #[cfg(windows)]
+    pub fn accepts_shell(&self) -> bool {
+        self.shell.is_some()
+    }
     pub fn shell_hover(&self, x: f32, y: f32) {
-        let _ = self.shell.send(Event::Hover(0, x, y));
+        if let Some(shell) = &self.shell {
+            let _ = shell.send(Event::Hover(0, x, y));
+        }
     }
-    #[cfg(windows)]
     pub fn shell_drop(&self, paths: Vec<PathBuf>) {
-        let _ = self.shell.send(Event::Drop(0, Ok(paths)));
+        if let Some(shell) = &self.shell {
+            let _ = shell.send(Event::Drop(0, Ok(paths)));
+        }
     }
-    #[cfg(windows)]
     pub fn shell_exit(&self) {
-        let _ = self.shell.send(Event::Leave(0));
+        if let Some(shell) = &self.shell {
+            let _ = shell.send(Event::Leave(0));
+        }
     }
     pub fn fast(&self) -> bool {
         self.hover.is_some() || self.send_pending
@@ -164,6 +177,8 @@ impl Bridge {
                     if ok { "finished" } else { "released" }
                 }
                 Event::Hover(id, x, y) => {
+                    // ID 0 is reserved for logical GPUI coordinates.
+                    let scale = if id == 0 { 1. } else { scale };
                     let zone = zone(ui, scene, (x / scale) as i32, (y / scale) as i32);
                     if let Some(h) = self.hover.as_mut().filter(|h| h.id == id) {
                         changed = h.zone != zone;

@@ -606,32 +606,39 @@ impl Render for Desktop {
                     )
                 }
             }));
-        // GPUI's Windows drop target receives CF_HDROP using DROPEFFECT_COPY.
-        // On Linux the native adapters enforce complete, bounded URI lists.
-        #[cfg(windows)]
-        let surface = surface
-            .on_drag_move(cx.listener(
-                |this, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, _| {
+        // CF_HDROP on Windows. Direct, non-proxy Xdnd on Xwayland.
+        // Native Wayland always uses its own data device.
+        let surface = if self
+            .files
+            .as_ref()
+            .is_some_and(files::Bridge::accepts_shell)
+        {
+            surface
+                .on_drag_move(cx.listener(
+                    |this, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, _| {
+                        if let Some(files) = &this.files {
+                            files.shell_hover(e.event.position.x.into(), e.event.position.y.into());
+                        }
+                    },
+                ))
+                .on_drop(
+                    cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                        if let Some(files) = &this.files {
+                            let pos = window.mouse_position();
+                            files.shell_hover(pos.x.into(), pos.y.into());
+                            files.shell_drop(paths.paths().to_vec());
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_file_drop_exit(cx.listener(|this, _: &gpui::FileDropEvent, _, _| {
                     if let Some(files) = &this.files {
-                        files.shell_hover(e.event.position.x.into(), e.event.position.y.into());
+                        files.shell_exit();
                     }
-                },
-            ))
-            .on_drop(
-                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                    if let Some(files) = &this.files {
-                        let pos = window.mouse_position();
-                        files.shell_hover(pos.x.into(), pos.y.into());
-                        files.shell_drop(paths.paths().to_vec());
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_file_drop_exit(cx.listener(|this, _: &gpui::FileDropEvent, _, _| {
-                if let Some(files) = &this.files {
-                    files.shell_exit();
-                }
-            }));
+                }))
+        } else {
+            surface
+        };
         surface
             .children(
                 self.scene

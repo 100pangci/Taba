@@ -19,11 +19,11 @@ const CHUNK: usize = 48 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
 x11rb::atom_manager! {
     Atoms:AtomsCookie{
-        CLIPBOARD,TARGETS,TIMESTAMP,INCR,TABA_URI,TABA_CLOCK,
+        CLIPBOARD,TARGETS,TIMESTAMP,INCR,TABA_URI,TABA_CLOCK,WM_STATE,
         Uri:b"text/uri-list",
         Gnome:b"x-special/gnome-copied-files",
         Kde:b"application/x-kde-cutselection",
-        XdndAware,XdndProxy,XdndStatus,XdndEnter,XdndLeave,XdndPosition,
+        XDND_DATA,XdndAware,XdndProxy,XdndStatus,XdndEnter,XdndLeave,XdndPosition,
         XdndSelection,XdndDrop,XdndFinished,XdndTypeList,XdndActionCopy,XdndActionList,
     }
 }
@@ -33,12 +33,12 @@ pub(super) struct X11 {
     events: mpsc::Sender<Event>,
 }
 impl X11 {
-    pub fn open(window: u32, events: mpsc::Sender<Event>) -> Self {
+    pub fn open(window: u32, events: mpsc::Sender<Event>, direct: mpsc::Receiver<Event>) -> Self {
         let (commands, rx) = mpsc::channel();
         let tx = events.clone();
         std::thread::spawn(move || {
             if State::open(window, tx.clone())
-                .and_then(|state| state.run(rx))
+                .and_then(|state| state.run(rx, direct))
                 .is_err()
             {
                 let _ = tx.send(Event::Failed);
@@ -59,6 +59,9 @@ impl Driver for X11 {
         }
     }
 }
+
+mod direct;
+use direct::Direct;
 
 struct Offer {
     id: u64,
@@ -83,12 +86,25 @@ struct Read {
     id: u64,
     selection: Atom,
     owner: u32,
-    incremental: bool,
+    minimum: Option<usize>,
     bytes: Vec<u8>,
     start: Instant,
     drag: bool,
     target: Atom,
 }
+// ICCCM INCR properties. The INCR header is a lower bound, not an allocation
+// request. Even a syntactically valid list may only be a truncated prefix.
+fn minimum_bytes(prop: &x::GetPropertyReply) -> Result<usize> {
+    if prop.format != 32 || prop.value_len != 1 || prop.bytes_after != 0 {
+        return Err(Error::option("transfer.invalid"));
+    }
+    prop.value32()
+        .and_then(|mut v| v.next())
+        .map(|n| n as usize)
+        .filter(|&size| size <= MAX_BYTES)
+        .ok_or_else(|| Error::option("transfer.limit"))
+}
+
 struct Arrival {
     source: u32,
     id: u64,
@@ -104,9 +120,13 @@ struct Destination {
 struct Sending {
     offer: Offer,
     dest: Destination,
-    point: Option<(i16, i16)>,
+    point: Option<(i16, i16, u32)>,
     accepted: bool,
     released: Option<Instant>,
+    claimed: bool,
+    native_since: Option<Instant>,
+    moved: Instant,
+    sent: Instant,
     dropped: bool,
 }
 struct State {
@@ -124,12 +144,25 @@ struct State {
     drag: Option<Sending>,
     read: Option<Read>,
     sends: Vec<Send>,
+    direct: Direct,
+    managed: bool,
 }
 impl State {
     fn open(main: u32, events: mpsc::Sender<Event>) -> XResult<Self> {
         let (conn, screen) = x11rb::connect(None)?;
         let atoms = Atoms::new(&conn)?.reply()?;
         let root = conn.setup().roots[screen].root;
+        let wm = conn
+            .intern_atom(true, b"_NET_SUPPORTING_WM_CHECK")?
+            .reply()?
+            .atom;
+        let managed = wm != NONE
+            && conn
+                .get_property(false, root, wm, AtomEnum::WINDOW, 0, 1)?
+                .reply()?
+                .value_len
+                == 1
+            && conn.query_extension(b"XWAYLAND")?.reply()?.present;
         let proxy = conn.generate_id()?;
         conn.create_window(
             COPY_FROM_PARENT as u8,
@@ -143,6 +176,11 @@ impl State {
             x::WindowClass::INPUT_OUTPUT,
             COPY_FROM_PARENT,
             &x::CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )?
+        .check()?;
+        conn.change_window_attributes(
+            main,
+            &x::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )?
         .check()?;
         // Qt and other toolkit sources validate both sides of XdndProxy.
@@ -169,6 +207,13 @@ impl State {
             xfixes::select_selection_input(
                 &conn,
                 proxy,
+                atoms.XdndSelection,
+                xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+            )?;
+
+            xfixes::select_selection_input(
+                &conn,
+                proxy,
                 atoms.CLIPBOARD,
                 xfixes::SelectionEventMask::SET_SELECTION_OWNER
                     | xfixes::SelectionEventMask::SELECTION_WINDOW_DESTROY
@@ -183,6 +228,7 @@ impl State {
             root,
             proxy,
             events,
+            managed,
             serial: 0,
             intent: None,
             clipboard: None,
@@ -191,10 +237,18 @@ impl State {
             drag: None,
             read: None,
             sends: Vec::new(),
+            direct: Direct::default(),
         })
     }
-    fn run(mut self, rx: mpsc::Receiver<FileRequest>) -> XResult<()> {
+    fn run(
+        mut self,
+        rx: mpsc::Receiver<FileRequest>,
+        direct: mpsc::Receiver<Event>,
+    ) -> XResult<()> {
         loop {
+            // A GPUI drop follows SelectionNotify on another X connection.
+            // Drain the corresponding property events before the callback.
+            let callbacks = direct.try_iter().take(256).collect::<Vec<_>>();
             for _ in 0..256 {
                 let Some(e) = self.conn.poll_for_event()? else {
                     break;
@@ -204,6 +258,12 @@ impl State {
                     self.end_drag(false);
                 }
             }
+            if self.direct.expired() {
+                self.direct_error(unavailable());
+            }
+            for event in callbacks {
+                self.direct_event(event);
+            }
             if self
                 .read
                 .as_ref()
@@ -211,7 +271,11 @@ impl State {
             {
                 self.abort_read(unavailable());
             }
-            self.sends.retain(|s| s.start.elapsed() < TIMEOUT);
+            for i in (0..self.sends.len()).rev() {
+                if self.sends[i].start.elapsed() >= TIMEOUT {
+                    self.remove_send(i)?;
+                }
+            }
             if self.drag.is_some() && self.step().is_err() {
                 self.end_drag(false);
             }
@@ -300,13 +364,14 @@ impl State {
                 if !pointer.mask.contains(x::KeyButMask::BUTTON1) || self.drag.is_some() {
                     return Ok(Err(stale()));
                 }
-                self.conn
-                    .set_selection_owner(self.proxy, self.atoms.XdndSelection, intent.time)?
-                    .check()?;
-                if self.owner(self.atoms.XdndSelection)? != self.proxy {
-                    return Ok(Err(unavailable()));
+                if !self.managed {
+                    self.claim_drag(intent.time)?;
                 }
                 self.drag = Some(Sending {
+                    claimed: !self.managed,
+                    native_since: None,
+                    moved: Instant::now(),
+                    sent: Instant::now(),
                     offer,
                     dest: Destination::default(),
                     point: None,
@@ -319,6 +384,31 @@ impl State {
         Ok(Ok(()))
     }
 
+    // Do not accumulate subscriptions on every past drag destination or
+    // interfere with an INCR request still running on the same window.
+    fn watch(&self, window: u32) -> XResult<()> {
+        if window == NONE || window == self.main || window == self.proxy {
+            return Ok(());
+        }
+        let mut mask = EventMask::NO_EVENT;
+        if self.sends.iter().any(|s| s.window == window) {
+            mask |= EventMask::PROPERTY_CHANGE;
+        }
+        if self.drag.as_ref().is_some_and(|d| d.dest.window == window) {
+            mask |= EventMask::STRUCTURE_NOTIFY;
+        }
+        self.conn.change_window_attributes(
+            window,
+            &x::ChangeWindowAttributesAux::new().event_mask(mask),
+        )?;
+        Ok(())
+    }
+
+    fn remove_send(&mut self, index: usize) -> XResult<()> {
+        let old = self.sends.swap_remove(index);
+        self.watch(old.window)
+    }
+
     fn selection_request(&mut self, e: x::SelectionRequestEvent) -> XResult<()> {
         let a = &self.atoms;
         let prop = if e.property == NONE {
@@ -329,7 +419,7 @@ impl State {
         let offer = if e.selection == a.CLIPBOARD {
             self.clipboard.as_ref()
         } else if e.selection == a.XdndSelection {
-            self.drag.as_ref().map(|d| &d.offer)
+            self.drag.as_ref().filter(|d| d.claimed).map(|d| &d.offer)
         } else {
             None
         };
@@ -374,18 +464,13 @@ impl State {
                     self.conn
                         .change_property8(mode, e.requestor, prop, e.target, &bytes)?;
                     reply.property = prop;
-                } else if self.sends.len() < 8 {
-                    self.conn.change_window_attributes(
-                        e.requestor,
-                        &x::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-                    )?;
-                    self.conn.change_property32(
-                        mode,
-                        e.requestor,
-                        prop,
-                        a.INCR,
-                        &[bytes.len() as u32],
-                    )?;
+                } else if self.sends.len() < 8
+                    && !self
+                        .sends
+                        .iter()
+                        .any(|s| s.window == e.requestor && s.property == prop)
+                {
+                    let size = bytes.len() as u32;
                     self.sends.push(Send {
                         window: e.requestor,
                         property: prop,
@@ -394,6 +479,9 @@ impl State {
                         offset: 0,
                         start: Instant::now(),
                     });
+                    self.watch(e.requestor)?;
+                    self.conn
+                        .change_property32(mode, e.requestor, prop, a.INCR, &[size])?;
                     reply.property = prop;
                 }
             }
@@ -420,7 +508,7 @@ impl State {
             &send.bytes[send.offset..end],
         )?;
         if end == send.offset {
-            self.sends.swap_remove(i);
+            self.remove_send(i)?;
         } else {
             send.offset = end;
             send.start = Instant::now();
@@ -449,7 +537,7 @@ impl State {
             id,
             selection,
             owner,
-            incremental: false,
+            minimum: None,
             bytes: Vec::new(),
             start: Instant::now(),
             drag,
@@ -465,7 +553,7 @@ impl State {
             self.abort_read(stale());
             return Ok(());
         }
-        if start == item.incremental {
+        if start == item.minimum.is_some() {
             return Ok(());
         }
         let a = &self.atoms;
@@ -482,7 +570,10 @@ impl State {
             .reply()?;
         let item = self.read.as_mut().unwrap();
         if start && prop.type_ == a.INCR {
-            item.incremental = true;
+            match minimum_bytes(&prop) {
+                Ok(size) => item.minimum = Some(size),
+                Err(error) => self.abort_read(error),
+            }
             return Ok(());
         }
         if prop.bytes_after != 0
@@ -493,10 +584,15 @@ impl State {
             self.abort_read(Error::option("transfer.invalid"));
             return Ok(());
         }
-        if item.incremental && !prop.value.is_empty() {
-            item.bytes.extend_from_slice(&prop.value);
-            item.start = Instant::now();
-            return Ok(());
+        if let Some(minimum) = item.minimum {
+            if !prop.value.is_empty() {
+                item.bytes.extend_from_slice(&prop.value);
+                return Ok(());
+            }
+            if item.bytes.len() < minimum {
+                self.abort_read(Error::option("transfer.invalid"));
+                return Ok(());
+            }
         }
         item.bytes.extend(prop.value);
         let result = parse_uris(&item.bytes);
@@ -542,7 +638,7 @@ impl State {
             ],
         );
     }
-    fn get_numbers(&self, window: u32, atom: Atom, kind: AtomEnum) -> XResult<Vec<u32>> {
+    fn get_numbers(&self, window: u32, atom: Atom, kind: impl Into<Atom>) -> XResult<Vec<u32>> {
         let prop = self
             .conn
             .get_property(false, window, atom, kind, 0, 128)?
@@ -665,29 +761,132 @@ impl State {
         }
         Ok(Destination::default())
     }
+    fn claim_drag(&self, time: u32) -> XResult<()> {
+        self.conn
+            .set_selection_owner(self.proxy, self.atoms.XdndSelection, time)?
+            .check()?;
+        if self.owner(self.atoms.XdndSelection)? != self.proxy {
+            return Err("busy".into());
+        }
+        Ok(())
+    }
+    // Claiming XdndSelection while Button1 is down starts a compositor drag
+    // on rootless Xwayland. KWin consumes Escape itself. Keep X-to-X drags
+    // cancellable in GPUI until release, and enter the native bridge only
+    // when the pointer stays outside both our window and an X recipient.
+    fn wait_for_target(&mut self, pointer: &x::QueryPointerReply) -> XResult<bool> {
+        let point = (pointer.root_x, pointer.root_y, pointer.child);
+        if self.drag.as_ref().unwrap().point != Some(point) {
+            let geo = self.conn.get_geometry(self.main)?;
+            let local = self
+                .conn
+                .translate_coordinates(self.root, self.main, point.0, point.1)?
+                .reply()?;
+            let geo = geo.reply()?;
+            let mine = (0..i32::from(geo.width)).contains(&i32::from(local.dst_x))
+                && (0..i32::from(geo.height)).contains(&i32::from(local.dst_y));
+            let native = !mine && self.destination(pointer.child)?.window == NONE;
+            let out = self.drag.as_mut().unwrap();
+            out.point = Some(point);
+            out.moved = Instant::now();
+            if native {
+                out.native_since.get_or_insert(out.moved);
+            } else {
+                out.native_since = None;
+            }
+        }
+        Ok(self
+            .drag
+            .as_ref()
+            .unwrap()
+            .native_since
+            .is_none_or(|t| t.elapsed() < Duration::from_millis(36)))
+    }
+    fn position(&mut self, dest: Destination, point: (i16, i16, u32)) -> XResult<()> {
+        let xy = ((point.0 as u16 as u32) << 16) | (point.1 as u16 as u32);
+        self.send_to(
+            dest.window,
+            dest.proxy,
+            self.atoms.XdndPosition,
+            [self.proxy, 0, xy, CURRENT_TIME, self.atoms.XdndActionCopy],
+        )?;
+        self.drag.as_mut().unwrap().sent = Instant::now();
+        Ok(())
+    }
+    fn drop_if_accepted(&mut self) -> XResult<()> {
+        let current = self.drag.as_ref().unwrap();
+        if !current.dropped && current.accepted {
+            let dest = current.dest;
+            self.send_to(
+                dest.window,
+                dest.proxy,
+                self.atoms.XdndDrop,
+                [self.proxy, 0, CURRENT_TIME, 0, 0],
+            )?;
+            self.drag.as_mut().unwrap().dropped = true;
+        }
+        Ok(())
+    }
     fn step(&mut self) -> XResult<()> {
         let current = self.drag.as_ref().unwrap();
-        if let Some(t) = current.released
-            && (t.elapsed() > TIMEOUT
-                || !current.dropped && t.elapsed() > Duration::from_millis(400))
-        {
+        if let Some(t) = current.released {
+            // The pointer may already be over another window while we wait
+            // for Status / Finished. Never retarget after button release.
+            if t.elapsed() > TIMEOUT || !current.dropped && t.elapsed() > Duration::from_millis(400)
+            {
+                self.end_drag(false);
+            } else {
+                self.drop_if_accepted()?;
+            }
+            return Ok(());
+        }
+        if current.moved.elapsed() > Duration::from_secs(120) {
             self.end_drag(false);
             return Ok(());
         }
-        if current.dropped {
-            return Ok(());
-        }
         let pointer = self.conn.query_pointer(self.root)?.reply()?;
-        let mut previous = current.dest;
-        let position = (pointer.root_x, pointer.root_y);
+        let point = (pointer.root_x, pointer.root_y, pointer.child);
         let pressed = pointer.mask.contains(x::KeyButMask::BUTTON1);
-        if !pressed && self.drag.as_ref().unwrap().released.is_none() {
-            self.drag.as_mut().unwrap().released = Some(Instant::now());
+        if !current.claimed {
+            let stamp = current.offer.time;
+            if pressed && self.wait_for_target(&pointer)? {
+                return Ok(());
+            }
+            self.claim_drag(stamp)?;
+            let out = self.drag.as_mut().unwrap();
+            out.claimed = true;
+            out.point = None;
+            if pressed {
+                return Ok(());
+            }
+            out.native_since = None;
         }
-        if self.drag.as_ref().unwrap().point != Some(position) {
+        let current = self.drag.as_ref().unwrap();
+        // On release KWin can immediately report the underlying child
+        // instead of its Xdnd proxy, without the pointer ever moving.
+        let unchanged_bridge = !pressed
+            && current.native_since.is_some()
+            && current.dest.window != NONE
+            && current
+                .point
+                .is_some_and(|(x, y, _)| (x, y) == (point.0, point.1));
+        if !unchanged_bridge && current.point != Some(point) {
             let dest = self.destination(pointer.child)?;
             let a = &self.atoms;
+            let previous = current.dest;
             if previous != dest {
+                // If we crossed empty space and already started a native
+                // drag, Escape may have been consumed by the compositor.
+                // Never route a late release to an ordinary managed X app.
+                if dest.window != NONE
+                    && current.native_since.is_some()
+                    && !self
+                        .get_numbers(dest.window, a.WM_STATE, a.WM_STATE)?
+                        .is_empty()
+                {
+                    self.end_drag(false);
+                    return Ok(());
+                }
                 if previous.window != NONE {
                     self.send_to(
                         previous.window,
@@ -696,6 +895,11 @@ impl State {
                         [self.proxy, 0, 0, 0, 0],
                     )?;
                 }
+                let out = self.drag.as_mut().unwrap();
+                out.dest = dest;
+                out.accepted = false;
+                self.watch(previous.window)?;
+                self.watch(dest.window)?;
                 if dest.window != NONE {
                     self.send_to(
                         dest.window,
@@ -704,39 +908,41 @@ impl State {
                         [self.proxy, dest.version << 24, a.Uri, 0, 0],
                     )?;
                 }
-                previous = dest;
-                let out = self.drag.as_mut().unwrap();
-                out.dest = dest;
-                out.accepted = false;
             }
             if dest.window != NONE {
-                let xy = ((position.0 as u16 as u32) << 16) | (position.1 as u16 as u32);
-                self.send_to(
-                    dest.window,
-                    dest.proxy,
-                    a.XdndPosition,
-                    [self.proxy, 0, xy, CURRENT_TIME, a.XdndActionCopy],
-                )?;
+                self.position(dest, point)?;
             }
-            self.drag.as_mut().unwrap().point = Some(position);
+            let out = self.drag.as_mut().unwrap();
+            out.point = Some(point);
+            out.moved = Instant::now();
+        } else if !current.accepted
+            && current.dest.window != NONE
+            && current.native_since.is_some()
+            && current.moved.elapsed() < Duration::from_millis(500)
+            && current.sent.elapsed() >= Duration::from_millis(16)
+        {
+            // The compositor can answer the first Position before the
+            // native target has selected Copy. Re-query while stationary.
+            self.position(current.dest, point)?;
         }
         if !pressed {
-            if previous.window == NONE {
+            let out = self.drag.as_mut().unwrap();
+            if out.dest.window == NONE {
                 self.end_drag(false);
-            } else if self.drag.as_ref().unwrap().accepted {
-                self.send_to(
-                    previous.window,
-                    previous.proxy,
-                    self.atoms.XdndDrop,
-                    [self.proxy, 0, CURRENT_TIME, 0, 0],
-                )?;
-                self.drag.as_mut().unwrap().dropped = true;
+            } else {
+                out.released = Some(Instant::now());
+                self.drop_if_accepted()?;
             }
         }
         Ok(())
     }
     fn end_drag(&mut self, ok: bool) {
         if let Some(d) = self.drag.take() {
+            let _ = self.watch(d.dest.window);
+            if !d.claimed {
+                self.emit(Event::Lost(d.offer.id, false));
+                return;
+            }
             if !d.dropped && d.dest.window != NONE {
                 let _ = self.send_to(
                     d.dest.window,
@@ -801,9 +1007,28 @@ impl State {
             XEvent::PropertyNotify(e)
                 if e.window == self.proxy
                     && e.atom == a.TABA_URI
-                    && self.read.as_ref().is_some_and(|r| r.incremental) =>
+                    && self.read.as_ref().is_some_and(|r| r.minimum.is_some()) =>
             {
                 self.received(false)?
+            }
+            XEvent::PropertyNotify(e) if e.window == self.main && e.atom == a.XDND_DATA => {
+                if self.direct_data().is_err() {
+                    self.direct_error(unavailable());
+                }
+            }
+            XEvent::XfixesSelectionNotify(notice)
+                if notice.selection == a.XdndSelection && notice.owner != NONE =>
+            {
+                self.forget_direct();
+            }
+            XEvent::UnmapNotify(x::UnmapNotifyEvent { window, .. })
+            | XEvent::DestroyNotify(x::DestroyNotifyEvent { window, .. })
+                if self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.dest.window == window && !d.dropped) =>
+            {
+                self.end_drag(false);
             }
             XEvent::ClientMessage(e) => self.incoming(e)?,
             _ => (),

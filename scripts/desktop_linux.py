@@ -4,7 +4,9 @@ XTEST talks only to a new authenticated Xwayland inside isolated-kde.sh
 or a separate Xvfb for synthetic package screenshots. The 'x11' route
 uses the test X server directly. Otherwise it hosts a monitor for another
 KWin. 'wayland' clients have no DISPLAY. 'xwayland' clients use that
-KWin's private rootless X server and have no WAYLAND_DISPLAY.
+KWin's private rootless X server and have no WAYLAND_DISPLAY. The mixed
+routes name Taba's backend first and Dolphin's second. Only KWin connects
+the two desktops' selections and drag protocols.
 """
 import json
 import os
@@ -63,7 +65,7 @@ class Desktop:
             assert parent.parent == Path('/tmp') and parent.name.startswith('taba-kde.')
             assert Path(os.environ['WAYLAND_DISPLAY']) == parent / 'run/taba-virtual'
             assert not os.getenv('DISPLAY') and not os.getenv('WAYLAND_SOCKET')
-            assert backend in ('wayland', 'x11', 'xwayland')
+            assert backend in ('wayland', 'x11', 'xwayland', 'xwayland-native', 'native-xwayland')
         os.umask(0o077)
         self.exe = Path(exe).resolve(strict=True)
         self.out = Path(out).resolve()
@@ -74,7 +76,8 @@ class Desktop:
         self.work.mkdir()
         # On a nested monitor KWin handles focus and draws the title bars.
         self.wayland = backend != 'x11'
-        self.rootless = backend == 'xwayland'
+        self.rootless = 'xwayland' in backend
+        self.dolphin_env = None
         self.backend = backend
         self.trace = self.home / 'probe'
         self.server_log = self.home / 'server'
@@ -173,7 +176,7 @@ class Desktop:
                     '--height', '1000', '--no-lockscreen']
             if self.rootless:
                 script = self.home/'monitor'
-                script.write_text('#!/bin/sh\nprintf "%s\\n" "$DISPLAY" "$XAUTHORITY" > "$HOME/server-pair"\n')
+                script.write_text('#!/bin/sh\nprintf "%s\\n" "$DISPLAY" "$XAUTHORITY" "$WAYLAND_DISPLAY" > "$HOME/server-pair"\n')
                 script.chmod(0o700)
                 # Let the wrapper allocate the rootless pair, including its
                 # own MIT cookie. Never fall back to the outer X11 monitor.
@@ -196,13 +199,19 @@ class Desktop:
             if self.rootless:
                 pair = self.home/'server-pair'
                 wait(lambda: pair.is_file() and pair.stat().st_size, 'isolated Xwayland')
-                display_name, cookie_path = pair.read_text().splitlines()
+                display_name, cookie_path, socket_name = pair.read_text().splitlines()
                 assert display_name.startswith(':') and display_name != self.name
                 assert Path(cookie_path).resolve(strict=True).is_relative_to(self.home)
-                self.env.update(DISPLAY=display_name, XAUTHORITY=cookie_path, QT_QPA_PLATFORM='xcb')
+                native = (self.home/'run'/socket_name).resolve(strict=True)
+                assert native.is_relative_to(self.home/'run') and native.is_socket()
+                xenv = dict(self.env, DISPLAY=display_name, XAUTHORITY=cookie_path, QT_QPA_PLATFORM='xcb')
+                wenv = dict(self.env, WAYLAND_DISPLAY=str(native), QT_QPA_PLATFORM='wayland')
+                assert 'WAYLAND_DISPLAY' not in xenv and 'DISPLAY' not in wenv
+                self.env = wenv if self.backend == 'native-xwayland' else xenv
+                self.dolphin_env = wenv if self.backend == 'xwayland-native' else xenv
         else:
             self.env.update(DISPLAY=self.name, XAUTHORITY=str(auth))
-        self.run('dbus-update-activation-environment', 'WAYLAND_DISPLAY' if self.backend == 'wayland' else 'DISPLAY',
+        self.run('dbus-update-activation-environment', 'WAYLAND_DISPLAY' if 'WAYLAND_DISPLAY' in self.env else 'DISPLAY',
                  'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'QT_QPA_PLATFORM')
 
     def windows(self):
@@ -327,7 +336,7 @@ class Desktop:
             raise
 
     def dolphin(self, path):
-        self.manager = self.spawn(['dolphin', '--new-window', str(path)])
+        self.manager = self.spawn(['dolphin', '--new-window', str(path)], env=self.dolphin_env or self.env)
         time.sleep(1.6)
         if self.wayland:
             self.frame("viewport=990x", kind="layout")

@@ -222,7 +222,7 @@ impl Ui {
                 .text(if success {
                     "transfer.dropped"
                 } else {
-                    "error.cancelled"
+                    "transfer.interrupted"
                 })
                 .into();
         }

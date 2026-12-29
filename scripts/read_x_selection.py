@@ -1,0 +1,74 @@
+"""Read only verify_dolphin.py's synthetic selection on its private X server."""
+import os
+from pathlib import Path
+from zipfile import ZipFile
+
+from Xlib import X, display
+
+
+def private_display():
+    home = Path.home().resolve(strict=True)
+    assert os.environ['TABA_VIRTUAL_KWIN'] == '1'
+    assert home.name == 'clients' and home.parent.parent == Path('/tmp')
+    assert home.parent.name.startswith('taba-kde.') and not os.getenv('WAYLAND_DISPLAY')
+    cookie = Path(os.environ['XAUTHORITY']).resolve(strict=True)
+    assert cookie.is_relative_to(home)
+    if cookie != home/'authority':
+        name, path, _ = (home/'server-pair').read_text().splitlines()
+        assert name == os.environ['DISPLAY'] and cookie == Path(path).resolve(strict=True)
+    root, = (home/'run/taba/transfers').glob('send-*/files')
+    with ZipFile(home/'work/outer.zip') as z:
+        assert len(z.namelist()) == 1024
+        expected = b''.join(((root/name).as_uri() + '\r\n').encode() for name in z.namelist())
+    return display.Display(), expected
+
+
+def read():
+    window.convert_selection(clipboard, uri, prop, X.CurrentTime)
+    conn.flush()
+    event = conn.next_event()
+    while event.type != X.SelectionNotify:
+        event = conn.next_event()
+    assert event.property == prop
+    header = window.get_full_property(prop, X.AnyPropertyType)
+    assert header.property_type == incr and header.format == 32 and len(header.value) == 1
+    assert header.value[0] <= len(wanted)
+    # Each delete acknowledges just our own request, on this private window.
+    window.delete_property(prop)
+    conn.flush()
+    offset = 0
+    while True:
+        event = conn.next_event()
+        if event.type != X.PropertyNotify or event.state != X.PropertyNewValue or event.atom != prop:
+            continue
+        block = window.get_full_property(prop, X.AnyPropertyType)
+        assert block.format == 8 and block.property_type == uri
+        window.delete_property(prop)
+        conn.flush()
+        if not block.value:
+            break
+        end = offset + len(block.value)
+        assert bytes(block.value) == wanted[offset:end], ('selection mismatch', offset, end)
+        offset = end
+    assert offset == len(wanted)
+
+
+if __name__ == '__main__':
+    conn, wanted = private_display()
+    clipboard = conn.intern_atom('CLIPBOARD')
+    uri = conn.intern_atom('text/uri-list')
+    prop = conn.intern_atom('TABA_TEST_TRANSFER')
+    incr = conn.intern_atom('INCR')
+    window = conn.screen().root.create_window(
+        0, 0, 1, 1, 0, 0, X.InputOnly, X.CopyFromParent, event_mask=X.PropertyChangeMask)
+    try:
+        for attempt in range(50):
+            try:
+                read()
+            except AssertionError:
+                print('mismatch on clipboard read', attempt+1, flush=True)
+                raise
+    finally:
+        window.destroy()
+        conn.close()
+    print('50 exact incremental clipboard reads of', len(wanted), 'bytes', flush=True)
