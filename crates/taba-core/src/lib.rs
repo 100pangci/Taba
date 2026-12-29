@@ -7,6 +7,7 @@ mod model;
 mod paths;
 mod rar_group;
 mod salvage;
+pub mod transfer;
 pub use salvage::{SalvageItem, SalvageStatus, salvage};
 mod stage;
 mod task;

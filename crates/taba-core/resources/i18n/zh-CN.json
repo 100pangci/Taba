@@ -1198,5 +1198,10 @@
   "update.success": "已更新原包并读回验证",
   "update.prompt": "选择磁盘文件或目录。下一步预览写入范围和同名替换。",
   "update.input": "磁盘来源",
-  "update.scope": "写入 {count} 项，其中替换 {replace} 项。确认后更新最外层包。"
+  "update.scope": "写入 {count} 项，其中替换 {replace} 项。确认后更新最外层包。",
+  "transfer.limit": "传输数量或大小超过限制，请分批选择或直接提取",
+  "transfer.invalid": "仅接受完整的本地文件列表，不接受远端地址、链接或特殊文件",
+  "transfer.empty": "剪贴板没有可用的本地文件",
+  "transfer.overlap": "所选来源重复、包含彼此或重名无法区分，请分别加入",
+  "transfer.prepare": "正在准备传输文件"
 }

@@ -1,0 +1,501 @@
+//! Files offered to the desktop must survive navigation and asynchronous
+//! readers. A cooperating process pins the set with an advisory file lock.
+//! After release a grace period covers readers such as KIO. A crashed process
+//! cannot leave a permanent lock. Never reap a changed or unrecognized tree.
+use super::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    fs::{self, File},
+    io::Read,
+    sync::{Arc, Weak, mpsc},
+    time::{Duration, SystemTime},
+};
+
+const MAX_SETS: usize = 32;
+const CAPACITY: u64 = 8 * 1024 * 1024 * 1024;
+const GRACE: Duration = Duration::from_secs(20 * 60);
+const DATA: &str = "files";
+const LEASE: &str = "lease";
+const RECORD: &str = "record";
+const PREFIX: &str = "send-";
+
+fn cache() -> Result<PathBuf> {
+    let absolute = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(target_os = "linux")]
+    let root = absolute("XDG_RUNTIME_DIR")
+        .or_else(|| absolute("XDG_CACHE_HOME"))
+        .or_else(|| absolute("HOME").map(|p| p.join(".cache")));
+    #[cfg(not(target_os = "linux"))]
+    let root = absolute("LOCALAPPDATA");
+    Ok(root
+        .ok_or_else(|| Error::option("service.state"))?
+        .join("taba/transfers"))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    owner: u128,
+    bytes: u64,
+    // Digest of relative names, identities, sizes and change times. The
+    // contents are already checked by the unpacker. Do not duplicate them.
+    tree: Option<[u8; 32]>,
+}
+
+fn fingerprint(root: &Path, c: &Control) -> Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut todo = vec![root.to_owned()];
+    let mut budget = IndexBudget::default();
+    while let Some(p) = todo.pop() {
+        c.check()?;
+        let name = p
+            .strip_prefix(root)
+            .map_err(|_| invalid())?
+            .as_os_str()
+            .as_encoded_bytes();
+        budget.charge(name.len())?;
+        let (metadata, s) = stamped_metadata(&p)?;
+        if reparse(&metadata) || !(metadata.is_file() || metadata.is_dir()) {
+            return Err(invalid());
+        }
+        digest.update((name.len() as u64).to_be_bytes());
+        digest.update(name);
+        digest.update(serde_json::to_vec(&s).map_err(|_| invalid())?);
+        if metadata.is_dir() {
+            let _guard = DirGuard::take(&p, false)?;
+            let mut children = Vec::new();
+            for item in fs::read_dir(&p)? {
+                c.check()?;
+                children.push(item?.path());
+            }
+            children.sort_unstable();
+            todo.extend(children);
+        }
+    }
+    Ok(digest.finalize().into())
+}
+fn save(path: &Path, r: &Record, previous: Option<&Stamp>) -> Result<()> {
+    save_sidecar(
+        path,
+        previous,
+        &serde_json::to_vec(r).map_err(|_| invalid())?,
+    )
+}
+fn read(folder: &Path) -> Result<Record> {
+    let path = folder.join(RECORD);
+    let mut buf = Vec::new();
+    let version = stamp(&path)?;
+    open_snapshot(&path, &version)?
+        .take(4097)
+        .read_to_end(&mut buf)?;
+    let r: Record = serde_json::from_slice(&buf).map_err(|_| invalid())?;
+    if buf.len() > 4096 || r.owner != stamp(folder)?.id {
+        return Err(invalid());
+    }
+    Ok(r)
+}
+
+fn reap(folder: &Path, record: &Record, age: Duration, c: &Control) -> Result<bool> {
+    let lease = folder.join(LEASE);
+    let s = stamp(&lease)?;
+    let file = open_snapshot(&lease, &s)?;
+    if file.try_lock().is_err() || file.metadata()?.modified()?.elapsed().unwrap_or_default() < age
+    {
+        return Ok(false);
+    }
+    let current = read(folder)?;
+    if current.tree != record.tree || current.owner != record.owner || stamp(&lease)? != s {
+        return Ok(false);
+    }
+    let data = folder.join(DATA);
+    if let Some(expected) = current.tree {
+        if fingerprint(&data, c)? != expected {
+            return Ok(false);
+        }
+        for item in fs::read_dir(folder)? {
+            let name = item?.file_name();
+            if name != RECORD && name != DATA && name != LEASE {
+                return Ok(false);
+            }
+        }
+    }
+    // An interrupted preparation has never been advertised. Everything in
+    // that private tree was generated from the untouched source archive.
+    c.check()?;
+    drop(file);
+    if stamp(folder)?.id != record.owner {
+        return Ok(false);
+    }
+    fs::remove_dir_all(folder)?;
+    Ok(true)
+}
+
+fn inventory(root: &Path, age: Duration, c: &Control) -> Result<(usize, u64)> {
+    let (mut count, mut bytes) = (0usize, 0u64);
+    for entry in fs::read_dir(root)? {
+        c.check()?;
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|s| {
+            s.strip_prefix(PREFIX).is_some_and(|tail| {
+                tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        }) {
+            continue;
+        }
+        let folder = entry.path();
+        let _guard = edit::private(&folder, false)?;
+        let Ok(r) = read(&folder) else {
+            count += 1;
+            continue;
+        };
+        drop(_guard);
+        if !reap(&folder, &r, age, c).unwrap_or(false) {
+            count += 1;
+            bytes = bytes.saturating_add(r.bytes);
+        }
+    }
+    c.check()?;
+    Ok((count, bytes))
+}
+
+struct Pin {
+    file: File,
+    _budget: Option<stage::Reservation>,
+}
+/// Immutable set for a file-list selection or copy-only native drag.
+/// The system gets only the selected relative roots, never the parent cache.
+pub struct FileSet {
+    paths: Vec<PathBuf>,
+    pin: Option<Pin>,
+}
+impl FileSet {
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+    pub fn staged(&self) -> bool {
+        self.pin.is_some()
+    }
+    pub fn local(paths: Vec<PathBuf>, c: &Control) -> Result<Self> {
+        let input = Incoming::read(paths, c)?;
+        Ok(Self {
+            paths: input.paths,
+            pin: None,
+        })
+    }
+    pub fn prepare(
+        a: &Archive,
+        selection: &Selection,
+        password: Option<&str>,
+        c: &Control,
+    ) -> Result<Self> {
+        Self::prepare_at(&cache()?, a, selection, password, c)
+    }
+    fn prepare_at(
+        root: &Path,
+        a: &Archive,
+        s: &Selection,
+        password: Option<&str>,
+        c: &Control,
+    ) -> Result<Self> {
+        if s.entries.is_empty() {
+            return Err(Error::option("create.source"));
+        }
+        c.begin("stage.mapping", None)?;
+        a.check_source_with(c)?;
+        let mapping = extract::map_with_control(a, s, Some(c))?;
+        let mut roots = Vec::new();
+        let mut names = HashSet::new();
+        let mut ids = Vec::new();
+        let mut total = Some(0u64);
+        for item in &mapping {
+            c.check()?;
+            let e = &a.entries[item.index as usize];
+            if password.is_none() && (e.encrypted || a.header_encrypted) {
+                return Err(Error::msg(Code::PasswordRequired, "extract.password").at(&a.path));
+            }
+            if !e.dir() {
+                ids.push(e.index);
+                total = match (total, e.size) {
+                    (Some(n), Some(size)) => Some(n.checked_add(size).ok_or_else(limit)?),
+                    _ => None,
+                };
+            }
+            let name = item.output.split('/').next().ok_or_else(invalid)?;
+            if names.insert(name) {
+                roots.push(name.to_owned());
+            }
+        }
+        if roots.is_empty() || roots.len() > MAX_FILES {
+            return Err(limit());
+        }
+        let _guard = edit::private(root, true)?;
+        let collection = lock_sidecar(&root.join("active"), c)?;
+        let (count, bytes) = inventory(root, GRACE, c)?;
+        if count >= MAX_SETS || bytes >= CAPACITY || total.is_some_and(|v| v > CAPACITY - bytes) {
+            return Err(limit());
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(PREFIX).rand_bytes(16);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let temp = builder.tempdir_in(root)?;
+        let _dir = edit::private(temp.path(), false)?;
+        let file = File::create_new(temp.path().join(LEASE))?;
+        file.try_lock().map_err(|_| invalid())?;
+        let mut record = Record {
+            owner: stamp(temp.path())?.id,
+            bytes: total.unwrap_or(CAPACITY - bytes),
+            tree: None,
+        };
+        let path = temp.path().join(RECORD);
+        save(&path, &record, None)?;
+        let revision = stamp(&path)?;
+        drop(collection);
+        let data = temp.path().join(DATA);
+        let _data = DirGuard::take(&data, true)?;
+        let budget = Stage::scratch(temp.path(), |stage| {
+            stage.reserve_within(total, CAPACITY - bytes)?;
+            extract::unpack(a, &ids, stage, password, c)?;
+            let mut actual = 0u64;
+            c.begin("transfer.prepare", Some(mapping.len() as u64))?;
+            for (i, m) in mapping.iter().enumerate() {
+                c.check()?;
+                let entry = &a.entries[m.index as usize];
+                let dest = data.join(relative(&m.output)?);
+                if entry.dir() {
+                    DirGuard::take(&dest, true)?;
+                } else {
+                    let src = stage.path().join(m.index.to_string());
+                    actual = actual.checked_add(stamp(&src)?.size).ok_or_else(limit)?;
+                    let guard = DirGuard::take(dest.parent().ok_or_else(invalid)?, true)?;
+                    stage.publish_to(&src, &dest, Some(&guard))?;
+                }
+                if i.is_multiple_of(64) {
+                    c.update(|p| {
+                        p.done = i as u64;
+                        p.items = i as u64;
+                    })?;
+                }
+            }
+            stage.measured(actual)?;
+            record.bytes = actual;
+            Ok(stage.retain_budget())
+        })?;
+        record.tree = Some(fingerprint(&data, c)?);
+        let paths = roots.into_iter().map(|s| data.join(s)).collect::<Vec<_>>();
+        #[cfg(target_os = "linux")]
+        write_uris(&paths)?;
+        a.check_source_with(c)?;
+        save(&path, &record, Some(&revision))?;
+        file.set_modified(SystemTime::now())?;
+        c.check()?;
+        let _ = temp.keep();
+        Ok(Self {
+            paths,
+            pin: Some(Pin {
+                file,
+                _budget: budget,
+            }),
+        })
+    }
+}
+
+/// One bounded, low-frequency sweep for all offers made by this desktop.
+/// Shutdown only drops the sender. It never waits on a slow mount.
+pub struct Sweeper {
+    tx: mpsc::Sender<Weak<FileSet>>,
+    cancel: Control,
+}
+impl Sweeper {
+    pub fn start() -> Self {
+        let (tx, rx) = mpsc::channel::<Weak<FileSet>>();
+        let cancel = Control::default();
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            let Ok(root) = cache() else {
+                return;
+            };
+            let mut live = Vec::<Weak<FileSet>>::new();
+            loop {
+                if c.check().is_err() {
+                    break;
+                }
+                live.retain(|weak| {
+                    let Some(set) = weak.upgrade() else {
+                        return false;
+                    };
+                    if let Some(p) = &set.pin {
+                        let _ = p.file.set_modified(SystemTime::now());
+                    }
+                    true
+                });
+                if root.is_dir()
+                    && let Ok(_guard) = edit::private(&root, false)
+                    && let Ok(_lock) = lock_sidecar(&root.join("active"), &c)
+                {
+                    let _ = inventory(&root, GRACE, &c);
+                }
+                match rx.recv_timeout(Duration::from_secs(45)) {
+                    Ok(weak) => live.push(weak),
+                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        Self { tx, cancel }
+    }
+    pub fn track(&self, offer: &Arc<FileSet>) {
+        if offer.staged() {
+            let _ = self.tx.send(Arc::downgrade(offer));
+        }
+    }
+}
+impl Drop for Sweeper {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn setup() -> tempfile::TempDir {
+        #[cfg(windows)]
+        {
+            static START: std::sync::Once = std::sync::Once::new();
+            START.call_once(|| {
+                let dll = backend_path();
+                fs::create_dir_all(dll.parent().unwrap()).unwrap();
+                if !dll.exists() {
+                    fs::copy("../../engine/7z.dll", dll).unwrap();
+                }
+            });
+        }
+        tempfile::tempdir().unwrap()
+    }
+    #[test]
+    fn transfers_preserve_relative_roots_pin_the_copy_and_clean_after_release() {
+        let temp = setup();
+        let dir = temp.path();
+        let one = dir.join("first/取消 %.txt");
+        let two = dir.join("second/取消 %.txt");
+        let tree = dir.join("tree");
+        let empty = tree.join("empty");
+        for dest in [one.parent().unwrap(), two.parent().unwrap(), &empty] {
+            fs::create_dir_all(dest).unwrap();
+        }
+        fs::write(&one, b"1").unwrap();
+        fs::write(&two, b"2").unwrap();
+        fs::write(one.parent().unwrap().join("not selected"), b"sibling").unwrap();
+        fs::write(tree.join("#.txt"), b"Z").unwrap();
+        let incoming = Incoming::read(
+            vec![one.clone(), two.clone(), tree.clone()],
+            &Control::default(),
+        )
+        .unwrap();
+        assert!(incoming.grouped());
+        let root = dir.join("cache");
+        for format in [Format::Zip, Format::Seven] {
+            let archive = dir.join(format!("input.{}", format.extension()));
+            incoming
+                .create(
+                    &archive,
+                    &CreateOptions {
+                        format,
+                        ..Default::default()
+                    },
+                    None,
+                    &Control::default(),
+                    |_| Ok(()),
+                )
+                .unwrap();
+            let c = Control::default();
+            let a = list(&archive, None, &c).unwrap();
+            assert!(!a.entries.iter().any(|e| e.path.contains("not selected")));
+            let select = Selection {
+                base: String::new(),
+                entries: vec!["first/取消 %.txt".into(), "tree".into()],
+            };
+            let set = FileSet::prepare_at(&root, &a, &select, None, &c).unwrap();
+            assert_eq!(set.paths().len(), 2);
+            let parent = set.paths()[0].parent().unwrap();
+            assert_eq!(fs::read(parent.join("first/取消 %.txt")).unwrap(), b"1");
+            assert_eq!(fs::read(parent.join("tree/#.txt")).unwrap(), b"Z");
+            assert!(parent.join("tree/empty").is_dir());
+            assert!(!parent.join("second").exists());
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (1, 2));
+            assert_eq!(fs::read(parent.join("tree/#.txt")).unwrap(), b"Z");
+            let original = parent.to_owned();
+            drop(set);
+            assert_eq!(inventory(&root, GRACE, &c).unwrap(), (1, 2));
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
+            assert!(!original.exists());
+            let mut only = select.clone();
+            only.entries = vec!["tree/empty".into()];
+            let set = FileSet::prepare_at(&root, &a, &only, None, &c).unwrap();
+            assert!(set.paths()[0].join("empty").is_dir());
+            assert!(!set.paths()[0].join("#.txt").exists());
+            drop(set);
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
+            assert!(FileSet::prepare_at(&root, &a, &Selection::all(), None, &c).is_err());
+            let abort = Control::default();
+            abort.cancel();
+            assert!(FileSet::prepare_at(&root, &a, &select, None, &abort).is_err());
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
+        }
+        fs::write(&one, b"replacement").unwrap();
+        assert!(incoming.verify(&Control::default()).is_err());
+        assert!(Incoming::read(vec![tree, empty], &Control::default()).is_err());
+    }
+
+    #[test]
+    fn interrupted_session_never_reaps_unrecognized_changes() {
+        let temp = setup();
+        let root = temp.path().join("cache");
+        let c = Control::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/打印机驱动.zip");
+        let a = list(&path, None, &c).unwrap();
+        let select = Selection {
+            base: "Drivers/x64".into(),
+            entries: vec!["说明.txt".into()],
+        };
+        let set = FileSet::prepare_at(&root, &a, &select, None, &c).unwrap();
+        let copy = set.paths()[0].clone();
+        drop(set);
+        fs::write(&copy, b"changed externally").unwrap();
+        assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap().0, 1);
+        assert_eq!(fs::read(copy).unwrap(), b"changed externally");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reject_link_socket_and_replaced_parent_at_check() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+        let temp = setup();
+        let folder = temp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("file");
+        fs::write(&file, b"original").unwrap();
+        let link = temp.path().join("link");
+        symlink(&file, &link).unwrap();
+        let socket = temp.path().join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let c = Control::default();
+        for invalid in [socket, link] {
+            assert!(Incoming::read(vec![file.clone(), invalid], &c).is_err());
+        }
+        let input = Incoming::read(vec![file.clone()], &c).unwrap();
+        let moved = temp.path().join("moved");
+        fs::rename(&folder, &moved).unwrap();
+        symlink(moved, &folder).unwrap();
+        assert!(input.verify(&c).is_err());
+    }
+}

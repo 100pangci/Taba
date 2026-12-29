@@ -28,14 +28,23 @@ pub fn suggested_name(sources: &[PathBuf], single_directory: bool, format: Forma
     format!("{stem}.{}", format.extension())
 }
 pub(crate) fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
-    if paths.is_empty() {
+    gather_named(paths, None, output, c)
+}
+pub(crate) fn gather_named(
+    paths: &[PathBuf],
+    names: Option<&[String]>,
+    output: &Path,
+    c: &Control,
+) -> Result<Vec<FileItem>> {
+    if paths.is_empty() || names.is_some_and(|labels| labels.len() != paths.len()) {
         return Err(Error::option("create.source"));
     }
     let mut seen = HashMap::new();
     let mut files = Vec::new();
     let mut budget = IndexBudget::default();
     let mut stack = Vec::new();
-    for p in paths.iter().rev() {
+    for (i, p) in paths.iter().enumerate().rev() {
+        c.check()?;
         let p = normal(p)?;
         let leaf = p
             .file_name()
@@ -52,7 +61,9 @@ pub(crate) fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Ve
         for ancestor in p.parent().unwrap().ancestors() {
             Stage::reject_source(ancestor)?;
         }
-        stack.push((p, leaf))
+        let name = names.map_or(leaf, |labels| labels[i].clone());
+        relative(&name)?;
+        stack.push((p, name))
     }
     while let Some((disk, path)) = stack.pop() {
         IndexBudget::path_depth(&path)?;
@@ -249,6 +260,17 @@ pub fn create_guarded(
     expected_rar: Option<&Path>,
     verify: impl Fn(&Control) -> Result<()>,
 ) -> Result<Report> {
+    create_named(output, sources, opts, c, expected_rar, None, verify)
+}
+pub(crate) fn create_named(
+    output: &Path,
+    sources: &[PathBuf],
+    opts: &CreateOptions,
+    c: &Control,
+    expected_rar: Option<&Path>,
+    names: Option<&[String]>,
+    verify: impl Fn(&Control) -> Result<()>,
+) -> Result<Report> {
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = expected_rar;
     let mut out = normal(output)?;
@@ -271,7 +293,10 @@ pub fn create_guarded(
         check_new_name(&out, opts.volume.is_some(), c)?;
     }
     c.begin("stage.prepare", None)?;
-    let files = gather(sources, &out, c)?;
+    let files = match names {
+        Some(_) => gather_named(sources, names, &out, c)?,
+        None => gather(sources, &out, c)?,
+    };
     verify(c)?;
     let total = files.iter().map(|v| v.size).fold(0u64, u64::saturating_add);
     if total == 0 && opts.password.is_some() && !opts.encrypt_names {

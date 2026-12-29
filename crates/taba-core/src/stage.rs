@@ -38,12 +38,12 @@ pub(crate) struct Stage {
 /// a preview or a background reader never double-counts that stage.
 const MAX_TEMP: u64 = 8 * 1024 * 1024 * 1024;
 static RESERVED: Mutex<(u64, usize)> = Mutex::new((0, 0));
-struct Reservation(u64);
+pub(crate) struct Reservation(u64);
 impl Reservation {
-    fn acquire(dir: &Path, known: Option<u64>) -> Result<Self> {
+    fn acquire(dir: &Path, known: Option<u64>, ceiling: u64) -> Result<Self> {
         let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
         let mut used = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
-        let limit = MAX_TEMP.min(free / 2).saturating_sub(used.0);
+        let limit = MAX_TEMP.min(free / 2).saturating_sub(used.0).min(ceiling);
         let need = known.unwrap_or(limit);
         if limit == 0 || need > limit || used.1 >= 64 {
             return Err(Error::localized(
@@ -68,11 +68,17 @@ impl Stage {
     /// Call before handing the limit to the SDK. It enforces this for both
     /// streamed writes and SetSize, including entries without a known size.
     pub(crate) fn reserve(&self, known: Option<u64>) -> Result<u64> {
+        self.reserve_within(known, MAX_TEMP)
+    }
+    pub(crate) fn retain_budget(&self) -> Option<Reservation> {
+        self.lease.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+    pub(crate) fn reserve_within(&self, known: Option<u64>, ceiling: u64) -> Result<u64> {
         let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(active) = lease.as_ref() {
             return Ok(active.0);
         }
-        let reservation = Reservation::acquire(&self.dir, known)?;
+        let reservation = Reservation::acquire(&self.dir, known, ceiling)?;
         let limit = reservation.0;
         *lease = Some(reservation);
         Ok(limit)

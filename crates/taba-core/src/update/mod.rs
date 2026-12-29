@@ -164,6 +164,15 @@ impl Change {
 
 impl UpdatePlan {
     pub fn append(a: &Archive, base: &str, paths: &[PathBuf], c: &Control) -> Result<Self> {
+        Self::append_named(a, base, paths, None, c)
+    }
+    pub(crate) fn append_named(
+        a: &Archive,
+        base: &str,
+        paths: &[PathBuf],
+        labels: Option<&[String]>,
+        c: &Control,
+    ) -> Result<Self> {
         a.writable(c)?;
         let base = if base.is_empty() {
             String::new()
@@ -195,7 +204,7 @@ impl UpdatePlan {
             return Err(Error::msg(Code::MissingEntry, "extract.base").at(base));
         }
         c.begin("stage.prepare", None)?;
-        let files = create::gather(paths, &a.path, c)?;
+        let files = create::gather_named(paths, labels, &a.path, c)?;
         let mut changes = Vec::new();
         let mut merged_dirs = Vec::new();
         for mut file in files {
@@ -203,6 +212,15 @@ impl UpdatePlan {
             file.path = join_entry(&base, &file.path);
             IndexBudget::path_depth(&file.path)?;
             budget.charge(file.path.len())?;
+            let mut prefix = parent_entry(&file.path);
+            while !prefix.is_empty() {
+                if let Some(&(old, dir, _)) = names.get(&key(prefix))
+                    && (!dir || old != prefix)
+                {
+                    return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(prefix));
+                }
+                prefix = parent_entry(prefix);
+            }
             let mut index = None;
             if let Some(&(old, dir, id)) = names.get(&key(&file.path)) {
                 if dir != file.dir || old != file.path {
