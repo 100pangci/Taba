@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess as sp
@@ -60,6 +61,16 @@ def change(name):
     tmp.replace(cfg)
 
 
+def glyphs(label):
+    # Capture just the selected rows' glyph column, before changing the
+    # application palette. Compare decoded pixels, not PNG metadata.
+    path = t.capture(label, f'52x350+32+{187 + 46 * t.wayland}')
+    pixels = t.run('magick' if shutil.which('magick') else 'convert',
+                   path, '-depth', '8', 'rgb:-')
+    assert len(pixels) == 52 * 350 * 3
+    return [pixels[i:i + 3] for i in range(0, len(pixels), 3)]
+
+
 def interrupted():
     events = {}
     t.key('Page_Down', 'Control_L+a')
@@ -76,9 +87,19 @@ def interrupted():
     t.frame('loading=true', 'marked=256', 'menu=None', offset=start)
     events['pending'] = time.time()
     first = progress()
+    t.move(900, 120)
+    settled(before['system'])
+    initial = glyphs('icons-before')
     for name in ['Papirus', 'breeze-dark', 'Papirus']:
         change(name)
     switched = settled(before['system'] + 1)
+    updated = glyphs('icons-after')
+    changed_rows = [sum(a != b for a, b in zip(initial[y:y+52], updated[y:y+52]))
+                    for y in range(0, len(initial), 52)]
+    # Require changes on multiple scanlines, not a cursor blink or a
+    # single dirty pixel. The row background must remain stationary.
+    assert sum(v >= 4 for v in changed_rows) >= 30 and max(changed_rows) < 36, (
+        sum(changed_rows), max(changed_rows))
     events['refreshed'] = time.time()
     t.key('F11', 'F12')
     t.frame('language=English', 'dark=true', 'loading=true', 'marked=256')
@@ -110,7 +131,7 @@ def interrupted():
     t.frame('marked=256', 'depth=0', 'focus=List')
     return dict(delayed_ms=round(duration * 1000, 1), events_ms={k: round((v - when) * 1000, 1)
                 for k, v in events.items()}, worker_bytes=[first, last], before=before, after=changed,
-                fallback=final, ignored_late_result=True)
+                fallback=final, icon_pixels_changed=sum(changed_rows), ignored_late_result=True)
 
 
 with lab.Desktop(*sys.argv[1:]) as t:
