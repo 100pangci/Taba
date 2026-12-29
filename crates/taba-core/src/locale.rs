@@ -78,13 +78,112 @@ fn platform_locale() -> String {
 fn platform_locale() -> String {
     String::new()
 }
-static LEGACY: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
-    ZH.iter()
-        .filter(|(id, text)| {
-            !id.starts_with("cli.") && !id.starts_with("compact.") && !text.contains('{')
-        })
-        .map(|(id, value)| (value.as_str(), id.as_str()))
-        .collect()
+// Only labels serialized by previous workers or retained in pre-ID
+// task history. New display code must pass an explicit ID.
+static HISTORY_LABELS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+    [
+        "cmd.Add",
+        "cmd.Delete",
+        "cmd.Extract",
+        "cmd.Find",
+        "cmd.Info",
+        "cmd.Preview",
+        "cmd.Test",
+        "discovery.absolute",
+        "discovery.changed",
+        "discovery.check",
+        "discovery.commands",
+        "discovery.engine",
+        "discovery.flood",
+        "discovery.managed",
+        "discovery.official",
+        "discovery.owner",
+        "discovery.readback",
+        "discovery.regular",
+        "discovery.reparse",
+        "discovery.sample",
+        "discovery.system",
+        "discovery.timeout",
+        "engine.busy",
+        "engine.changed",
+        "engine.checksum",
+        "engine.content",
+        "engine.dll",
+        "engine.filename",
+        "engine.group",
+        "engine.header",
+        "engine.incomplete",
+        "engine.io",
+        "engine.limit",
+        "engine.method",
+        "engine.missing",
+        "engine.options",
+        "engine.password",
+        "engine.platform",
+        "engine.signature",
+        "engine.so",
+        "engine.space",
+        "engine.unavailable",
+        "engine.volumes",
+        "engine.wrong",
+        "form.create_delete",
+        "form.find",
+        "form.repair",
+        "form.test",
+        "nav.open",
+        "phase.cancel",
+        "phase.commit",
+        "phase.conflict",
+        "phase.done",
+        "phase.error",
+        "phase.form",
+        "phase.partial",
+        "phase.password",
+        "phase.paused",
+        "phase.pausing",
+        "phase.running",
+        "phase.stopped",
+        "settings.engine_group",
+        "source.stage",
+        "stage.check",
+        "stage.compress",
+        "stage.copy",
+        "stage.copy_repair",
+        "stage.copy_rev",
+        "stage.copy_test",
+        "stage.delete",
+        "stage.deliver",
+        "stage.dir",
+        "stage.extract",
+        "stage.file",
+        "stage.index",
+        "stage.keep",
+        "stage.mapping",
+        "stage.original",
+        "stage.output",
+        "stage.prepare",
+        "stage.preview",
+        "stage.rar",
+        "stage.rar_copy",
+        "stage.rar_sources",
+        "stage.rar_test",
+        "stage.rebuild",
+        "stage.recheck",
+        "stage.repair",
+        "stage.repair_test",
+        "stage.rev_test",
+        "stage.sort",
+        "stage.split",
+        "stage.stream",
+        "stage.tar",
+        "stage.verify",
+        "task.batch",
+        "task.read",
+        "task.target_conflict",
+    ]
+    .into_iter()
+    .map(|id| (Language::Chinese.text(id), id))
+    .collect()
 });
 impl Language {
     pub fn resolve(self, locale: &str) -> Self {
@@ -128,10 +227,10 @@ impl Language {
     pub fn text(self, id: &str) -> &str {
         lookup(self.catalog(), id)
     }
-    /// Bridge for existing static labels. Never apply to editable fields or paths.
-    pub fn label(self, source: &str) -> &str {
+    /// For the phase and title columns of pre-ID task records only.
+    pub fn history_label(self, source: &str) -> &str {
         if self != Self::Chinese
-            && let Some(id) = LEGACY.get(source)
+            && let Some(id) = HISTORY_LABELS.get(source)
         {
             return self.text(id);
         }
@@ -156,28 +255,13 @@ impl Language {
         out.push_str(rest);
         out
     }
-    /// Clap help contains only static documentation. User input and JSON
-    /// diagnostics never pass through this adapter.
-    pub fn help(self, mut text: String) -> String {
-        if self != Self::Chinese {
-            let mut entries = ZH
-                .iter()
-                .filter(|(id, _)| id.starts_with("cli."))
-                .collect::<Vec<_>>();
-            entries.sort_by_key(|(_, s)| std::cmp::Reverse(s.len()));
-            for (id, source) in entries {
-                text = text.replace(source, self.text(id));
-            }
-        }
-        text
-    }
     /// Read the fixed portions of pre-existing diagnostics at presentation
     /// time. Preserve paths, engine output, JSON and stored job records.
-    pub fn detail(self, message: &str) -> String {
+    pub fn history_diagnostic(self, message: &str) -> String {
         if self == Self::Chinese {
             return message.to_owned();
         }
-        if let Some(&id) = LEGACY.get(message) {
+        if let Some(&id) = HISTORY_LABELS.get(message) {
             return self.text(id).to_owned();
         }
         for id in [
@@ -201,7 +285,7 @@ impl Language {
             "batch.limit_size",
             "batch.limit_targets",
         ] {
-            if let Some(value) = self.legacy_template(id, message) {
+            if let Some(value) = self.record_parameters(id, message) {
                 return value;
             }
         }
@@ -209,18 +293,21 @@ impl Language {
             .strip_suffix(')')
             .and_then(|s| s.rsplit_once(" (条目 #"))
             && index.parse::<u32>().is_ok()
-            && LEGACY.contains_key(error)
+            && HISTORY_LABELS.contains_key(error)
         {
             return self.format(
                 "error.indexed",
-                &[("error", self.label(error)), ("index", index)],
+                &[("error", self.history_label(error)), ("index", index)],
             );
         }
         if let Some(option) = message
             .strip_prefix("当前 rar 未提供")
             .and_then(|s| s.strip_suffix("选项"))
         {
-            return self.format("rar.missing_option", &[("option", self.label(option))]);
+            return self.format(
+                "rar.missing_option",
+                &[("option", self.history_label(option))],
+            );
         }
         if let Some((source, rest)) = message.split_once(" 指定路径不可用（")
             && matches!(source, "设置" | "TABA_RAR")
@@ -231,9 +318,9 @@ impl Language {
             return self.format(
                 "rar.path_invalid",
                 &[
-                    ("source", self.label(source)),
+                    ("source", self.history_label(source)),
                     ("path", path),
-                    ("error", self.label(error).trim_end_matches('.')),
+                    ("error", self.history_label(error).trim_end_matches('.')),
                 ],
             );
         }
@@ -246,9 +333,9 @@ impl Language {
             return self.format(
                 "rar.path_issue",
                 &[
-                    ("source", self.label(source)),
+                    ("source", self.history_label(source)),
                     ("path", path),
-                    ("error", self.label(error).trim_end_matches('.')),
+                    ("error", self.history_label(error).trim_end_matches('.')),
                 ],
             );
         }
@@ -256,7 +343,7 @@ impl Language {
     }
     // Only for known legacy forms with a literal prefix and one or two
     // opaque fields. Never substitute into an already interpolated string.
-    fn legacy_template(self, id: &str, message: &str) -> Option<String> {
+    fn record_parameters(self, id: &str, message: &str) -> Option<String> {
         let (prefix, rest) = Self::Chinese.text(id).split_once('{')?;
         let body = message.strip_prefix(prefix)?;
         let (first, end) = rest.split_once('}')?;
@@ -273,17 +360,15 @@ impl Language {
         if self == Self::Chinese {
             return e.to_string();
         }
-        let description = self.detail(&e.message);
-        let mut text = if description == e.message
-            && description.chars().any(|c| ('一'..='鿿').contains(&c))
-        {
-            format!(
-                "{} · {}",
-                self.text(&format!("code.{:?}", e.code)),
-                description
-            )
+        let mut text = if let Some(info) = &e.diagnostic {
+            let original = info.render(Self::Chinese);
+            if let Some(extra) = e.message.strip_prefix(&original) {
+                info.render(self) + extra
+            } else {
+                e.message.clone()
+            }
         } else {
-            description
+            e.message.clone()
         };
         if let Some(path) = &e.path {
             text.push_str(" · ");
@@ -358,14 +443,42 @@ fn diagnostic_templates_keep_opaque_data_and_protocol_values() {
     for (base, translated) in cases {
         let error = crate::Error::invalid(base).at("设置.zip");
         let protocol = serde_json::to_value(&error).unwrap();
-        assert_eq!(English.detail(base), translated);
+        assert_eq!(English.history_diagnostic(base), translated);
         assert_eq!(Chinese.diagnostic(&error), format!("{base} · 设置.zip"));
         assert_eq!(serde_json::to_value(error).unwrap(), protocol);
     }
-    let indexed = English.detail("目标空间不足 (条目 #41)");
+    let indexed = English.history_diagnostic("目标空间不足 (条目 #41)");
     assert!(indexed.ends_with("(entry #41)"));
-    let probe = English.detail(
+    let probe = English.history_diagnostic(
         "设置 指定路径不可用（/设置/rar）。RAR 探测超时。清空设置或移除 TABA_RAR 恢复自动探测",
     );
     assert!(probe.contains("(/设置/rar)") && probe.contains("detection timed out"));
+}
+
+#[test]
+fn opaque_protocol_values_and_parameter_order() {
+    use crate::{Code, Error};
+    let raw = "刷新 · 取消 {first} 目标空间不足 (条目 #41)";
+    let err = Error::localized(
+        Code::Ambiguous,
+        "error.duplicate",
+        [("second", "取消".to_string()), ("first", raw.to_string())],
+    )
+    .at("刷新");
+    let wire = serde_json::to_value(&err).unwrap();
+    for lang in [Language::Chinese, Language::English] {
+        let s = lang.diagnostic(&err);
+        assert!(s.contains(raw) && s.ends_with(" · 刷新"));
+        for name in [
+            "刷新",
+            "取消",
+            "{first}",
+            "cmd.Test",
+            "目标空间不足 (条目 #41)",
+        ] {
+            assert_eq!(lang.diagnostic(&Error::new(Code::Io, name)), name);
+        }
+        assert_eq!(wire, serde_json::to_value(&err).unwrap());
+    }
+    assert!(wire.get("diagnostic").is_none());
 }

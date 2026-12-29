@@ -112,6 +112,15 @@ def check():
         refs.extend(re.findall(r'"(usage\.\w+)"', rust))
         for key in re.findall(r'(?:\.count|Argument::Count)\(\s*"([\w.]+)"', rust):
             refs.extend([key + ".one", key + ".other"])
+        refs.extend(re.findall(r'(?:help_text|Message::(?:text|pair)|(?:Error|Self)::option|\.begin)\(\s*"([a-z][\w.]+)"', rust))
+        refs.extend(re.findall(r'(?:Error|Self)::(?:msg|localized)\(\s*[\w:]+,\s*"([\w.]+)"', rust))
+        refs.extend(re.findall(r'Field::(?:text|password|choice|check|line)\(\s*"[\w.]+",\s*"([\w.]+)"', rust))
+        if path.name == "locale.rs":
+            assert "fn legacy_template" not in rust and "fn help(" not in rust
+        if "taba-console" in str(path):
+            assert not re.search(r'(?:about|after_help|help)\s*=\s*"[^"]*[一-龥]', rust), path
+        if path.name == "scene.rs":
+            assert "lang.label(" not in rust and "lang.detail(" not in rust
         assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())
     source = (CLASSIC / "src/palette.rs").read_text(encoding="utf8")
     roles = set(re.findall(r"\w+", re.search(r"palette!\((.*?)\);", source, re.S)[1]))

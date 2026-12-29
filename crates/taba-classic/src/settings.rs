@@ -33,11 +33,7 @@ impl Preferences {
         let _lock = lock_sidecar(path, c)?;
         let (mut latest, before) = Self::read(path)?;
         if before.as_ref().is_some_and(|s| s.readonly) {
-            return Err(Error::new(
-                Code::ReadOnly,
-                Language::Chinese.text("error.settings_readonly"),
-            )
-            .at(path));
+            return Err(Error::msg(Code::ReadOnly, "error.settings_readonly").at(path));
         }
         match group {
             SaveGroup::Settings(base) => {
@@ -45,7 +41,7 @@ impl Preferences {
                     ($($field:ident),+) => { $(
                         if self.$field != base.$field {
                             if before.is_some() && latest.$field != base.$field && latest.$field != self.$field {
-                                return Err(Error::new(Code::Conflict, Language::Chinese.text("settings.changed")).at(path));
+                                return Err(Error::msg(Code::Conflict, "settings.changed").at(path));
                             }
                             latest.$field.clone_from(&self.$field);
                         }
@@ -97,17 +93,12 @@ impl Preferences {
             || !latest.visible[0]
             || !latest.widths.iter().all(|n| (6..=128).contains(n))
         {
-            return Err(Error::invalid(
-                Language::Chinese.text("settings.invalid_pair"),
-            ));
+            return Err(Error::option("settings.invalid_pair"));
         }
-        let bytes = serde_json::to_vec_pretty(&latest)
-            .map_err(|_| Error::invalid(Language::Chinese.text("settings.encode")))?;
+        let bytes =
+            serde_json::to_vec_pretty(&latest).map_err(|_| Error::option("settings.encode"))?;
         if bytes.len() > 256 * 1024 {
-            return Err(Error::new(
-                Code::Limit,
-                Language::Chinese.text("settings.limit"),
-            ));
+            return Err(Error::msg(Code::Limit, "settings.limit"));
         }
         c.commit()?;
         publish(path, before.as_ref(), &bytes)?;
@@ -185,7 +176,7 @@ impl Saves {
 impl Ui {
     pub(super) fn persist(&mut self, draft: Preferences, mode: SaveGroup) -> Result<()> {
         if self.saves.blocked() {
-            return Err(Error::invalid(Language::Chinese.text("settings.wait")));
+            return Err(Error::option("settings.wait"));
         }
         let c = Control::default();
         let confirming = !matches!(mode, SaveGroup::Appearance { .. });
@@ -202,7 +193,7 @@ impl Ui {
             .as_ref()
             .unwrap()
             .try_send(save)
-            .map_err(|_| Error::new(Code::Limit, Language::Chinese.text("settings.wait")))?;
+            .map_err(|_| Error::msg(Code::Limit, "settings.wait"))?;
         if confirming {
             self.saves.confirming = Some((self.dialogs.last().map(|d| d.token), c));
 
@@ -224,7 +215,7 @@ impl Ui {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(_) => {
                     self.saves = Saves::default();
-                    self.fail(Error::new(Code::Internal, "工作线程意外退出，请刷新后重试"));
+                    self.fail(Error::msg(Code::Internal, "task.worker_error"));
                     return;
                 }
             };
@@ -283,7 +274,7 @@ impl Ui {
                             self.queue_sync_dialog();
                             if changed {
                                 self.reset_rar();
-                                self.spawn_rar(|c| rar::probe_snapshot(c, true));
+                                self.spawn_rar(|c| rar::probe_info(c, true));
                             }
                             self.message = self.language().text("settings.saved").into();
                         }

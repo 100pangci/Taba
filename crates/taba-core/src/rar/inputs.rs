@@ -21,7 +21,7 @@ impl Drop for Tree {
 #[cfg(target_os = "linux")]
 impl Tree {
     pub fn build(stage: &Stage, files: &[FileItem], c: &Control) -> Result<Self> {
-        c.stage("核对并暂存 RAR 来源", None)?;
+        c.begin("stage.rar_sources", None)?;
         let size = files.iter().fold(65536u64, |s, f| {
             s.saturating_add(f.size).saturating_add(4096)
         });
@@ -45,12 +45,12 @@ impl Tree {
         for f in files {
             c.check()?;
             if f.path.contains('\\') || relative(&f.path)? != f.path {
-                return Err(Error::invalid("RAR 无法表示此名称").at(&f.disk));
+                return Err(Error::option("inputs.name").at(&f.disk));
             }
             let target = base.join(&f.path);
             let parent = target.parent().unwrap();
             let dir = DirGuard::take(parent, false)?;
-            let changed = || Error::new(Code::Changed, "RAR 来源或暂存目录发生变化").at(&f.disk);
+            let changed = || Error::msg(Code::Changed, "inputs.changed").at(&f.disk);
             if dirs.get(parent) != Some(&file_identity(dir.leaf(), parent)?) {
                 return Err(changed());
             }
@@ -127,7 +127,7 @@ impl Tree {
     pub fn build(stage: &Stage, files: &[FileItem], c: &Control) -> Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        c.stage("核对并暂存 RAR 来源", None)?;
+        c.begin("stage.rar_sources", None)?;
         let size = files.iter().fold(65536u64, |s, f| {
             s.saturating_add(f.size).saturating_add(4096)
         });
@@ -142,10 +142,10 @@ impl Tree {
         for f in files {
             c.check()?;
             if f.path.contains('\\') || relative(&f.path)? != f.path {
-                return Err(Error::invalid("RAR 无法表示此名称").at(&f.disk));
+                return Err(Error::option("inputs.name").at(&f.disk));
             }
             let target = base.join(&f.path);
-            let changed = || Error::new(Code::Changed, "RAR 来源或暂存目录发生变化").at(&f.disk);
+            let changed = || Error::msg(Code::Changed, "inputs.changed").at(&f.disk);
             if f.dir {
                 fs::create_dir_all(&target).map_err(|e| Error::io(e, &target))?;
                 tree.owned.push(target);

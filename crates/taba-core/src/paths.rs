@@ -29,7 +29,7 @@ pub fn reparse(m: &Metadata) -> bool {
 /// removes trailing spaces and dots during absolute path resolution.
 pub fn normal(p: &Path) -> Result<PathBuf> {
     if p.as_os_str().is_empty() {
-        return Err(Error::invalid("路径不能为空"));
+        return Err(Error::option("paths.empty"));
     }
     #[cfg(windows)]
     for part in p.components() {
@@ -47,7 +47,7 @@ pub fn normal(p: &Path) -> Result<PathBuf> {
     }
     let p = std::path::absolute(p).map_err(|e| Error::io(e, p))?;
     if p.to_str().is_none() {
-        return Err(Error::new(Code::UnsafePath, "不支持无效 Unicode 路径").at(p));
+        return Err(Error::msg(Code::UnsafePath, "paths.unicode").at(p));
     }
     Ok(p)
 }
@@ -81,13 +81,13 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
     }
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     if !stem.to_lowercase().ends_with(".7z") {
-        return Err(Error::new(Code::Unsupported, "只支持 7z 数字分卷").at(path));
+        return Err(Error::msg(Code::Unsupported, "paths.numeric").at(path));
     }
     let mut max = 0;
     let mut indexed = std::collections::BTreeMap::new();
     let parent = path
         .parent()
-        .ok_or_else(|| Error::invalid("请给出完整的分卷位置"))?;
+        .ok_or_else(|| Error::option("paths.location"))?;
     for (n, f) in fs::read_dir(parent)
         .map_err(|e| Error::io(e, parent))?
         .enumerate()
@@ -104,10 +104,10 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         }
         let i = n.parse::<u32>().unwrap_or(u32::MAX);
         if i == 0 || i > 4096 || format!("{i:03}") != n {
-            return Err(Error::new(Code::Ambiguous, "分卷编号无效或超出 4096 卷限制").at(path));
+            return Err(Error::msg(Code::Ambiguous, "paths.number").at(path));
         }
         if indexed.insert(i, parent.join(name)).is_some() {
-            return Err(Error::new(Code::Ambiguous, "数字分卷编号重复").at(path));
+            return Err(Error::msg(Code::Ambiguous, "paths.duplicate").at(path));
         }
         max = max.max(i);
     }
@@ -116,12 +116,12 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
     for i in 1..=max.max(1) {
         c.check()?;
         let name = indexed.remove(&i).ok_or_else(|| {
-            Error::new(Code::MissingVolume, "缺少数字分卷")
+            Error::msg(Code::MissingVolume, "paths.missing")
                 .at(path.with_extension(format!("{i:03}")))
         })?;
         let m = fs::symlink_metadata(&name).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                Error::new(Code::MissingVolume, "缺少分卷，请将整组分卷放在同一目录").at(&name)
+                Error::msg(Code::MissingVolume, "paths.group").at(&name)
             } else {
                 Error::io(e, &name)
             }
@@ -131,7 +131,7 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         }
         bytes = bytes
             .checked_add(m.len())
-            .ok_or_else(|| Error::new(Code::Limit, "分卷组过大"))?;
+            .ok_or_else(|| Error::msg(Code::Limit, "paths.large"))?;
         files.push(name);
     }
     let mut start = [0u8; 32];
@@ -144,19 +144,17 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
             .saturating_add(u64::from_le_bytes(start[12..20].try_into().unwrap()))
             .saturating_add(u64::from_le_bytes(start[20..28].try_into().unwrap()));
         if want > bytes {
-            return Err(
-                Error::new(Code::MissingVolume, "分卷数据不完整，请检查末卷或后续卷")
-                    .at(path.with_extension(format!("{:03}", max + 1))),
-            );
+            return Err(Error::msg(Code::MissingVolume, "paths.incomplete")
+                .at(path.with_extension(format!("{:03}", max + 1))));
         }
         if want != bytes {
-            return Err(Error::new(Code::Corrupt, "分卷总大小与包头不符，请检查多余的卷").at(path));
+            return Err(Error::msg(Code::Corrupt, "paths.total").at(path));
         }
     }
     Ok(files)
 }
 fn unsafe_name(p: impl AsRef<Path>) -> Error {
-    Error::new(Code::UnsafePath, "路径不安全，含链接、保留名称或越界分量").at(p)
+    Error::msg(Code::UnsafePath, "paths.unsafe").at(p)
 }
 pub fn validate_component(part: &str) -> Result<()> {
     let upper = part
@@ -253,7 +251,7 @@ pub(crate) fn file_identity(file: &File, path: &Path) -> Result<u128> {
 }
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn file_identity(_file: &File, path: &Path) -> Result<u128> {
-    Err(Error::new(Code::Unsupported, "此系统尚未支持安全提交").at(path))
+    Err(Error::msg(Code::Unsupported, "paths.platform").at(path))
 }
 pub fn stamp(path: &Path) -> Result<Stamp> {
     stamped_metadata(path).map(|(_, s)| s)
@@ -351,7 +349,7 @@ impl DirGuard {
                     fs::create_dir(ancestor).map_err(|e| Error::io(e, ancestor))?;
                     guard.created_leaf = ancestor == dir;
                 }
-                None => return Err(Error::new(Code::NotFound, "目录不存在").at(ancestor)),
+                None => return Err(Error::msg(Code::NotFound, "paths.folder").at(ancestor)),
                 _ => (),
             }
             #[cfg(windows)]
@@ -383,14 +381,15 @@ pub(crate) fn nearest(path: &Path) -> Result<PathBuf> {
             return Ok(p.to_owned());
         }
     }
-    Err(Error::new(Code::NotFound, "找不到目标所在的文件系统").at(path))
+    Err(Error::msg(Code::NotFound, "paths.filesystem").at(path))
 }
 pub(crate) fn check_space(dir: &Path, need: u64) -> Result<()> {
     let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
     if free < need {
-        return Err(Error::new(
+        return Err(Error::localized(
             Code::Space,
-            format!("空间不足，至少需要 {}，可用 {}", size(need), size(free)),
+            "error.space",
+            [("need", size(need)), ("free", size(free))],
         )
         .at(dir));
     }
@@ -465,7 +464,7 @@ pub fn open_snapshot(path: &Path, before: &Stamp) -> Result<File> {
         || file_identity(&file, path)? != before.id
         || stamp(path)? != *before
     {
-        return Err(Error::new(Code::Changed, "来源文件在操作期间发生变化").at(path));
+        return Err(Error::msg(Code::Changed, "engine.changed").at(path));
     }
     Ok(file)
 }
@@ -521,10 +520,7 @@ pub fn lock_sidecar(path: &Path, c: &Control) -> Result<File> {
                 std::thread::sleep(std::time::Duration::from_millis(8));
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(Error::new(
-                    Code::Conflict,
-                    Language::Chinese.text("settings.wait"),
-                ));
+                return Err(Error::msg(Code::Conflict, "settings.wait"));
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(e, &lock)),
         }
@@ -542,7 +538,7 @@ pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result
     let target = normal(path)?;
     let parent = target
         .parent()
-        .ok_or_else(|| Error::invalid("保存位置缺少父目录"))?;
+        .ok_or_else(|| Error::option("paths.parent"))?;
     let _guard = DirGuard::take(parent, false)?;
     Stage::scratch(parent, |tmp| {
         let new = tmp.path().join("new");
@@ -617,7 +613,7 @@ pub(crate) mod linux {
         pub(crate) fn verify(&self, path: &Path) -> Result<()> {
             let current = guard(path, false)?;
             if file_identity(current.leaf(), path)? != file_identity(self.leaf(), path)? {
-                return Err(Error::new(Code::Changed, "目录身份已发生改变").at(path));
+                return Err(Error::msg(Code::Changed, "paths.identity").at(path));
             }
             Ok(())
         }
@@ -711,7 +707,7 @@ pub(crate) mod linux {
         if let Some(guard) = expected
             && file_identity(guard.leaf(), to)? != file_identity(b.leaf(), to)?
         {
-            return Err(Error::new(Code::Changed, "交付目录被替换").at(to));
+            return Err(Error::msg(Code::Changed, "paths.delivery").at(to));
         }
         let origin = child(
             a.leaf(),

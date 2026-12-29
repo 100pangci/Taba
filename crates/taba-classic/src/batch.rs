@@ -3,6 +3,15 @@ use crate::interaction::{POLICIES, conflict_choice};
 use crate::*;
 
 #[derive(Clone, Debug)]
+pub(crate) struct PlanNotice(Error);
+impl std::ops::Deref for PlanNotice {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0.message
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct PlanInfo {
     pub source: PathBuf,
     pub members: Vec<PathBuf>,
@@ -10,7 +19,7 @@ pub(crate) struct PlanInfo {
     pub summary: Vec<Message>,
     pub dest: Option<PathBuf>,
     pub bytes: Option<u64>,
-    pub diagnostic: Option<String>,
+    pub diagnostic: Option<PlanNotice>,
 }
 
 #[cfg(target_os = "linux")]
@@ -37,7 +46,11 @@ impl BatchPlans {
                 summary: Vec::new(),
                 dest: p.dest.clone(),
                 bytes: p.bytes,
-                diagnostic: p.diagnostic.clone(),
+                diagnostic: p.diagnostic_info.clone().map(PlanNotice).or_else(|| {
+                    p.diagnostic
+                        .as_ref()
+                        .map(|s| PlanNotice(Error::new(Code::Io, s)))
+                }),
             })
             .collect();
         dedup_members(&mut infos);
@@ -79,9 +92,13 @@ mod limits {
         pub(crate) fn add_archive(&mut self) -> Result<()> {
             self.archives = self.archives.saturating_add(1);
             if self.archives > MAX_ARCHIVES {
-                return Err(Error::new(
+                return Err(Error::localized(
                     Code::Limit,
-                    format!("批次压缩包数量 {} 超过上限 {MAX_ARCHIVES}", self.archives),
+                    "batch.limit_archives",
+                    [
+                        ("actual", self.archives.to_string()),
+                        ("limit", MAX_ARCHIVES.to_string()),
+                    ],
                 ));
             }
             Ok(())
@@ -89,21 +106,25 @@ mod limits {
         pub(crate) fn add_members(&mut self, count: usize, bytes: Option<u64>) -> Result<()> {
             self.members = self.members.saturating_add(count);
             if self.members > MAX_MEMBERS {
-                return Err(Error::new(
+                return Err(Error::localized(
                     Code::Limit,
-                    format!("批次分卷总数 {} 超过上限 {MAX_MEMBERS}", self.members),
+                    "batch.limit_volumes",
+                    [
+                        ("actual", self.members.to_string()),
+                        ("limit", MAX_MEMBERS.to_string()),
+                    ],
                 ));
             }
             if let Some(bytes) = bytes {
                 self.source_bytes = self.source_bytes.saturating_add(bytes);
                 if self.source_bytes > MAX_SOURCE_BYTES {
-                    return Err(Error::new(
+                    return Err(Error::localized(
                         Code::Limit,
-                        format!(
-                            "批次来源总大小 {} 超过上限 {}",
-                            size(self.source_bytes),
-                            size(MAX_SOURCE_BYTES)
-                        ),
+                        "batch.limit_input",
+                        [
+                            ("actual", size(self.source_bytes)),
+                            ("limit", size(MAX_SOURCE_BYTES)),
+                        ],
                     ));
                 }
             }
@@ -112,21 +133,25 @@ mod limits {
         pub(crate) fn add_entries(&mut self, count: u64, expanded: Option<u64>) -> Result<()> {
             self.entries = self.entries.saturating_add(count);
             if self.entries > MAX_ENTRIES {
-                return Err(Error::new(
+                return Err(Error::localized(
                     Code::Limit,
-                    format!("批次总条目 {} 超过上限 {MAX_ENTRIES}", self.entries),
+                    "batch.limit_entries",
+                    [
+                        ("actual", self.entries.to_string()),
+                        ("limit", MAX_ENTRIES.to_string()),
+                    ],
                 ));
             }
             if let Some(expanded) = expanded {
                 self.expanded_bytes = self.expanded_bytes.saturating_add(expanded);
                 if self.expanded_bytes > MAX_EXPANDED_BYTES {
-                    return Err(Error::new(
+                    return Err(Error::localized(
                         Code::Limit,
-                        format!(
-                            "批次预计展开总量 {} 超过上限 {}",
-                            size(self.expanded_bytes),
-                            size(MAX_EXPANDED_BYTES)
-                        ),
+                        "batch.limit_size",
+                        [
+                            ("actual", size(self.expanded_bytes)),
+                            ("limit", size(MAX_EXPANDED_BYTES)),
+                        ],
                     ));
                 }
             }
@@ -135,9 +160,10 @@ mod limits {
         pub(crate) fn add_target(&mut self) -> Result<()> {
             self.targets = self.targets.saturating_add(1);
             if self.targets > MAX_TARGETS {
-                return Err(Error::new(
+                return Err(Error::localized(
                     Code::Limit,
-                    format!("批次输出映射超过 {MAX_TARGETS} 项，请分批处理"),
+                    "batch.limit_targets",
+                    [("limit", MAX_TARGETS.to_string())],
                 ));
             }
             Ok(())
@@ -153,7 +179,10 @@ mod limits {
                 || info.members.iter().any(|member| seen.contains(member));
             if duplicate {
                 info.selected = false;
-                info.diagnostic = Some("与前面的分卷组重复，已去重".into());
+                info.diagnostic = Some(PlanNotice(Error::msg(
+                    Code::Ambiguous,
+                    "batch.skip_duplicates",
+                )));
                 continue;
             }
             seen.insert(info.source.clone());
@@ -216,7 +245,7 @@ pub(crate) struct BatchState {
     pub control: Option<Control>,
     pub rx: Option<mpsc::Receiver<Result<BatchPlans>>>,
     pub plans: Option<BatchPlans>,
-    pub error: Option<String>,
+    pub error: Option<Error>,
     pub pending: bool,
 }
 
@@ -246,7 +275,7 @@ impl BatchState {
 
 const LAYOUT_LABELS: [&str; 4] = ["batch.each", "batch.relative", "batch.merge", "batch.same"];
 pub(crate) fn layout_names() -> [&'static str; 4] {
-    LAYOUT_LABELS.map(|key| Language::Chinese.text(key))
+    LAYOUT_LABELS
 }
 
 fn byte_summary(bytes: Option<u64>) -> Argument {
@@ -267,18 +296,18 @@ pub(crate) fn parse_key(d: &Dialog, paths: &[PathBuf]) -> Result<BatchKey> {
     }
     let text = d.get("path");
     if text.is_empty() {
-        return Err(Error::invalid("请填写目的地"));
+        return Err(Error::option("batch.goal"));
     }
     let dest = normal(&resolve_input(&d.directory, text))?;
     let index = d.index("layout");
     let layout = LAYOUTS
         .get(index)
-        .ok_or_else(|| Error::invalid("未知目录布局"))?
+        .ok_or_else(|| Error::option("batch.unknown_layout"))?
         .to_string();
     let conflict = POLICIES
         .get(d.index("conflict"))
         .copied()
-        .ok_or_else(|| Error::invalid("未知冲突处理方式"))?;
+        .ok_or_else(|| Error::option("batch.unknown_conflict"))?;
     Ok(BatchKey {
         paths: paths.to_vec(),
         dest: Some(dest),
@@ -319,11 +348,11 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
                 Ok(a) => a,
                 Err(e) if e.code == Code::Cancelled => return Err(e),
                 Err(e) => {
-                    info.diagnostic = Some(if e.code == Code::PasswordRequired {
-                        "加密文件头，等待密码确认".into()
+                    info.diagnostic = Some(PlanNotice(if e.code == Code::PasswordRequired {
+                        Error::msg(e.code, "batch.headers")
                     } else {
-                        e.message
-                    });
+                        e
+                    }));
                     continue;
                 }
             };
@@ -331,7 +360,7 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
                 if e.code == Code::Cancelled {
                     return Err(e);
                 }
-                info.diagnostic = Some(e.message);
+                info.diagnostic = Some(PlanNotice(e));
                 continue;
             }
             let mut collisions = 0;
@@ -376,7 +405,7 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (key, c);
-        Err(Error::new(Code::Unsupported, "批处理队列仅支持 Linux"))
+        Err(Error::msg(Code::Unsupported, "batch.linux_queue"))
     }
 }
 
@@ -444,7 +473,7 @@ pub(crate) fn run_plans(plans: &BatchPlans, password: Option<&str>, c: &Control)
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (plans, password, c);
-        Err(Error::new(Code::Unsupported, "批处理仅支持 Linux"))
+        Err(Error::msg(Code::Unsupported, "batch.linux"))
     }
 }
 
@@ -468,14 +497,14 @@ impl Ui {
         let dir = self.current_dir();
         let policy = conflict_choice(self.prefs.conflict);
         d.fields = vec![
-            Field::text("path", "目的地", dir.display().to_string()),
+            Field::text("path", "form.dest", dir.display().to_string()),
             Field::link("browse", Button::Browse),
-            Field::choice("layout", "目录布局", layout_names(), 0),
-            Field::check("scan", "扫描目录内容", true),
-            Field::check("recursive", "递归扫描子目录", false),
+            Field::choice("layout", "batch.layout", layout_names(), 0),
+            Field::check("scan", "batch.scan", true),
+            Field::check("recursive", "batch.recurse", false),
             policy,
-            Field::check("background", "后台提交（F8 管理）", false),
-            Field::password("pass", "统一密码（可选）"),
+            Field::check("background", "form.bg", false),
+            Field::password("pass", "batch.common"),
         ];
         if test {
             d.fields
@@ -549,7 +578,8 @@ impl Ui {
     }
 
     pub(super) fn render_batch_lines(&mut self) {
-        use Argument::{Diagnostic, Raw, Text};
+        use Argument::{Raw, Text};
+        let lang = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -608,10 +638,10 @@ impl Ui {
         ));
         let Some(b) = &self.batch else { return };
         if let Some(e) = &b.error {
-            d.error.clone_from(e);
+            d.error = lang.diagnostic(e);
             d.message(Message::new(
                 "batch.failed",
-                [("error", Diagnostic(e.clone()))],
+                [("error", Argument::Error(Box::new(e.clone())))],
             ));
         } else if let Some(plans) = &b.plans {
             let infos = plans.infos();
@@ -658,7 +688,7 @@ impl Ui {
                 if let Some(diagnostic) = &info.diagnostic {
                     d.message(Message::new(
                         "batch.notice",
-                        [("error", Diagnostic(diagnostic.clone()))],
+                        [("error", Argument::Error(Box::new(diagnostic.0.clone())))],
                     ));
                 }
             }
@@ -675,10 +705,9 @@ impl Ui {
             None => return,
             Some(Ok(v)) => Some(v),
             Some(Err(mpsc::TryRecvError::Empty)) => None,
-            Some(Err(mpsc::TryRecvError::Disconnected)) => Some(Err(Error::new(
-                Code::Internal,
-                "批处理计划工作线程意外退出",
-            ))),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                Some(Err(Error::msg(Code::Internal, "batch.worker")))
+            }
         };
         let Some(result) = reply else {
             return;
@@ -699,11 +728,11 @@ impl Ui {
             }
             Err(e) if e.code == Code::Cancelled => {
                 b.plans = None;
-                b.error = Some("批处理计划已取消".into());
+                b.error = Some(Error::msg(Code::Cancelled, "batch.stopped"));
             }
             Err(e) => {
                 b.plans = None;
-                b.error = Some(e.message);
+                b.error = Some(e);
             }
         }
         self.dirty = true;
@@ -746,7 +775,7 @@ impl Ui {
             .batch
             .as_ref()
             .and_then(|b| b.plans.as_ref())
-            .ok_or_else(|| Error::invalid("请等待预览完成"))?;
+            .ok_or_else(|| Error::option("form.wait_preview"))?;
         let mut d = Dialog::named(
             Sheet::BatchEdit,
             "batch.single",
@@ -755,7 +784,7 @@ impl Ui {
         d.fields = vec![
             Field::choice(
                 "member",
-                "压缩包",
+                "kind.archive",
                 plans
                     .infos
                     .iter()
@@ -763,10 +792,10 @@ impl Ui {
                     .map(|(i, info)| format!("{} · {}", i + 1, info.source.display())),
                 0,
             ),
-            Field::check("included", "处理该压缩包", true),
+            Field::check("included", "batch.enabled", true),
         ];
         if plans.infos.iter().any(|i| i.dest.is_some()) {
-            d.fields.push(Field::text("path", "单独目的地", ""));
+            d.fields.push(Field::text("path", "batch.distinct", ""));
             d.fields.push(Field::link("browse", Button::Browse));
         }
         self.push(d);
@@ -801,7 +830,7 @@ impl Ui {
         if let Some(diagnostic) = &row.diagnostic {
             d.message(Message::new(
                 "batch.notice",
-                [("error", Argument::Diagnostic(diagnostic.clone()))],
+                [("error", Argument::Error(Box::new(diagnostic.0.clone())))],
             ));
         }
         for message in &row.summary {
@@ -816,15 +845,15 @@ impl Ui {
             .batch
             .as_mut()
             .and_then(|b| b.plans.as_mut())
-            .ok_or_else(|| Error::invalid("批量计划不可用"))?;
+            .ok_or_else(|| Error::option("batch.unavailable_alt"))?;
         let index = d.index("member");
         let row = plans
             .infos
             .get_mut(index)
-            .ok_or_else(|| Error::invalid("该子项已失效"))?;
+            .ok_or_else(|| Error::option("queue.child_stale"))?;
         if row.dest.is_some() {
             if d.get("path").is_empty() {
-                return Err(Error::invalid("请填写单独目的地"));
+                return Err(Error::option("batch.enter"));
             }
             let dest = normal(&resolve_input(&d.directory, d.get("path")))?;
             if row.dest.as_ref() != Some(&dest) {

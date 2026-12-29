@@ -27,7 +27,7 @@ fn uid() -> u32 {
 }
 fn private(dir: PathBuf) -> Result<PathBuf> {
     if !dir.is_absolute() {
-        return Err(Error::invalid("XDG 路径必须是绝对路径"));
+        return Err(Error::option("service.absolute"));
     }
     fs::DirBuilder::new()
         .recursive(true)
@@ -35,10 +35,7 @@ fn private(dir: PathBuf) -> Result<PathBuf> {
         .create(&dir)?;
     let m = dir.symlink_metadata()?;
     if !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 || dir.canonicalize()? != dir {
-        return Err(Error::new(
-            Code::Permission,
-            "任务目录必须由本人持有，权限 0700，且不能含链接",
-        ));
+        return Err(Error::msg(Code::Permission, "service.permissions"));
     }
     Ok(dir)
 }
@@ -51,7 +48,7 @@ fn state() -> Result<PathBuf> {
     private(
         xdg("XDG_STATE_HOME")
             .or_else(|| xdg("HOME").map(|h| h.join(".local/state")))
-            .ok_or_else(|| Error::invalid("未设置状态目录"))?
+            .ok_or_else(|| Error::option("service.state"))?
             .join("taba"),
     )
 }
@@ -79,7 +76,7 @@ fn peer(s: &UnixStream) -> Result<()> {
     } != 0
         || u.uid != uid()
     {
-        return Err(Error::new(Code::Permission, "任务连接身份不符"));
+        return Err(Error::msg(Code::Permission, "service.identity"));
     }
     s.set_read_timeout(Some(Duration::from_secs(4)))?;
     s.set_write_timeout(Some(Duration::from_secs(4)))?;
@@ -87,7 +84,7 @@ fn peer(s: &UnixStream) -> Result<()> {
 }
 fn send(s: &mut UnixStream, bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX {
-        return Err(Error::new(Code::Limit, "任务消息过长"));
+        return Err(Error::msg(Code::Limit, "service.length"));
     }
     s.write_all(&(bytes.len() as u32).to_be_bytes())?;
     s.write_all(bytes)?;
@@ -98,7 +95,7 @@ fn recv(s: &mut UnixStream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     s.read_exact(&mut len)?;
     let size = u32::from_be_bytes(len) as usize;
     if size > max {
-        return Err(Error::new(Code::Limit, "任务消息过长"));
+        return Err(Error::msg(Code::Limit, "service.length"));
     }
     let mut bytes = Zeroizing::new(vec![0; size]);
     s.read_exact(&mut bytes)?;
@@ -165,7 +162,7 @@ fn connect() -> Result<UnixStream> {
         if let Ok(m) = p.symlink_metadata()
             && (!m.file_type().is_socket() || m.uid() != uid() || m.mode() & 0o077 != 0)
         {
-            return Err(Error::new(Code::Permission, "任务套接字不安全"));
+            return Err(Error::msg(Code::Permission, "service.socket"));
         }
         match UnixStream::connect(&p) {
             Ok(s) => {
@@ -184,10 +181,7 @@ fn connect() -> Result<UnixStream> {
         }
         thread::sleep(Duration::from_millis(30));
     }
-    Err(Error::new(
-        Code::Io,
-        "无法连接本机任务进程，请检查状态目录、版本和用户会话",
-    ))
+    Err(Error::msg(Code::Io, "service.connect"))
 }
 #[derive(Serialize, Deserialize)]
 struct Request {
@@ -203,13 +197,13 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
         validate_password(p)?;
     }
     let mut s = connect()?;
-    let bytes = serde_json::to_vec(&req).map_err(|_| Error::invalid("无法表示任务路径"))?;
+    let bytes = serde_json::to_vec(&req).map_err(|_| Error::option("service.path"))?;
     send(&mut s, &bytes)?;
     send(&mut s, password.unwrap_or_default().as_bytes())?;
-    let v: Value =
-        serde_json::from_slice(&recv(&mut s, MAX)?).map_err(|_| Error::invalid("任务协议错误"))?;
+    let v: Value = serde_json::from_slice(&recv(&mut s, MAX)?)
+        .map_err(|_| Error::option("service.protocol"))?;
     if v["version"] != 1 {
-        return Err(Error::invalid("任务协议版本不兼容"));
+        return Err(Error::option("service.version"));
     }
     if let Some(e) = v["error"].as_str() {
         // v1 旧 worker 不带错误码，保留原有冲突响应；写满不能误报为可覆盖冲突。
@@ -681,7 +675,7 @@ fn reconcile(
 
 fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> Result<Value> {
     if r.version != 1 {
-        return Err(Error::invalid("协议版本不兼容"));
+        return Err(Error::option("service.incompatible"));
     }
     if r.action == "list" {
         let mut rows = db.values().collect::<Vec<_>>();
@@ -691,9 +685,11 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
     let mut parent = None;
     let mut attempt = 1;
     if r.action == "clear" {
-        let j = db.get(&r.id).ok_or_else(|| Error::invalid("任务不存在"))?;
+        let j = db
+            .get(&r.id)
+            .ok_or_else(|| Error::option("service.missing"))?;
         if j.children.iter().any(Item::pending) {
-            return Err(Error::invalid("只能清除已结束的记录"));
+            return Err(Error::option("service.clear"));
         }
         fs::remove_file(dir.join(format!("{}.json", j.job_id)))?;
         for i in &j.children {
@@ -707,7 +703,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
     if r.action == "retry" {
         let j = db
             .get(&r.id)
-            .ok_or_else(|| Error::invalid("找不到原任务"))?;
+            .ok_or_else(|| Error::option("service.original"))?;
         parent = Some(j.job_id.clone());
         attempt = j.attempt + 1;
         for i in &j.children {
@@ -725,10 +721,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                     p.diagnostic = Some(e.message)
                 }
                 if p.identities != i.plan.identities && r.request != "confirm" {
-                    return Err(Error::new(
-                        Code::Changed,
-                        "来源变化，请核对后用 --confirm-changed 重试",
-                    ));
+                    return Err(Error::msg(Code::Changed, "service.changed"));
                 }
                 r.plans.push(p)
             }
@@ -744,15 +737,15 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
             >= 16
             && !db.values().any(|j| j.key == r.id)
         {
-            return Err(Error::new(Code::Limit, "最多同时保留 16 个活动任务"));
+            return Err(Error::msg(Code::Limit, "service.active"));
         }
         if r.id.is_empty() || r.id.len() > 128 || r.plans.is_empty() || r.plans.len() > 10000 {
-            return Err(Error::invalid("无可执行项或任务超过上限"));
+            return Err(Error::option("service.limit"));
         }
         let fingerprint = sha256_hex(&serde_json::to_vec(&r.plans).map_err(io::Error::other)?);
         if let Some(j) = db.values().find(|j| j.key == r.id) {
             if fingerprint != j.fingerprint {
-                return Err(Error::invalid("请求 ID 已被不同计划使用"));
+                return Err(Error::option("service.request"));
             }
             return Ok(j.view());
         }
@@ -796,7 +789,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
     }
     let j = db
         .get_mut(&r.id)
-        .ok_or_else(|| Error::invalid("任务不存在"))?;
+        .ok_or_else(|| Error::option("service.missing"))?;
     match r.action.as_str() {
         "show" => return Ok(j.view()),
         "pause" | "resume" => {
@@ -824,7 +817,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                 i.request_id = None
             }
             if !found {
-                return Err(Error::invalid("子项不存在"));
+                return Err(Error::option("service.child"));
             }
         }
         "resolve" | "password" => {
@@ -832,7 +825,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                 .children
                 .iter_mut()
                 .find(|i| i.request_id.as_ref() == Some(&r.request))
-                .ok_or_else(|| Error::invalid("请求已过期，请重新查看任务"))?;
+                .ok_or_else(|| Error::option("service.expired"))?;
             match (i.status.as_str(), r.action.as_str()) {
                 ("password", "password") if pass.is_some() => {
                     i.password = pass;
@@ -844,20 +837,20 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                         "rename" => Conflict::Rename,
                         "skip" => Conflict::Skip,
                         "overwrite" => Conflict::Overwrite,
-                        _ => return Err(Error::invalid("请选择 rename、skip 或 overwrite")),
+                        _ => return Err(Error::option("service.conflict")),
                     };
                     i.active
                         .as_ref()
-                        .ok_or_else(|| Error::invalid("任务已中断"))?
+                        .ok_or_else(|| Error::option("service.interrupted"))?
                         .0
                         .answer(policy, false);
                     i.status = "running".into()
                 }
-                _ => return Err(Error::invalid("答复与当前请求不符")),
+                _ => return Err(Error::option("service.reply")),
             }
             i.request_id = None
         }
-        _ => return Err(Error::invalid("不支持的任务命令")),
+        _ => return Err(Error::option("service.unsupported")),
     }
     if let Err(e) = j.save(dir) {
         // 记录失败时停止新的交付，恢复后按实际身份核对已交付成品。
@@ -868,12 +861,13 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
 }
 fn serve(mut s: UnixStream, db: &mut Store, dir: &Path) -> Result<()> {
     peer(&s)?;
-    let r = serde_json::from_slice(&recv(&mut s, MAX)?).map_err(|_| Error::invalid("无效任务"))?;
+    let r = serde_json::from_slice(&recv(&mut s, MAX)?)
+        .map_err(|_| Error::option("service.invalid"))?;
     let bytes = recv(&mut s, 4096)?;
     let pass = if bytes.is_empty() {
         None
     } else {
-        let p = std::str::from_utf8(&bytes).map_err(|_| Error::invalid("口令编码错误"))?;
+        let p = std::str::from_utf8(&bytes).map_err(|_| Error::option("service.password"))?;
         validate_password(p)?;
         Some(Secret::new(p.to_owned()))
     };
@@ -936,11 +930,9 @@ pub fn worker() -> Result<()> {
                 i.request_id = Some(random()?);
                 changed = true;
             } else if recorded
-                && (i.pending()
-                    || (i.status == "partial"
-                        && i.error
-                            .as_deref()
-                            .is_some_and(|e| e.starts_with("进程中断："))))
+                // Interrupted jobs have no final report. A normal partial
+                // delivery always has a report, in both old and new databases.
+                && (i.pending() || (i.status == "partial" && i.result.is_null()))
             {
                 // 依据逐项交付清单和实际文件身份核对，不重放也不覆盖已完成项。
                 let rows = journal::load(&dir, &job.job_id, i.id);
@@ -979,7 +971,7 @@ pub fn worker() -> Result<()> {
     let path = socket()?;
     if let Ok(m) = path.symlink_metadata() {
         if !m.file_type().is_socket() || m.uid() != uid() {
-            return Err(Error::invalid("套接字被占用"));
+            return Err(Error::option("service.busy"));
         }
         fs::remove_file(&path)?
     }

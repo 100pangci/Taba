@@ -50,6 +50,11 @@ def cli(exe, cfg, env, work):
     ]
     payload = work / 'payload.txt'
     payload.write_bytes(b'taba-cli' * 200)
+    opaque = work / 'literal.zip'
+    names = ['刷新', '取消', '{name}.txt', '目标空间不足 (条目 #41)', 'cmd.Add']
+    with zipfile.ZipFile(opaque, 'w') as archive:
+        for name in names:
+            archive.writestr(name, name.encode())
     for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
         cfg.write_text(json.dumps(dict(language=lang, theme=theme, terminal_theme=theme)))
         assert label in run('extract', '--help').stdout.decode()
@@ -62,6 +67,20 @@ def cli(exe, cfg, env, work):
             if lang == 'en':
                 assert not re.search('[一-龥]', help_text.stdout.decode()), command
         docs = []
+        for command in ['list', 'test', 'extract', 'create']:
+            help_json = run(command, '--json', '--help')
+            assert not help_json.returncode and help_json.stdout
+            docs.append((help_json.returncode, json.loads(help_json.stdout)))
+        listed = run('list', opaque)
+        assert not listed.returncode and all(name in listed.stdout.decode() for name in names)
+        result = run('list', opaque, '--json')
+        assert not result.returncode
+        docs.append(json.loads(result.stdout))
+        copied = work / 'literal-output'
+        extracted = run('extract', opaque, '--dest', copied, '--json')
+        assert not extracted.returncode and fingerprints(copied) == {n: digest(n.encode()) for n in names}
+        docs.append(json.loads(extracted.stdout))
+        copied.rename(work / ('opaque-' + lang))
         for args, zh, en in usage:
             failure = run(*args)
             assert failure.returncode == 2 and (zh if lang == 'zh-CN' else en) in failure.stderr.decode()

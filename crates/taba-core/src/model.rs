@@ -33,6 +33,31 @@ pub enum Code {
     ReadOnly,
     Internal,
 }
+/// Machine output retains its original message. Only explicitly named
+/// diagnostics can be localized. Parameters can contain arbitrary text.
+#[derive(Debug, Clone)]
+pub(crate) struct Diagnostic {
+    pub id: &'static str,
+    pub args: Vec<(&'static str, String)>,
+    labels: Vec<(&'static str, &'static str)>,
+    cause: Option<Box<Diagnostic>>,
+}
+impl Diagnostic {
+    pub(crate) fn render(&self, lang: crate::Language) -> String {
+        let cause = self.cause.as_ref().map(|c| c.render(lang));
+        let mut args = self
+            .args
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>();
+        args.extend(self.labels.iter().map(|(key, id)| (*key, lang.text(id))));
+        if let Some(value) = &cause {
+            args.push(("error", value));
+        }
+        lang.format(self.id, &args)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Error {
     pub code: Code,
@@ -40,6 +65,8 @@ pub struct Error {
     pub path: Option<String>,
     #[serde(skip)]
     pub partial: Option<Box<Report>>,
+    #[serde(skip)]
+    pub(crate) diagnostic: Option<Box<Diagnostic>>,
 }
 impl Error {
     pub fn new(code: Code, message: impl Into<String>) -> Self {
@@ -48,7 +75,47 @@ impl Error {
             message: message.into(),
             path: None,
             partial: None,
+            diagnostic: None,
         }
+    }
+    pub fn msg(code: Code, id: &'static str) -> Self {
+        Self::localized(code, id, [])
+    }
+    pub fn option(id: &'static str) -> Self {
+        Self::msg(Code::InvalidOption, id)
+    }
+    pub fn localized<const N: usize>(
+        code: Code,
+        id: &'static str,
+        args: [(&'static str, String); N],
+    ) -> Self {
+        let diagnostic = Box::new(Diagnostic {
+            id,
+            args: args.into(),
+            labels: Vec::new(),
+            cause: None,
+        });
+        let mut error = Self::new(code, diagnostic.render(crate::Language::Chinese));
+        error.diagnostic = Some(diagnostic);
+        error
+    }
+    pub fn label(mut self, key: &'static str, id: &'static str) -> Self {
+        if let Some(info) = self.diagnostic.as_mut() {
+            info.labels.push((key, id));
+            self.message = info.render(crate::Language::Chinese);
+        }
+        self
+    }
+    pub fn caused_by(mut self, cause: Error) -> Self {
+        if let Some(info) = self.diagnostic.as_mut() {
+            if cause.diagnostic.is_some() {
+                info.cause = cause.diagnostic;
+            } else {
+                info.args.push(("error", cause.message));
+            }
+            self.message = info.render(crate::Language::Chinese);
+        }
+        self
     }
     pub fn at(mut self, p: impl AsRef<Path>) -> Self {
         self.path = Some(p.as_ref().display().to_string());
@@ -67,14 +134,10 @@ impl Error {
         Self::from(e).at(p)
     }
     pub fn cancelled() -> Self {
-        Self::new(Code::Cancelled, "已取消任务")
+        Self::msg(Code::Cancelled, "error.cancelled")
     }
     pub fn conflict(p: impl AsRef<Path>) -> Self {
-        Self::new(
-            Code::Conflict,
-            "目标已存在或已变化，请换名、选择其他目录或取消",
-        )
-        .at(p)
+        Self::msg(Code::Conflict, "error.overwrite").at(p)
     }
     pub fn invalid(m: impl Into<String>) -> Self {
         Self::new(Code::InvalidOption, m)
@@ -457,13 +520,16 @@ impl Level {
         }
     }
     pub fn label(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Store => "存储",
-            Self::Fastest => "最快",
-            Self::Fast => "快速",
-            Self::Good => "较好",
-            Self::Normal => "标准",
-            Self::Max => "最大",
+            Self::Store => "form.store",
+            Self::Fastest => "form.fastest",
+            Self::Fast => "form.fast",
+            Self::Good => "form.good",
+            Self::Normal => "form.normal",
+            Self::Max => "form.max",
         }
     }
     pub fn method(self, f: Format) -> &'static str {
@@ -543,10 +609,7 @@ pub(crate) struct IndexBudget {
 impl IndexBudget {
     pub(crate) fn path_depth(path: &str) -> Result<()> {
         if path.split('/').nth(512).is_some() {
-            return Err(Error::new(
-                Code::Limit,
-                "条目路径层级超过 512，请缩短目录层级",
-            ));
+            return Err(Error::msg(Code::Limit, "model.depth"));
         }
         Ok(())
     }
@@ -554,10 +617,7 @@ impl IndexBudget {
         self.names = self.names.saturating_add(1);
         self.bytes = self.bytes.saturating_add(len);
         if self.names > 2_000_000 || self.bytes > 256 * 1024 * 1024 {
-            return Err(Error::new(
-                Code::Limit,
-                "索引超过 200 万行或名称总长超过 256 MiB，请缩小压缩包规模",
-            ));
+            return Err(Error::msg(Code::Limit, "model.limit"));
         }
         Ok(())
     }
@@ -589,26 +649,30 @@ impl Archive {
         for (path, before) in self.parts.iter().zip(&self.stamps) {
             control.check()?;
             if &crate::stamp(path)? != before {
-                return Err(Error::new(Code::Changed, "压缩包已被修改，请刷新后重试").at(path));
+                return Err(Error::msg(Code::Changed, "model.changed").at(path));
             }
         }
         Ok(())
     }
     pub fn delete_reason(&self) -> Option<&'static str> {
+        self.delete_block()
+            .map(|id| crate::Language::Chinese.text(id))
+    }
+    pub fn delete_block(&self) -> Option<&'static str> {
         if !self.format.capabilities(Level::Normal).delete {
-            Some("RAR / RAR5 只读")
+            Some("model.rar")
         } else if self.encrypted() {
-            Some("加密压缩包禁止删除条目")
+            Some("model.encrypted")
         } else if self.parts.len() != 1 || crate::is_volume(&self.path) {
-            Some("分卷包禁止删除条目")
+            Some("model.split")
         } else if self.warnings != 0 {
-            Some("压缩包有警告，无法保证保留内容")
+            Some("model.warning")
         } else if self.metadata_lock {
-            Some("压缩包包含注释或附加数据，无法保证完整保留")
+            Some("model.metadata")
         } else if self.entries.iter().any(|e| e.link) {
-            Some("包内存在链接，禁止修改")
+            Some("model.links")
         } else if self.stamps.iter().any(|s| s.readonly) {
-            Some("压缩包为只读")
+            Some("model.readonly")
         } else {
             None
         }
@@ -630,7 +694,7 @@ impl CreateOptions {
     pub fn validate(&self, path: &Path) -> Result<()> {
         let available = self.format.capabilities(self.level);
         if !available.create {
-            return Err(Error::new(Code::Unsupported, "仅支持创建 ZIP 或 7z"));
+            return Err(Error::msg(Code::Unsupported, "model.create"));
         }
         if self.format != Format::Rar
             && (self.solid
@@ -638,59 +702,52 @@ impl CreateOptions {
                 || self.cache_dir.is_some()
                 || matches!(self.level, Level::Fastest | Level::Good))
         {
-            return Err(Error::invalid(
-                "固实、恢复记录、缓存目录和最快/较好等级仅用于 RAR",
-            ));
+            return Err(Error::option("model.rar_settings"));
         }
         if self
             .recovery_percent
             .is_some_and(|n| !(1..=100).contains(&n))
         {
-            return Err(Error::invalid("RAR 恢复记录限 1–100%，关闭时不传此参数"));
+            return Err(Error::option("model.recovery"));
         }
         if self.format == Format::Rar && self.volume.is_some_and(|v| v < 65536) {
-            return Err(Error::invalid("RAR 单卷至少为 64 KiB"));
+            return Err(Error::option("model.minimum"));
         }
         if path.extension().is_some() && Format::for_path(path) != Some(self.format)
             || crate::is_volume(path)
         {
-            return Err(Error::invalid(format!(
-                "扩展名应为 .{}，请修改文件名",
-                self.format.extension()
-            ))
+            return Err(Error::localized(
+                Code::InvalidOption,
+                "error.extension",
+                [("extension", self.format.extension().to_string())],
+            )
             .at(path));
         }
         if let Some(d) = self.dictionary {
             if !available.dictionary {
-                return Err(Error::invalid("自选字典仅适用于 7z 的 LZMA2 方法"));
+                return Err(Error::option("model.dictionary"));
             }
             if !(4096..=134217728).contains(&d) || !d.is_power_of_two() {
-                return Err(Error::invalid("字典应为 4 KiB 至 128 MiB 的 2 次幂"));
+                return Err(Error::option("model.power"));
             }
         }
         if let Some(v) = self.volume
             && (!available.volumes || !(1024..=1 << 40).contains(&v))
         {
-            return Err(Error::invalid(
-                "仅 7z / RAR 支持分卷，7z 最小 1 KiB，RAR 最小 64 KiB，最大 1 TiB",
-            ));
+            return Err(Error::option("model.volume"));
         }
         if self.encrypt_names && (self.password.is_none() || !available.header_encryption) {
-            return Err(Error::invalid("文件名加密需要 7z 或 RAR 格式并设置密码"));
+            return Err(Error::option("model.names"));
         }
         if let Some(p) = &self.password {
             validate_password(p)?;
             if self.format == Format::Rar && (p.len() > 127 || p.chars().any(char::is_control)) {
-                return Err(Error::invalid(
-                    "RAR 密码不得包含控制字符，UTF-8 最多 127 字节",
-                ));
+                return Err(Error::option("model.rar_password"));
             }
             if self.format == Format::Zip
                 && (p.len() > 99 || !p.bytes().all(|b| (32..127).contains(&b)))
             {
-                return Err(Error::invalid(
-                    "ZIP AES 密码限 1–99 个可打印 ASCII 字符，中文密码请使用 7z",
-                ));
+                return Err(Error::option("model.zip_password"));
             }
         }
         Ok(())
@@ -698,9 +755,7 @@ impl CreateOptions {
 }
 pub fn validate_password(p: &str) -> Result<()> {
     if p.is_empty() || p.contains(['\0', '\r', '\n']) || p.encode_utf16().count() > 1024 {
-        return Err(Error::invalid(
-            "密码限 1–1024 个 UTF-16 单元，不能含空字符或换行",
-        ));
+        return Err(Error::option("model.password"));
     }
     Ok(())
 }
@@ -713,14 +768,14 @@ pub fn parse_size(v: &str) -> Result<u64> {
         "k" | "kib" => 1024,
         "m" | "mib" => 1 << 20,
         "g" | "gib" => 1 << 30,
-        _ => return Err(Error::invalid("容量单位应为 B、KiB、MiB 或 GiB")),
+        _ => return Err(Error::option("model.unit")),
     };
     digits
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(mul))
         .filter(|v| *v > 0)
-        .ok_or_else(|| Error::invalid("容量须为正整数且不能溢出"))
+        .ok_or_else(|| Error::option("model.capacity"))
 }
 pub fn size(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];

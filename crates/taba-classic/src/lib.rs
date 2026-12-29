@@ -127,7 +127,7 @@ impl Preferences {
         let Some(meta) = existing(path)? else {
             return Ok((Self::default(), None));
         };
-        let invalid = || Error::invalid("设置文件无法识别。请先备份并改名，再保存设置").at(path);
+        let invalid = || Error::option("error.settings_invalid").at(path);
         const MAX: u64 = 256 * 1024;
         if !meta.is_file() || meta.len() > MAX {
             return Err(invalid());
@@ -236,6 +236,12 @@ pub fn resolve_input(base: &Path, text: &str) -> PathBuf {
 /// Extra places offered by the directory picker's Roots/位置 button.
 /// Linux includes the XDG user directories and common mount points.
 pub fn navigation_roots() -> Vec<(String, PathBuf)> {
+    root_ids()
+        .into_iter()
+        .map(|(id, p)| (Language::Chinese.text(&id).to_owned(), p))
+        .collect()
+}
+fn root_ids() -> Vec<(String, PathBuf)> {
     #[cfg(target_os = "linux")]
     {
         let mut roots = Vec::new();
@@ -245,7 +251,7 @@ pub fn navigation_roots() -> Vec<(String, PathBuf)> {
             }
         };
         if let Some(home) = home_dir() {
-            push("主目录", home.clone());
+            push("picker.home", home.clone());
             let mut user_dirs = Vec::new();
             let dirs_file = xdg_config_home()
                 .map(|d| d.join("user-dirs.dirs"))
@@ -270,28 +276,35 @@ pub fn navigation_roots() -> Vec<(String, PathBuf)> {
                         continue;
                     };
                     let label = match key {
-                        "XDG_DESKTOP_DIR" => "桌面",
-                        "XDG_DOWNLOAD_DIR" => "下载",
-                        "XDG_DOCUMENTS_DIR" => "文档",
-                        "XDG_PICTURES_DIR" => "图片",
-                        "XDG_MUSIC_DIR" => "音乐",
-                        "XDG_VIDEOS_DIR" => "视频",
-                        "XDG_TEMPLATES_DIR" => "模板",
-                        "XDG_PUBLICSHARE_DIR" => "公共",
+                        "XDG_DESKTOP_DIR" => "picker.desktop",
+                        "XDG_DOWNLOAD_DIR" => "picker.download",
+                        "XDG_DOCUMENTS_DIR" => "picker.documents",
+                        "XDG_PICTURES_DIR" => "picker.pictures",
+                        "XDG_MUSIC_DIR" => "picker.music",
+                        "XDG_VIDEOS_DIR" => "picker.video",
+                        "XDG_TEMPLATES_DIR" => "picker.templates",
+                        "XDG_PUBLICSHARE_DIR" => "picker.public",
                         _ => continue,
                     };
                     user_dirs.push((label, path));
                 }
             }
-            for label in ["桌面", "下载", "文档", "图片", "音乐", "视频"] {
+            for label in [
+                "picker.desktop",
+                "picker.download",
+                "picker.documents",
+                "picker.pictures",
+                "picker.music",
+                "picker.video",
+            ] {
                 if !user_dirs.iter().any(|(l, _)| *l == label)
                     && let Some(found) = [
-                        ("Desktop", "桌面"),
-                        ("Downloads", "下载"),
-                        ("Documents", "文档"),
-                        ("Pictures", "图片"),
-                        ("Music", "音乐"),
-                        ("Videos", "视频"),
+                        ("Desktop", "picker.desktop"),
+                        ("Downloads", "picker.download"),
+                        ("Documents", "picker.documents"),
+                        ("Pictures", "picker.pictures"),
+                        ("Music", "picker.music"),
+                        ("Videos", "picker.video"),
                     ]
                     .into_iter()
                     .find(|(en, zh)| *zh == label && home.join(en).is_dir())
@@ -303,8 +316,8 @@ pub fn navigation_roots() -> Vec<(String, PathBuf)> {
                 push(label, path);
             }
         }
-        push("根目录", PathBuf::from("/"));
-        for (label, path) in [("挂载", "/mnt"), ("媒体", "/media")] {
+        push("picker.root", PathBuf::from("/"));
+        for (label, path) in [("picker.mounted", "/mnt"), ("picker.media", "/media")] {
             push(label, PathBuf::from(path));
         }
         roots
@@ -360,7 +373,14 @@ impl InputCounts {
                     "help.terminal",
                     &[
                         ("size", &size),
-                        ("state", lang.label(if mouse { "开启" } else { "关闭" })),
+                        (
+                            "state",
+                            lang.text(if mouse {
+                                "form.enabled"
+                            } else {
+                                "button.close"
+                            }),
+                        ),
                     ],
                 )
             } else {
@@ -387,7 +407,7 @@ impl InputCounts {
         ]
     }
 }
-type RarReply = (serde_json::Value, Option<rar::ProbeIdentity>);
+type RarReply = rar::ProbeInfo;
 
 pub struct Ui {
     pub browser: Browser,
@@ -436,6 +456,7 @@ pub struct Ui {
     rar_identity: Option<rar::ProbeIdentity>,
     rar_checked: Option<Instant>,
     pub(crate) rar_probe: Option<serde_json::Value>,
+    rar_message: Option<Message>,
     pub(crate) queue_jobs: Vec<queue_ui::QueueJob>,
     pub(crate) queue_rows: Vec<queue_ui::QueueRow>,
     pub(crate) queue_error: Option<String>,
@@ -495,6 +516,7 @@ impl Ui {
             rar_checked: None,
             rar_identity: None,
             rar_probe: None,
+            rar_message: None,
             queue_jobs: Vec::new(),
             queue_rows: Vec::new(),
             queue_error: None,
@@ -596,7 +618,7 @@ impl Ui {
         self.push(d)
     }
     pub fn fail(&mut self, e: Error) {
-        self.message = e.to_string();
+        self.message = self.language().diagnostic(&e);
         if let Some(d) = self.dialogs.last_mut() {
             d.error = self.message.clone();
             if matches!(d.sheet, Sheet::Extract { .. } | Sheet::Open) && d.get("path").is_empty() {
@@ -606,7 +628,9 @@ impl Ui {
             }
             self.dirty = true
         } else {
-            self.tell("操作未完成", vec![self.message.clone()])
+            let mut d = Dialog::named(Sheet::Message, "task.failed_action", &[Button::Ok]);
+            d.message(Message::error(e));
+            self.push(d);
         }
     }
     pub fn current_dir(&self) -> PathBuf {

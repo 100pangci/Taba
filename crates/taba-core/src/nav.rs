@@ -30,7 +30,7 @@ impl Place {
     pub fn parse(s: &str, dir: &Path) -> Result<Self> {
         let s = s.trim_matches('"');
         if s.is_empty() {
-            return Err(Error::invalid("请填写目录或压缩包位置"));
+            return Err(Error::option("nav.location"));
         }
         // The visible separator is followed by a slash. A plain » inside a
         // valid disk name is not an instruction to change archive roots.
@@ -69,12 +69,15 @@ pub const COLUMNS: [Column; 6] = [
 ];
 impl Column {
     pub fn name(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Name => "名称",
-            Self::Size => "大小",
-            Self::Type => "类型",
-            Self::Modified => "修改时间",
-            Self::Packed => "压缩后",
+            Self::Name => "column.name",
+            Self::Size => "column.size",
+            Self::Type => "column.type",
+            Self::Modified => "column.modified",
+            Self::Packed => "column.packed",
             Self::Crc => "CRC",
         }
     }
@@ -123,18 +126,21 @@ impl Row {
         leaf(&self.id)
     }
     pub fn kind(&self) -> String {
+        self.kind_in(Language::Chinese)
+    }
+    pub fn kind_in(&self, lang: Language) -> String {
         if self.staging {
-            "暂存待核对".into()
+            lang.text("nav.staging").into()
         } else if self.link {
-            "链接".into()
+            lang.text("kind.link").into()
         } else if self.dir {
-            "文件夹".into()
+            lang.text("kind.folder").into()
         } else if let Some(f) = self.archive {
-            format!("{} 压缩包", f.name())
+            lang.format("kind.package", &[("ext", f.name())])
         } else if let Some((_, ext)) = self.name().rsplit_once('.') {
-            format!("{} 文件", ext.to_uppercase())
+            lang.format("kind.extension", &[("ext", &ext.to_uppercase())])
         } else {
-            "文件".into()
+            lang.text("menu.file").into()
         }
     }
     pub fn value(&self, col: Column) -> String {
@@ -175,8 +181,8 @@ pub struct Catalog {
     pub source: PathBuf,
     pub archive: Option<Arc<Archive>>,
     pub rows: Vec<Row>,
-    pub unsafe_reason: Option<String>,
-    pub staging_notice: Option<String>,
+    pub unsafe_reason: Option<Error>,
+    pub staging_notice: Option<Error>,
     children: HashMap<String, Vec<usize>>,
     disk_identities: Vec<Option<DiskIdentity>>,
     pub delete_block: Option<&'static str>,
@@ -198,11 +204,9 @@ impl Catalog {
             ..Self::default()
         };
         if path.is_dir() {
-            c.stage("读取目录", None)?;
+            c.begin("stage.dir", None)?;
             if Stage::marked(&path) {
-                cat.staging_notice = Some(
-                    "暂存区可能仍在使用。请先查看 Taba 暂存说明.txt，勿直接执行或分享文件。".into(),
-                );
+                cat.staging_notice = Some(Error::msg(Code::Changed, "nav.notice"));
             }
             for f in fs::read_dir(&path).map_err(|e| Error::io(e, &path))? {
                 c.check()?;
@@ -217,8 +221,10 @@ impl Catalog {
                             .take(64)
                             .map(|b| format!("{b:02x}"))
                             .collect::<String>();
-                        cat.staging_notice = Some(format!(
-                            "已拒绝无法无损表示的文件名（非 UTF-8）：{description}"
+                        cat.staging_notice = Some(Error::localized(
+                            Code::UnsafePath,
+                            "error.invalid_name",
+                            [("name", description)],
                         ));
                         continue;
                     }
@@ -243,7 +249,11 @@ impl Catalog {
                     if r.dir && !r.link && Stage::marked(&f.path()) {
                         r.staging = true;
                         cat.staging_notice.get_or_insert_with(|| {
-                            format!("暂存待核对  {} · 可能有任务正在使用", r.id)
+                            Error::localized(
+                                Code::Changed,
+                                "error.pending",
+                                [("path", r.id.clone())],
+                            )
                         });
                     }
                 }
@@ -256,7 +266,7 @@ impl Catalog {
                 if matches!(e.code, Code::Limit | Code::Cancelled) {
                     return Err(e);
                 }
-                cat.unsafe_reason = Some(e.to_string());
+                cat.unsafe_reason = Some(e);
             }
             let mut budget = IndexBudget::default();
             let mut known = HashMap::<String, usize>::new();
@@ -287,7 +297,7 @@ impl Catalog {
                     cat.rows.push(r)
                 }
             }
-            cat.delete_block = a.delete_reason();
+            cat.delete_block = a.delete_block();
             cat.archive = Some(a);
         }
         for (idx, r) in cat.rows.iter().enumerate() {
@@ -386,16 +396,15 @@ impl SourceSnapshot {
         let total = match &self.selection {
             SourceRows::Marked(_, set) => set.len(),
             SourceRows::Row(_) => 1,
-            SourceRows::Archive => return Err(Error::invalid("请选择来源")),
+            SourceRows::Archive => return Err(Error::option("error.source")),
         };
-        c.stage("核对来源", Some(total as u64))?;
+        c.begin("source.stage", Some(total as u64))?;
         let mut done = 0;
         let mut check = |index: usize| -> Result<()> {
             c.check()?;
             let row = &cat.rows[index];
             let path = cat.source.join(&row.id);
-            let changed =
-                || Error::new(Code::Changed, Language::Chinese.text("error.menu_source")).at(&path);
+            let changed = || Error::msg(Code::Changed, "error.menu_source").at(&path);
             let now = fs::symlink_metadata(&path).map_err(|_| changed())?;
             if reparse(&now)
                 || !(now.is_dir() && row.dir || now.is_file() && row.size == Some(now.len()))
@@ -427,10 +436,7 @@ impl SourceSnapshot {
             SourceRows::Archive => unreachable!(),
         }
         if done != total {
-            return Err(Error::new(
-                Code::Changed,
-                Language::Chinese.text("error.menu_source"),
-            ));
+            return Err(Error::msg(Code::Changed, "error.menu_source"));
         }
         c.check()
     }
@@ -455,11 +461,11 @@ impl View {
         let children = cat
             .children
             .get(dir)
-            .ok_or_else(|| Error::new(Code::MissingEntry, "包内目录不存在").at(dir))?;
+            .ok_or_else(|| Error::msg(Code::MissingEntry, "nav.absent").at(dir))?;
         let mut order = Vec::new();
         if let Some(f) = &loc.filter {
             let q = f.query.to_lowercase();
-            c.stage("查找名称", Some(cat.rows.len() as u64))?;
+            c.begin("form.find", Some(cat.rows.len() as u64))?;
             for (i, r) in cat.rows.iter().enumerate() {
                 if i % 256 == 0 {
                     c.update(|p| p.done = i as u64)?
@@ -476,7 +482,7 @@ impl View {
         } else {
             order.clone_from(children);
         }
-        c.stage("排列列表", None)?;
+        c.begin("stage.sort", None)?;
         order.sort_unstable_by(|&i, &j| {
             let a = &cat.rows[i];
             let b = &cat.rows[j];
@@ -905,7 +911,7 @@ impl Browser {
             Scope::Archive => return Ok(Selection::all()),
         };
         if s.entries.is_empty() {
-            return Err(Error::invalid("此范围没有可操作条目"));
+            return Err(Error::option("hint.range"));
         }
         Ok(s)
     }
@@ -914,9 +920,9 @@ impl Browser {
     pub fn extraction_scope(&self, scope: Scope) -> Result<ExtractionScope> {
         let archive = self
             .archive()
-            .ok_or_else(|| Error::invalid("请选择压缩包"))?;
+            .ok_or_else(|| Error::option("error.archive"))?;
         if let Some(reason) = &self.view.catalog.unsafe_reason {
-            return Err(Error::new(Code::UnsafePath, reason.clone()));
+            return Err(reason.clone());
         }
         let selection = self.selection(scope)?;
         let complete = selection.base.is_empty()
@@ -961,10 +967,13 @@ impl ExtractionScope {
         }
     }
     pub fn label(&self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(&self) -> &'static str {
         if self.scope == Scope::Folder && !self.selection.entries.is_empty() {
-            "全部可见结果"
+            "form.results"
         } else {
-            self.scope.name()
+            self.scope.label_id()
         }
     }
 }
@@ -977,11 +986,14 @@ pub enum Scope {
 }
 impl Scope {
     pub fn name(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Selected => "已选条目",
-            Self::Current => "仅当前项",
-            Self::Folder => "当前目录全部",
-            Self::Archive => "整包",
+            Self::Selected => "form.selected",
+            Self::Current => "form.current",
+            Self::Folder => "form.folder",
+            Self::Archive => "form.archive",
         }
     }
 }

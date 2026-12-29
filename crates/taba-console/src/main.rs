@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     match launch::route(&args[1..], signals) {
         launch::Route::Gui(path) => return launch::desktop(path, signals),
         launch::Route::Error(message) => {
-            return cli::output("help", json, Err(Error::new(Code::Usage, message)));
+            return cli::output("help", json, Err(Error::msg(Code::Usage, message)));
         }
         launch::Route::Tui => {
             if args.get(1).is_some_and(|s| s == "--tui") {
@@ -88,14 +88,7 @@ fn main() -> ExitCode {
         .take_while(|s| *s != "--")
         .any(|s| password_argument(s))
     {
-        return cli::output(
-            name,
-            json,
-            Err(Error::new(
-                Code::Usage,
-                "禁止在参数中传入密码。请使用 --password-stdin 和重定向的标准输入。",
-            )),
-        );
+        return cli::output(name, json, Err(Error::msg(Code::Usage, "usage.passarg")));
     }
     // Hyphenated names are legal, but never swallow an entire option as
     // a missing value. A leading double dash can still be written --entry=--name.
@@ -105,15 +98,9 @@ fn main() -> ExitCode {
             .take_while(|p| p[0] != "--")
             .any(|pair| pair[0] == "--entry" && pair[1].to_string_lossy().starts_with("--"))
     {
-        return cli::output(
-            name,
-            json,
-            Err(Error::new(
-                Code::Usage,
-                "--entry 缺少名称。名称以两个短横线开头时请用 --entry=--名称。",
-            )),
-        );
+        return cli::output(name, json, Err(Error::msg(Code::Usage, "usage.badentry")));
     }
+    cli::set_help_language(json);
     let app = match cli::App::try_parse_from(args) {
         Ok(app) => app,
         Err(e) if e.exit_code() == 0 => {
@@ -121,8 +108,7 @@ fn main() -> ExitCode {
                 return cli::print_help(name, e.to_string());
             }
             use std::io::Write;
-            let _ = std::io::stdout()
-                .write_all(taba_core::Language::cli().help(e.to_string()).as_bytes());
+            let _ = std::io::stdout().write_all(e.to_string().as_bytes());
             return ExitCode::SUCCESS;
         }
         Err(e) => {
@@ -142,14 +128,7 @@ fn main() -> ExitCode {
     #[cfg(feature = "tui")]
     if let cli::Command::Tui { path } = app.command {
         if !signals.interactive {
-            return cli::output(
-                "tui",
-                false,
-                Err(Error::new(
-                    Code::Usage,
-                    "全屏终端需要未重定向的标准输入和标准输出。脚本请使用 list、test、extract 或 create。",
-                )),
-            );
+            return cli::output("tui", false, Err(Error::msg(Code::Usage, "usage.redirect")));
         }
         return match tui::run(&path) {
             Ok(()) => ExitCode::SUCCESS,

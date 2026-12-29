@@ -95,7 +95,7 @@ impl Ui {
             && self.menu_context != (b.generation, b.selection_revision, b.pos.cursor)
         {
             self.close_menu();
-            self.message = "位置或选择已变化，请重新打开菜单".into();
+            self.message = self.language().text("error.context").into();
             return true;
         }
         false
@@ -163,10 +163,7 @@ impl Ui {
             return;
         };
         if r.link {
-            self.fail(Error::new(
-                Code::UnsafePath,
-                "不自动跟随链接，请在地址栏填写实际目录",
-            ));
+            self.fail(Error::msg(Code::UnsafePath, "nav.link_error"));
             return;
         }
         if b.archive().is_some() && r.dir {
@@ -231,13 +228,13 @@ impl Ui {
                 let mut d =
                     Dialog::named(Sheet::Open, "nav.open_title", &[Button::Ok, Button::Close]);
                 d.fields = vec![
-                    Field::text("path", "路径", self.current_dir().display().to_string()),
+                    Field::text("path", "nav.path", self.current_dir().display().to_string()),
                     Field::link("browse", Button::Browse),
                 ];
                 if !self.terminal {
                     d.fields.push(Field::link("file", Button::ChooseFile))
                 }
-                d.lines = vec!["输入路径，或浏览选择可用位置".into()];
+                d.message(Message::text("nav.open_hint"));
                 self.push(d);
             }
             Enter => self.open_row(),
@@ -312,7 +309,7 @@ impl Ui {
             Clear => b.clear_marks(),
             Anchor => {
                 b.pin_start();
-                self.message = "范围起点已设置".into();
+                self.message = self.language().text("nav.mark_anchor").into();
             }
             Range => {
                 b.finish_range();
@@ -322,21 +319,23 @@ impl Ui {
             Mouse => {
                 self.mouse = !self.mouse;
                 self.invalidate_input();
-                self.message = if self.mouse {
-                    "鼠标已开启"
-                } else {
-                    "鼠标已关闭 · Ctrl+G 或 m → 选项恢复"
-                }
-                .into();
+                self.message = self
+                    .language()
+                    .text(if self.mouse {
+                        "nav.mouse_on"
+                    } else {
+                        "nav.mouse_off"
+                    })
+                    .into();
             }
             Exit => self.request_exit(),
             Find | Filter => {
                 let mut d = Dialog::named(Sheet::Find, "form.find", &[Button::Ok, Button::Close]);
                 d.lines = vec![b.address()];
-                d.fields = vec![Field::text("query", "名称包含", "")];
+                d.fields = vec![Field::text("query", "form.query", "")];
                 if b.archive().is_some() {
                     d.fields
-                        .push(Field::check("recursive", "在包内递归查找", cmd == Find))
+                        .push(Field::check("recursive", "form.recursive", cmd == Find))
                 }
                 self.push(d)
             }
@@ -353,15 +352,11 @@ impl Ui {
                         "form.repair",
                         &[Button::Ok, Button::Close],
                     );
-                    d.lines = vec![
-                        format!("来源：{}", source.display()),
-                        if rev {
-                            "仅重建一个缺卷。无法确定时请填写缺失的 .partN.rar 原名，整组验证后另存。"
-                        } else {
-                            "仅支持单卷。验证通过后另存，不覆盖已有文件。"
-                        }
-                        .into(),
-                    ];
+                    d.message(Message::new(
+                        "display.source",
+                        [("path", Argument::Raw(source.display().to_string()))],
+                    ));
+                    d.message(Message::text(if rev { "form.rev" } else { "form.single" }));
                     d.binding = Binding {
                         source: self.browser.snapshot(false),
                         engine: self.rar_identity.clone(),
@@ -378,7 +373,7 @@ impl Ui {
                     }
                     d.fields = vec![Field::text(
                         "output",
-                        "另存为",
+                        "form.saveas",
                         target.display().to_string(),
                     )];
                     self.push(d);
@@ -401,11 +396,9 @@ impl Ui {
                         "form.integrity",
                         &[Button::Ok, Button::Close],
                     );
-                    d.lines = vec![
-                        source.display().to_string(),
-                        "只校验，不解压到磁盘。后台任务需要密码时可在 F8 补充。".into(),
-                    ];
-                    d.fields = vec![Field::check("background", "后台提交（F8 管理）", false)];
+                    d.lines.push(source.display().to_string());
+                    d.message(Message::text("task.test"));
+                    d.fields = vec![Field::check("background", "form.bg", false)];
                     d.focus_button(Button::Ok);
                     d.binding.source = b.snapshot(false);
                     self.push(d);
@@ -578,11 +571,11 @@ impl Ui {
                     .filter(|current| Arc::ptr_eq(current, &arc))
                     .and(self.browser.view.catalog.unsafe_reason.as_ref());
                 if let Some(reason) = problem {
-                    info.lines.push(reason.clone());
-                } else if let Some(reason) = arc.delete_reason() {
-                    info.lines.push(reason.to_owned());
+                    info.message(Message::error(reason.clone()));
+                } else if let Some(reason) = arc.delete_block() {
+                    info.message(Message::text(reason));
                 } else {
-                    info.lines.push("可在包内选择条目后请求删除".into());
+                    info.message(Message::text("form.delete_hint"));
                 }
                 self.push(info);
             }
@@ -607,8 +600,8 @@ impl Ui {
                 }
                 let choice = Field::choice(
                     "scope",
-                    "提取范围",
-                    scopes.iter().map(ExtractionScope::label),
+                    "form.scope",
+                    scopes.iter().map(ExtractionScope::label_id),
                     0,
                 );
                 let mut d = Dialog::named(
@@ -622,14 +615,14 @@ impl Ui {
                 d.fields = vec![
                     Field::text(
                         "path",
-                        "目的地",
+                        "form.dest",
                         suggest_dest(&arc.path).display().to_string(),
                     ),
                     Field::link("browse", Button::Browse),
                     choice,
                     conflict_choice(self.prefs.conflict),
                     #[cfg(target_os = "linux")]
-                    Field::check("background", "后台提交（F8 管理）", false),
+                    Field::check("background", "form.bg", false),
                 ];
                 self.push(d);
                 self.changed();
@@ -674,7 +667,7 @@ impl Ui {
                 .is_some_and(|d| matches!(d.sheet, Sheet::Exit))
             {
                 let mut d = Dialog::named(Sheet::Exit, "form.exit", &[Button::Close, Button::Quit]);
-                d.lines = vec!["返回任务，或取消并等待临时文件清理后退出。".into()];
+                d.message(Message::text("form.exitnote"));
                 self.push(d)
             }
         } else {
@@ -722,8 +715,8 @@ pub const POLICIES: [Conflict; 5] = [
 pub(crate) fn conflict_choice(value: Conflict) -> Field {
     Field::choice(
         "conflict",
-        "同名处理",
-        POLICIES.map(Conflict::label),
+        "form.conflict",
+        POLICIES.map(Conflict::label_id),
         POLICIES.iter().position(|&p| p == value).unwrap(),
     )
 }
@@ -751,7 +744,7 @@ impl Ui {
                     } else {
                         self.stop_navigation(true)
                     }
-                    self.message = "已取消密码输入".into();
+                    self.message = self.language().text("form.password_cancel").into();
                 }
                 Sheet::Directory { .. } => self.stop_picker(),
                 Sheet::Open => self.stop_navigation(true),
@@ -813,10 +806,11 @@ impl Ui {
         }
         if b == Explain {
             if let Some(d) = self.dialogs.last().filter(|d| !d.error.is_empty()) {
-                self.tell(
-                    "错误详情",
-                    vec![d.error.clone(), "关闭可返回原表单继续修改。".into()],
-                );
+                let mut detail = Dialog::named(Sheet::Message, "button.details", &[Button::Ok]);
+                detail.title(Message::text(Button::Explain.label_id()));
+                detail.lines.push(d.error.clone());
+                detail.message(Message::text("form.close_back"));
+                self.push(detail);
             }
             return Success(());
         }
@@ -856,10 +850,10 @@ impl Ui {
                         }
                         New => {
                             if folder.as_os_str().is_empty() {
-                                return Err(Error::invalid("请先选择盘符"));
+                                return Err(Error::option("nav.drive_error"));
                             }
                             let mut sub = Dialog::named(Sheet::NewDir, "form.newdir", &[Ok, Close]);
-                            sub.fields.push(Field::text("name", "目录名称", ""));
+                            sub.fields.push(Field::text("name", "form.dirname", ""));
                             self.push(sub)
                         }
                         OpenFolder => {
@@ -884,7 +878,7 @@ impl Ui {
                     let address = d
                         .lines
                         .get(d.chosen)
-                        .ok_or_else(|| Error::invalid("请选择历史位置"))?
+                        .ok_or_else(|| Error::option("nav.history_pick"))?
                         .clone();
                     self.pop();
                     self.focus = Focus::Address;
@@ -900,7 +894,7 @@ impl Ui {
                 }
                 Sheet::Directory { dir, paths } => {
                     if self.picker_job.is_some() {
-                        return Err(Error::invalid("目录读取中，请稍候或取消"));
+                        return Err(Error::option("nav.wait_read"));
                     }
                     let p = if d.focus == 0 {
                         normal(&resolve_input(dir, d.get("path")))?
@@ -912,7 +906,7 @@ impl Ui {
                         dir.clone()
                     };
                     if p.as_os_str().is_empty() {
-                        return Err(Error::invalid("请选择有效位置"));
+                        return Err(Error::option("nav.history_error"));
                     }
                     self.select_folder(p);
                 }
@@ -934,7 +928,7 @@ impl Ui {
                         return Err(preflight::engine_changed());
                     }
                     if d.get("output").trim().is_empty() {
-                        return Err(Error::invalid("请填写缺少的数据卷原名"));
+                        return Err(Error::option("error.rev"));
                     }
                     let source = source.clone();
                     let target = normal(&resolve_input(&dir, d.get("output")))?;
@@ -963,7 +957,7 @@ impl Ui {
                 Sheet::Find => {
                     let query = d.get("query").to_owned();
                     if query.is_empty() {
-                        return Err(Error::invalid("请输入名称的一部分"));
+                        return Err(Error::option("nav.search_query"));
                     }
                     let filter = Some(Filter {
                         query,
@@ -1005,7 +999,7 @@ impl Ui {
             }
             Cancel if matches!(d.sheet, Sheet::Reading(_)) => {
                 self.stop_navigation(true);
-                self.message = "已停止读取".into()
+                self.message = self.language().text("nav.stop_read").into()
             }
             Cancel | Quit => {
                 if b == Quit {
@@ -1059,12 +1053,13 @@ impl Ui {
                         .collect::<Vec<_>>()
                         .join("\n")
                 }));
-                self.message = if self.terminal {
-                    "已复制到 Taba 内部缓冲区，编辑时 Ctrl+V 粘贴"
-                } else {
-                    "已复制到剪贴板"
-                }
-                .into();
+                self.message = language
+                    .text(if self.terminal {
+                        "nav.copied_hint"
+                    } else {
+                        "nav.copied"
+                    })
+                    .into();
                 d.error.clear();
             }
             _ => (),
@@ -1305,7 +1300,7 @@ impl Ui {
                     }
                 } else if self.nav.is_some() {
                     self.stop_navigation(true);
-                    self.message = "已停止读取".into();
+                    self.message = self.language().text("nav.stop_read").into();
                 } else {
                     self.request_exit()
                 }
@@ -1389,7 +1384,7 @@ impl Ui {
         if k == "escape" {
             if self.nav.is_some() {
                 self.stop_navigation(true);
-                self.message = "已停止读取".into();
+                self.message = self.language().text("nav.stop_read").into();
             } else if self.focus != Focus::List {
                 self.focus = Focus::List
             } else if self.browser.view.location.filter.is_some() {
@@ -1693,7 +1688,7 @@ impl Ui {
             Target::EditCopy => {
                 if let Some(s) = self.editor().and_then(|ed| ed.copy()) {
                     self.clipboard = Some(s);
-                    self.message = "已复制到 Taba 内部缓冲区".into();
+                    self.message = self.language().text("nav.copied_buffer").into();
                 }
             }
             Target::EditPaste => self.key("ctrl-v", false),
@@ -1771,7 +1766,7 @@ impl Ui {
             Target::Field(i) => {
                 if let Some(d) = self.dialogs.last_mut() {
                     if let Some(why) = d.fields[i].disabled {
-                        d.error = why.into();
+                        d.error = self.prefs.language.current().text(why).into();
                         return;
                     }
                     if matches!(d.fields[i].value, Value::Line(_)) {

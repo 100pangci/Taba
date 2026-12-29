@@ -60,18 +60,18 @@ fn header(b: &[u8]) -> Option<Header> {
 }
 pub(crate) fn check_repair_header(bytes: &[u8]) -> Result<()> {
     if !bytes.starts_with(b"Rar!\x1a\x07\x00") && !bytes.starts_with(b"Rar!\x1a\x07\x01\x00") {
-        return Err(Error::new(Code::Unsupported, "来源缺少完整的 RAR 签名"));
+        return Err(Error::msg(Code::Unsupported, "group.signature"));
     }
     match header(bytes) {
-        Some(Header::Encrypted) => Err(Error::new(Code::Unsupported, "当前不支持加密头 RAR 修复")),
-        Some(Header::Volume(_)) => Err(Error::new(Code::Unsupported, "分卷不能作为单卷修复")),
+        Some(Header::Encrypted) => Err(Error::msg(Code::Unsupported, "group.encrypted")),
+        Some(Header::Volume(_)) => Err(Error::msg(Code::Unsupported, "group.single")),
         _ => Ok(()),
     }
 }
 fn inspect(path: &Path) -> Result<Header> {
     let m = fs::symlink_metadata(path).map_err(|e| Error::io(e, path))?;
     if !m.is_file() || reparse(&m) {
-        return Err(Error::new(Code::UnsafePath, "分卷不能是链接或特殊文件").at(path));
+        return Err(Error::msg(Code::UnsafePath, "group.regular").at(path));
     }
     let mut opt = fs::File::options();
     opt.read(true);
@@ -163,7 +163,7 @@ pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
     {
         return Ok(None);
     }
-    let dir = p.parent().ok_or_else(|| Error::invalid("未找到分卷目录"))?;
+    let dir = p.parent().ok_or_else(|| Error::option("group.location"))?;
     let mut files = BTreeMap::new();
     for item in fs::read_dir(dir)? {
         c.check()?;
@@ -173,19 +173,13 @@ pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
             continue;
         }
         if m.index >= 4096 {
-            return Err(Error::new(Code::Limit, "分卷数超过 4096"));
+            return Err(Error::msg(Code::Limit, "group.limit"));
         }
         if files.insert(m.index, (m.width, path.clone())).is_some() {
-            return Err(Error::new(Code::Ambiguous, "同一编号存在多个候选分卷").at(path));
+            return Err(Error::msg(Code::Ambiguous, "group.ambiguous").at(path));
         }
     }
-    let missing = || {
-        Error::new(
-            Code::MissingVolume,
-            "缺少首卷或中间卷，请将完整卷组放在同一目录",
-        )
-        .at(p)
-    };
+    let missing = || Error::msg(Code::MissingVolume, "group.missing").at(p);
     let width = files.get(&0).ok_or_else(missing)?.0;
     let mut result = vec![];
     for (i, (index, (digits, path))) in files.into_iter().enumerate() {
@@ -194,14 +188,14 @@ pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
             return Err(missing());
         }
         if width > 0 && digits != width.max((i + 1).to_string().len()) {
-            return Err(Error::new(Code::Ambiguous, "分卷数字宽度不一致").at(path));
+            return Err(Error::msg(Code::Ambiguous, "group.width").at(path));
         }
         match inspect(&path)? {
             Header::Encrypted if head == Header::Encrypted => {}
             Header::Volume(id)
                 if matches!(head, Header::Volume(_)) && id.is_none_or(|v| v == index) => {}
-            Header::Unknown => return Err(Error::new(Code::Corrupt, "分卷文件头损坏").at(path)),
-            _ => return Err(Error::new(Code::Ambiguous, "候选分卷的类型或卷号与组不符").at(path)),
+            Header::Unknown => return Err(Error::msg(Code::Corrupt, "group.header").at(path)),
+            _ => return Err(Error::msg(Code::Ambiguous, "group.identity").at(path)),
         }
         result.push(path);
     }
@@ -302,7 +296,7 @@ pub fn recovery_target(source: &Path, c: &Control) -> Result<Option<PathBuf>> {
     for item in fs::read_dir(
         source
             .parent()
-            .ok_or_else(|| Error::invalid("缺少来源目录"))?,
+            .ok_or_else(|| Error::option("error.source_dir"))?,
     )? {
         c.check()?;
         let path = item?.path();

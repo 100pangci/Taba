@@ -21,18 +21,18 @@ impl DeleteRequest {
         Self::prepare_with_control(a, selection, &Control::default())
     }
     pub fn prepare_with_control(a: &Archive, selection: Selection, c: &Control) -> Result<Self> {
-        c.stage("核对包内删除范围", None)?;
-        if let Some(reason) = a.delete_reason() {
-            return Err(Error::new(Code::ReadOnly, reason).at(&a.path));
+        c.begin("stage.delete", None)?;
+        if let Some(reason) = a.delete_block() {
+            return Err(Error::msg(Code::ReadOnly, reason).at(&a.path));
         }
         if selection.entries.is_empty() {
-            return Err(Error::invalid("删除前请明确勾选条目"));
+            return Err(Error::option("modify.selection"));
         }
         extract::check_index(a, Some(c))?;
         let mut indices = Vec::new();
         extract::visit_selection(a, &selection, Some(c), |index, _| indices.push(index))?;
         if indices.is_empty() || indices.len() >= a.entries.len() {
-            return Err(Error::invalid("不能清空压缩包，请至少保留一个条目"));
+            return Err(Error::option("modify.empty"));
         }
         Ok(Self { selection, indices })
     }
@@ -43,7 +43,7 @@ fn duplicate(tmp: &Stage, source: &Path, copy: &Path, c: &Control) -> Result<()>
     #[cfg(not(target_os = "linux"))]
     let mut file = File::open(source).map_err(|e| Error::io(e, source))?;
     let mut dest = tmp.create(copy)?;
-    c.stage("制作同卷临时副本", Some(file.metadata()?.len()))?;
+    c.begin("stage.copy", Some(file.metadata()?.len()))?;
     let mut buf = vec![0; 256 * 1024];
     loop {
         c.check()?;
@@ -68,8 +68,7 @@ fn verify_retained(
     dir: &Path,
     c: &Control,
 ) -> Result<()> {
-    let fail =
-        || Error::new(Code::Corrupt, "保留条目的内容或元数据发生变化，已停止替换").at(&before.path);
+    let fail = || Error::msg(Code::Corrupt, "modify.retained").at(&before.path);
     if after.entries.len() != keep.len() || before.format != after.format || after.warnings != 0 {
         return Err(fail());
     }
@@ -115,7 +114,7 @@ fn verify_retained(
                 None,
                 c,
             )?;
-            c.stage("逐项核对 SHA-256", Some(keep.len() as u64))?;
+            c.begin("stage.verify", Some(keep.len() as u64))?;
             for (i, file) in keep.iter().enumerate() {
                 let e = &before.entries[file.index as usize];
                 c.update(|p| {
@@ -142,11 +141,11 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
     let source = &a.path;
     let dir = source
         .parent()
-        .ok_or_else(|| Error::invalid("源路径缺失"))?;
+        .ok_or_else(|| Error::option("modify.source"))?;
     let _guard = DirGuard::take(dir, false)?;
     a.check_source()?;
     if DeleteRequest::prepare_with_control(a, req.selection.clone(), c)? != *req {
-        return Err(Error::new(Code::Changed, "选区或压缩包已变化，请重新确认").at(source));
+        return Err(Error::msg(Code::Changed, "modify.changed").at(source));
     }
     let remove = req.indices.iter().copied().collect::<HashSet<_>>();
     let keep = a
@@ -172,10 +171,10 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         a.check_source()?;
         let cloned = list(&copy, None, c)?;
         if cloned.entries != a.entries {
-            return Err(Error::new(Code::Changed, "源包目录在操作期间发生变化").at(source));
+            return Err(Error::msg(Code::Changed, "modify.directory").at(source));
         }
         test(&cloned, None, c)?;
-        c.stage("重建保留条目", None)?;
+        c.begin("stage.keep", None)?;
         Run {
             mode: Mode::Retain,
             format: a.format,
@@ -193,13 +192,13 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         let updated = list(&new, None, c)?;
         test(&updated, None, c)?;
         verify_retained(&cloned, &updated, &keep, tmp.path(), c)?;
-        c.stage("确认原件未变化", None)?;
+        c.begin("stage.original", None)?;
         a.check_source()?;
         // Re-hash the original on a handle that denies in-place changes and
         // hold it through the same-volume swap; do not re-open an unlocked path.
         let original = read_for_replacement(source, stamps)?;
         if hash_open(&original, c)? != digest {
-            return Err(Error::new(Code::Changed, "源包校验值已改变，请刷新后重试").at(source));
+            return Err(Error::msg(Code::Changed, "modify.checksum").at(source));
         }
         #[cfg(target_os = "linux")]
         _guard.verify(dir)?;

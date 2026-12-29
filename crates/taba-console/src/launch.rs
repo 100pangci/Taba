@@ -70,7 +70,7 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
     let gui = first == Some("--gui") || (!explicit && signals.gui && signals.private_console);
     if gui {
         if !signals.gui {
-            return Route::Error("此构建不包含桌面界面，请使用完整版。");
+            return Route::Error("usage.nogui");
         }
         let rest = &args[usize::from(explicit)..];
         return match rest {
@@ -78,17 +78,17 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
             [dash] if explicit && dash == "--" => Route::Gui(None),
             [dash, path] if dash == "--" => Route::Gui(Some(path.into())),
             [path] if !path.as_encoded_bytes().starts_with(b"-") => Route::Gui(Some(path.into())),
-            _ => Route::Error("桌面模式只接受一个路径，短横线开头的路径请放在 -- 之后。"),
+            _ => Route::Error("usage.guipath"),
         };
     }
     if args.is_empty() && (!signals.interactive || !signals.tui) {
         return Route::Usage;
     }
     if !signals.tui {
-        return Route::Error("此构建不包含全屏终端，请使用终端版或完整版。");
+        return Route::Error("usage.notui");
     }
     if args.last().is_some_and(|a| a == "--") && args.len() == 1 + usize::from(explicit) {
-        return Route::Error("-- 后缺少路径。");
+        return Route::Error("usage.missing");
     }
     Route::Tui
 }

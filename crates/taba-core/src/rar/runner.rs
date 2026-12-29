@@ -105,7 +105,7 @@ impl Process {
             let mut child = child;
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::new(Code::Io, "RAR 引擎未创建独立进程组"));
+            return Err(Error::msg(Code::Io, "runner.group"));
         }
         #[cfg(windows)]
         let job = match Job::attach(&child) {
@@ -114,10 +114,7 @@ impl Process {
                 let mut child = child;
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(Error::new(
-                    Code::Unsupported,
-                    "无法将 RAR 引擎纳入受控作业，已阻止启动",
-                ));
+                return Err(Error::msg(Code::Unsupported, "runner.job"));
             }
         };
         Ok(Self {
@@ -239,7 +236,7 @@ mod platform {
         // child. Do not signal a different session that recycled the number.
         exited(child)?;
         if !owns_group(child) {
-            return Err(Error::new(Code::Io, "RAR 进程组已变化"));
+            return Err(Error::msg(Code::Io, "runner.changed"));
         }
 
         if unsafe { libc::kill(-pid, sig) } != 0 {
@@ -272,7 +269,7 @@ mod platform {
                 return Ok(info.si_code == libc::CLD_STOPPED);
             }
             if start.elapsed() > Duration::from_secs(10) {
-                return Err(Error::new(Code::Io, "等待 RAR 暂停确认超时"));
+                return Err(Error::msg(Code::Io, "runner.timeout"));
             }
             thread::sleep(Duration::from_millis(5));
         }
@@ -288,16 +285,10 @@ mod platform {
 
     /// Windows 上暂停能力尚未验证。拒绝报告已暂停，避免任务状态与引擎状态分离。
     pub(super) fn suspend(_child: &Child, _c: &Control) -> Result<bool> {
-        Err(Error::new(
-            Code::Unsupported,
-            "当前 Windows RAR 引擎暂停功能不可用，请等待任务完成",
-        ))
+        Err(Error::msg(Code::Unsupported, "runner.pause"))
     }
     pub(super) fn resume(_child: &Child) -> Result<()> {
-        Err(Error::new(
-            Code::Unsupported,
-            "当前 Windows RAR 引擎恢复功能不可用",
-        ))
+        Err(Error::msg(Code::Unsupported, "runner.resume"))
     }
 }
 

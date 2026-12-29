@@ -264,16 +264,16 @@ impl Ui {
         if matches!(cmd, Extract | Delete)
             && let Some(reason) = &b.view.catalog.unsafe_reason
         {
-            return Some(reason.clone());
+            return Some(self.language().diagnostic(reason));
         }
         if self.job.is_some()
             && matches!(cmd, Add | Extract | Delete | Test | Repair | Preview | Info)
         {
-            return Some("请先处理进行中的任务".into());
+            return Some(self.language().text("error.busy").into());
         }
         match cmd {
-            Repair if self.repair_source().is_none() => Some("请在磁盘上选择一个 RAR 文件"),
-            Repair if self.rar_pending.is_some() => Some("正在检测 RAR 引擎"),
+            Repair if self.repair_source().is_none() => Some("error.rar"),
+            Repair if self.rar_pending.is_some() => Some("error.probe"),
             Repair
                 if !self.rar_probe.as_ref().is_some_and(|v| {
                     let rev = self
@@ -282,34 +282,34 @@ impl Ui {
                     v[if rev { "reconstruct_one" } else { "repair" }] == true
                 }) =>
             {
-                Some("当前 RAR 引擎未确认修复能力，请检查设置")
+                Some("error.engine")
             }
-            Up if !b.can_up() => Some("已在磁盘根目录"),
-            History if !b.has_history() => Some("尚未访问其他位置"),
-            Back if b.back.is_empty() => Some("没有更早的位置"),
-            Next if b.forward.is_empty() => Some("没有后续位置"),
-            Add if archive => Some("请返回磁盘选择来源"),
-            Add if empty && !marked => Some("请选择来源"),
-            Info if !archive && b.pos.marked.len() > 1 => Some("请只勾选一个压缩包"),
+            Up if !b.can_up() => Some("error.root"),
+            History if !b.has_history() => Some("error.history"),
+            Back if b.back.is_empty() => Some("error.back"),
+            Next if b.forward.is_empty() => Some("error.forward"),
+            Add if archive => Some("error.add"),
+            Add if empty && !marked => Some("error.source"),
+            Info if !archive && b.pos.marked.len() > 1 => Some("error.single"),
             Test | Extract
                 if !archive && b.pos.marked.len() > 1 && self.batch_count().is_none() =>
             {
-                Some("请只勾选压缩包或目录进行批量处理")
+                Some("error.batch")
             }
             Test | Extract if !archive && self.batch_count().is_some() => None,
-            Test | Info | Extract if !package => Some("请选择压缩包"),
-            Extract if archive && b.count() == 0 => Some("目录为空"),
-            Preview if b.row().is_none_or(|r| r.dir) => Some("请选择文本文件"),
-            Delete if !archive => Some("仅删除包内条目"),
-            Delete if !marked => Some("请先勾选包内条目"),
+            Test | Info | Extract if !package => Some("error.archive"),
+            Extract if archive && b.count() == 0 => Some("error.empty"),
+            Preview if b.row().is_none_or(|r| r.dir) => Some("error.preview"),
+            Delete if !archive => Some("error.delete"),
+            Delete if !marked => Some("error.mark"),
             Delete => b.view.catalog.delete_block,
-            Mouse if !self.terminal => Some("鼠标捕获开关仅用于终端"),
-            Locate if b.view.location.filter.is_none() || empty => Some("请选择查找结果"),
-            Unfilter if b.view.location.filter.is_none() => Some("未在查找结果中"),
-            Select | Anchor if empty => Some("请选择有效行"),
-            Range if b.pos.anchor.is_none() || empty => Some("请先设定起点与终点"),
+            Mouse if !self.terminal => Some("usage.mouse"),
+            Locate if b.view.location.filter.is_none() || empty => Some("error.result"),
+            Unfilter if b.view.location.filter.is_none() => Some("error.filter"),
+            Select | Anchor if empty => Some("error.row"),
+            Range if b.pos.anchor.is_none() || empty => Some("error.range"),
             _ => None,
         }
-        .map(str::to_owned)
+        .map(|id| self.language().text(id).to_owned())
     }
 }

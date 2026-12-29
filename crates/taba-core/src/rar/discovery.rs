@@ -59,7 +59,7 @@ pub(super) struct Features {
 struct Cached {
     identity: Identity,
     path: PathBuf,
-    source: &'static str,
+    source: Origin,
     features: Features,
 }
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
@@ -74,10 +74,10 @@ impl Budget<'_> {
         self.control.check()?;
         if Instant::now() >= self.deadline || start.elapsed() >= Duration::from_secs(8) {
             self.timed_out.set(true);
-            return Err(Error::new(Code::Limit, "RAR 探测超时"));
+            return Err(Error::msg(Code::Limit, "discovery.timeout"));
         }
         if bytes > 128 * 1024 {
-            return Err(Error::new(Code::Limit, "RAR 探测输出过多"));
+            return Err(Error::msg(Code::Limit, "discovery.flood"));
         }
         Ok(())
     }
@@ -87,7 +87,7 @@ pub(super) struct Engine {
     pub path: PathBuf,
     requested: PathBuf,
     pub file: File,
-    source: &'static str,
+    source: Origin,
     pub features: Features,
     identity: Identity,
 }
@@ -98,7 +98,7 @@ pub(super) struct Engine {
 pub struct ProbeIdentity {
     path: PathBuf,
     requested: PathBuf,
-    source: &'static str,
+    source: Origin,
     identity: Identity,
 }
 
@@ -115,7 +115,7 @@ impl ProbeIdentity {
         {
             return false;
         }
-        let explicit = matches!(self.source, "设置" | "TABA_RAR");
+        let explicit = self.source.explicit();
         trusted(&self.requested, explicit).is_ok_and(|(path, file)| {
             path == self.path && identity(&file).is_ok_and(|id| id == self.identity)
         })
@@ -132,9 +132,7 @@ impl Engine {
             identity: self.identity.clone(),
         };
         if identity(&self.file)? != self.identity || !expected.current() {
-            return Err(
-                Error::new(Code::Changed, "RAR 程序在探测之后发生变化，已停止执行").at(&self.path),
-            );
+            return Err(Error::msg(Code::Changed, "discovery.changed").at(&self.path));
         }
         Ok(())
     }
@@ -229,18 +227,38 @@ fn trusted_root(path: &Path) -> bool {
     false
 }
 
-fn candidates() -> Vec<(PathBuf, &'static str)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Config,
+    Environment,
+    SearchPath,
+    System,
+}
+impl Origin {
+    fn explicit(self) -> bool {
+        matches!(self, Self::Config | Self::Environment)
+    }
+    fn id(self) -> &'static str {
+        match self {
+            Self::Config => "settings.engine_group",
+            Self::System => "discovery.system",
+            Self::Environment => "TABA_RAR",
+            Self::SearchPath => "PATH",
+        }
+    }
+}
+fn candidates() -> Vec<(PathBuf, Origin)> {
     if let Some(p) = env::var_os("TABA_RAR") {
-        return vec![(p.into(), "TABA_RAR")];
+        return vec![(p.into(), Origin::Environment)];
     }
     if let Some(p) = configured() {
-        return vec![(p, "设置")];
+        return vec![(p, Origin::Config)];
     }
     let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
-        .map(|p| (p.join(program_name()), "PATH"))
+        .map(|p| (p.join(program_name()), Origin::SearchPath))
         .collect();
-    paths.extend(system_dirs().into_iter().map(|p| (p, "系统目录")));
+    paths.extend(system_dirs().into_iter().map(|p| (p, Origin::System)));
     paths
 }
 
@@ -248,13 +266,7 @@ fn candidates() -> Vec<(PathBuf, &'static str)> {
 #[cfg(target_os = "linux")]
 fn trusted(path: &Path, _explicit: bool) -> Result<(PathBuf, File)> {
     use std::path::Component;
-    let reject = || {
-        Error::new(
-            Code::UnsafePath,
-            "需要 root 所有且组和其他用户不可写的系统 RAR 绝对路径",
-        )
-        .at(path)
-    };
+    let reject = || Error::msg(Code::UnsafePath, "discovery.owner").at(path);
     if !path.is_absolute() {
         return Err(reject());
     }
@@ -319,9 +331,9 @@ fn trusted(path: &Path, _explicit: bool) -> Result<(PathBuf, File)> {
 fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::*;
-    let reject = |message: &str| Error::new(Code::UnsafePath, message).at(path);
+    let reject = |id| Error::msg(Code::UnsafePath, id).at(path);
     if !path.is_absolute() {
-        return Err(reject("需要 RAR 程序的系统绝对路径"));
+        return Err(reject("discovery.absolute"));
     }
     if !path
         .file_name()
@@ -330,21 +342,19 @@ fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err(reject("请选择官方 Rar.exe，不接受 WinRAR.exe 或 UnRAR.exe"));
+        return Err(reject("discovery.official"));
     }
     let meta = fs::symlink_metadata(path).map_err(|e| Error::io(e, path))?;
     if !meta.is_file() || reparse(&meta) {
-        return Err(reject("RAR 程序不是独立普通文件"));
+        return Err(reject("discovery.regular"));
     }
     if !explicit && !trusted_root(path) {
-        return Err(reject(
-            "自动探测只接受受管理员管理的安装目录，请在设置中选择同一程序的绝对路径",
-        ));
+        return Err(reject("discovery.managed"));
     }
     if !explicit {
         for ancestor in path.ancestors().skip(1) {
             if reparse(&fs::symlink_metadata(ancestor)?) {
-                return Err(reject("自动探测不经过重解析目录"));
+                return Err(reject("discovery.reparse"));
             }
         }
     }
@@ -356,7 +366,7 @@ fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
         .open(path)
         .map_err(|e| Error::io(e, path))?;
     if crate::file_identity(&file, path)? != stamp.id {
-        return Err(reject("RAR 程序在核对期间发生变化"));
+        return Err(reject("discovery.check"));
     }
     Ok((path.to_owned(), file))
 }
@@ -415,7 +425,7 @@ fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<Str
         }
         if eof && let Some(status) = exit {
             if !status.success() && args[0] != "-?" {
-                return Err(Error::invalid("RAR 小样创建或测试失败"));
+                return Err(Error::option("discovery.sample"));
             }
             return Ok(String::from_utf8_lossy(&data).into_owned());
         }
@@ -484,7 +494,7 @@ fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<Str
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 if let Some(status) = child.try_wait()? {
                     if !status.success() && args[0] != "-?" {
-                        return Err(Error::invalid("RAR 小样创建或测试失败"));
+                        return Err(Error::option("discovery.sample"));
                     }
                     return Ok(String::from_utf8_lossy(&data).into_owned());
                 }
@@ -508,7 +518,7 @@ fn parse(help: &str) -> Result<Features> {
         })
     };
     if banner.next() != Some("RAR") || !help.contains("Roshal") || !has("a") || !has("t") {
-        return Err(Error::invalid("未识别 RARLAB rar 的创建和测试命令"));
+        return Err(Error::option("discovery.commands"));
     }
     let version = banner
         .next()
@@ -538,7 +548,7 @@ fn parse(help: &str) -> Result<Features> {
 fn inspect(
     file: &File,
     path: &Path,
-    source: &'static str,
+    source: Origin,
     force: bool,
     budget: &Budget,
 ) -> Result<Features> {
@@ -578,7 +588,7 @@ fn inspect(
         || preview_entry(&a, "probe.txt", None, c)?.text != payload
         || identity(file)? != id
     {
-        return Err(Error::invalid("RAR 独立读回不符或程序发生变化"));
+        return Err(Error::option("discovery.readback"));
     }
     // 帮助声明不等于已验证的安全输入通道。Windows 暂不接受外部 RAR 口令。
     #[cfg(windows)]
@@ -630,19 +640,18 @@ fn locate_with(force: bool, control: &Control, state: &mut &'static str) -> Resu
             }
             return Err(e);
         }
-        let explicit = matches!(source, "设置" | "TABA_RAR");
+        let explicit = source.explicit();
         let (path, file) = match trusted(&p, explicit) {
             Ok(pair) => pair,
             Err(e) if explicit => {
                 *state = "invalid_path";
-                return Err(Error::new(
+                return Err(Error::localized(
                     e.code,
-                    format!(
-                        "{source} 指定路径不可用（{}）。{}。清空设置或移除 TABA_RAR 恢复自动探测",
-                        p.display(),
-                        e.message
-                    ),
-                ));
+                    "rar.path_invalid",
+                    [("path", p.display().to_string())],
+                )
+                .label("source", source.id())
+                .caused_by(e));
             }
             Err(_) => continue,
         };
@@ -663,23 +672,21 @@ fn locate_with(force: bool, control: &Control, state: &mut &'static str) -> Resu
                     *state = "timeout";
                     return Err(e);
                 }
-                problem = Some(Error::new(
-                    e.code,
-                    format!(
-                        "{} ({source})：{}，请检查安装或清空路径恢复自动探测",
-                        path.display(),
-                        e.message
-                    ),
-                ));
+                problem = Some(
+                    Error::localized(
+                        e.code,
+                        "rar.path_issue",
+                        [("path", path.display().to_string())],
+                    )
+                    .label("source", source.id())
+                    .caused_by(e),
+                );
             }
         }
     }
     Err(problem.unwrap_or_else(|| {
         *state = "not_found";
-        Error::new(
-            Code::NotFound,
-            "找不到可信的系统 rar，请独立安装 RARLAB rar 或在设置中选择绝对路径",
-        )
+        Error::msg(Code::NotFound, "rar.missing")
     }))
 }
 
@@ -691,25 +698,51 @@ pub fn probe_with(control: &Control, force: bool) -> Value {
 }
 
 pub fn probe_snapshot(control: &Control, force: bool) -> (Value, Option<ProbeIdentity>) {
+    let probe = probe_info(control, force);
+    (probe.value, probe.identity)
+}
+
+/// Additional presentation metadata never enters the JSON protocol.
+pub struct ProbeInfo {
+    pub value: Value,
+    pub identity: Option<ProbeIdentity>,
+    pub source_id: Option<&'static str>,
+    pub error: Option<Error>,
+}
+impl From<(Value, Option<ProbeIdentity>)> for ProbeInfo {
+    fn from((value, identity): (Value, Option<ProbeIdentity>)) -> Self {
+        Self {
+            value,
+            identity,
+            source_id: None,
+            error: None,
+        }
+    }
+}
+pub fn probe_info(control: &Control, force: bool) -> ProbeInfo {
     let mut state = "failed";
     match locate_with(force, control, &mut state) {
         Ok(e) => {
             let f = e.features;
-            let value = json!({"state":"available","path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"delete":false});
-            (
+            let value = json!({"state":"available","path":e.path,"source":crate::Language::Chinese.text(e.source.id()),"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"delete":false});
+            ProbeInfo {
                 value,
-                Some(ProbeIdentity {
+                source_id: Some(e.source.id()),
+                error: None,
+                identity: Some(ProbeIdentity {
                     path: e.path,
                     requested: e.requested,
                     source: e.source,
                     identity: e.identity,
                 }),
-            )
+            }
         }
-        Err(e) => (
-            json!({"state":state,"available":false,"create":false,"official":false,"error":e.code,"message":e.message}),
-            None,
-        ),
+        Err(e) => ProbeInfo {
+            value: json!({"state":state,"available":false,"create":false,"official":false,"error":e.code,"message":e.message}),
+            identity: None,
+            source_id: None,
+            error: Some(e),
+        },
     }
 }
 

@@ -117,21 +117,21 @@ impl QueueJob {
     }
 }
 
-pub(crate) fn status_label(status: &str) -> &str {
+fn status_id(status: &str) -> &'static str {
     match status {
-        "queued" => "排队中",
-        "running" => "运行中",
-        "password" => "等待密码",
-        "conflict" => "等待处理冲突",
-        "completed" => "已完成",
-        "cancelled" => "已取消",
-        "failed" => "失败",
-        "interrupted" => "已中断",
-        "partial" => "部分完成",
-        "pausing" => "暂停中",
-        "paused" => "已暂停",
-        "waiting" => "等待确认",
-        other => other,
+        "queued" => "task.queued",
+        "running" => "task.running",
+        "password" => "phase.password",
+        "conflict" => "task.conflict",
+        "completed" => "task.done",
+        "cancelled" => "phase.stopped",
+        "failed" => "phase.error",
+        "interrupted" => "task.interrupted",
+        "partial" => "phase.partial",
+        "pausing" => "task.pausing",
+        "paused" => "phase.paused",
+        "waiting" => "task.wait",
+        _ => "form.unknown",
     }
 }
 fn pending(status: &str) -> bool {
@@ -170,12 +170,12 @@ fn list_jobs() -> Result<Vec<QueueJob>> {
         let v = taba_core::queue::jobs("list", "", "", "", None)?;
         let rows = v
             .as_array()
-            .ok_or_else(|| Error::new(Code::Internal, "任务列表格式错误"))?;
+            .ok_or_else(|| Error::msg(Code::Internal, "queue.invalid"))?;
         Ok(rows.iter().filter_map(QueueJob::from_json).collect())
     }
     #[cfg(not(target_os = "linux"))]
     {
-        Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
+        Err(Error::msg(Code::Unsupported, "queue.linux"))
     }
 }
 
@@ -184,7 +184,7 @@ fn job_summary(job: &QueueJob, lang: Language) -> String {
         "queue.job",
         &[
             ("id", &job.job_id),
-            ("status", lang.label(status_label(&job.status))),
+            ("status", lang.text(status_id(&job.status))),
             ("attempt", &job.attempt.max(1).to_string()),
         ],
     );
@@ -231,7 +231,7 @@ fn child_summary(job: &QueueJob, child: &QueueChild, lang: Language) -> String {
     let mut s = format!(
         "    [{}] {}",
         child.id,
-        lang.label(status_label(job.item_status(child))),
+        lang.text(status_id(job.item_status(child))),
     );
     if matches!(child.status.as_str(), "running" | "paused" | "pausing") {
         if let (Some(done), Some(total)) = (child.done, child.total)
@@ -247,12 +247,12 @@ fn child_summary(job: &QueueJob, child: &QueueChild, lang: Language) -> String {
             s.push_str(&format!("  ·  {}", fmt_bytes(bytes)));
         }
         if let Some(stage) = &child.stage {
-            s.push_str(&format!("  ·  {}", lang.detail(stage)));
+            s.push_str(&format!("  ·  {}", lang.history_label(stage)));
         }
     }
     s.push_str(&format!("  {}{dest}", child.source.display()));
     if let Some(err) = &child.error {
-        s.push_str(&format!("  ·  {}", lang.detail(err)));
+        s.push_str(&format!("  ·  {}", lang.history_diagnostic(err)));
     }
     if let Some(result) = &child.result
         && let Some(obj) = result.as_object()
@@ -381,11 +381,11 @@ impl Ui {
         #[cfg(target_os = "linux")]
         {
             if self.queue_write.is_some() {
-                return Err(Error::invalid("请先处理进行中的任务"));
+                return Err(Error::option("error.busy"));
             }
             let token = self
                 .queue_token()
-                .ok_or_else(|| Error::invalid("任务已不在当前列表"))?;
+                .ok_or_else(|| Error::option("queue.removed"))?;
             let (tx, rx) = mpsc::channel();
             let retry = (action == "retry" && request.is_empty())
                 .then(|| (id.to_owned(), answer.to_owned()));
@@ -414,7 +414,7 @@ impl Ui {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (action, id, request, answer, password);
-            Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux"))
+            Err(Error::msg(Code::Unsupported, "queue.linux"))
         }
     }
 
@@ -426,7 +426,7 @@ impl Ui {
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(Error::new(Code::Internal, "工作线程意外退出，请刷新后重试")),
+            Err(_) => Err(Error::msg(Code::Internal, "task.worker_error")),
         };
         let token = job.token;
         let retry = job.retry.clone();
@@ -467,11 +467,9 @@ impl Ui {
                         "queue.retry",
                         &[Button::Close, Button::Confirm],
                     );
-                    d.lines = vec![
-                        e.message,
-                        format!("任务 {job}"),
-                        "来源或分卷在提交后已变化。确认后将按当前文件重新执行。".into(),
-                    ];
+                    d.message(Message::error(e));
+                    d.message(Message::new("display.task", [("job", Argument::Raw(job))]));
+                    d.message(Message::text("queue.retry_note"));
                     self.push(d);
                 }
             }
@@ -518,7 +516,7 @@ impl Ui {
         };
         let (mut lines, rows) = build_rows(&self.queue_jobs, lang);
         if lines.is_empty() {
-            lines.push("暂无后台任务。".into());
+            lines.push(lang.text("task.none").into());
         }
         let count = rows.len();
         // 其他客户端提交任务时，按任务与子项标识保持选区，避免取消错误的任务。
@@ -553,7 +551,7 @@ impl Ui {
             // service has never been used.
             let mut d = Dialog::named(Sheet::Tasks, "cmd.Tasks", &[Button::Ok]);
             if self.history.is_empty() {
-                d.lines.push("暂无已完成的文件任务".into());
+                d.message(Message::text("form.empty"));
             } else {
                 d.buttons.push(Button::Details);
                 d.lines = self
@@ -650,7 +648,7 @@ impl Ui {
                 return Ok(true);
             }
             if !matches!(b, B::Details | B::Ok) {
-                return Err(Error::invalid("请先选择后台任务"));
+                return Err(Error::option("queue.select"));
             }
             return Ok(false);
         };
@@ -662,21 +660,21 @@ impl Ui {
             }
             B::Pause => {
                 if !matches!(row.status.as_str(), "running" | "queued" | "pausing") {
-                    return Err(Error::invalid("所选任务当前不可暂停"));
+                    return Err(Error::option("queue.no_pause"));
                 }
                 self.queue_do("pause", &row.job_id, "", "", None)?;
                 Ok(true)
             }
             B::Resume => {
                 if !matches!(row.status.as_str(), "paused" | "pausing") {
-                    return Err(Error::invalid("所选任务当前不可继续"));
+                    return Err(Error::option("queue.no_resume"));
                 }
                 self.queue_do("resume", &row.job_id, "", "", None)?;
                 Ok(true)
             }
             B::Cancel => {
                 if !pending(&row.status) {
-                    return Err(Error::invalid("所选任务已经结束"));
+                    return Err(Error::option("queue.over"));
                 }
                 let answer = row.child_id.as_deref().unwrap_or("");
                 self.queue_do("cancel", &row.job_id, "", answer, None)?;
@@ -684,7 +682,7 @@ impl Ui {
             }
             B::Retry => {
                 if !retryable(&row.status) {
-                    return Err(Error::invalid("所选任务当前不可重试"));
+                    return Err(Error::option("queue.no_retry"));
                 }
                 let answer = row.child_id.as_deref().unwrap_or("");
                 self.queue_do("retry", &row.job_id, "", answer, None)?;
@@ -692,46 +690,54 @@ impl Ui {
             }
             B::Password => {
                 if row.status != "password" {
-                    return Err(Error::invalid("所选项目前不需要密码"));
+                    return Err(Error::option("queue.no_password"));
                 }
                 let request = row
                     .request_id
-                    .ok_or_else(|| Error::invalid("密码请求已过期，请刷新任务列表"))?;
+                    .ok_or_else(|| Error::option("queue.password_stale"))?;
                 let child = row.child_id.unwrap_or_default();
                 let mut d = Dialog::new(
                     Sheet::QueuePassword {
                         job: row.job_id.clone(),
                         request,
                     },
-                    format!("后台任务密码 · #{child}"),
+                    "",
                     &[Button::Ok, Button::Close],
                 );
                 let source = row
                     .source
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
-                d.lines = vec![source, "输入密码后任务将重新排队。".into()];
+                d.title(Message::new(
+                    "display.job_sheet",
+                    [
+                        ("action", Argument::Text("queue.password")),
+                        ("child", Argument::Raw(child)),
+                    ],
+                ));
+                d.lines.push(source);
+                d.message(Message::text("queue.password_note"));
                 d.fields = vec![
-                    Field::password("pass", "密码"),
-                    Field::check("show", "临时显示密码", false),
+                    Field::password("pass", "form.password"),
+                    Field::check("show", "form.temp", false),
                 ];
                 self.push(d);
                 Ok(true)
             }
             B::Resolve => {
                 if row.status != "conflict" {
-                    return Err(Error::invalid("所选项目前没有冲突"));
+                    return Err(Error::option("queue.no_conflict"));
                 }
                 let request = row
                     .request_id
-                    .ok_or_else(|| Error::invalid("冲突请求已过期，请刷新任务列表"))?;
+                    .ok_or_else(|| Error::option("queue.conflict_stale"))?;
                 let child = row.child_id.clone().unwrap_or_default();
                 let mut d = Dialog::new(
                     Sheet::QueueResolve {
                         job: row.job_id.clone(),
                         request,
                     },
-                    format!("后台任务冲突 · #{child}"),
+                    "",
                     &[
                         Button::Close,
                         Button::Skip,
@@ -739,83 +745,113 @@ impl Ui {
                         Button::Overwrite,
                     ],
                 );
-                d.lines = vec![
+                d.title(Message::new(
+                    "display.job_sheet",
+                    [
+                        ("action", Argument::Text("queue.conflict")),
+                        ("child", Argument::Raw(child)),
+                    ],
+                ));
+                d.lines.push(
                     row.source
                         .map(|p| p.display().to_string())
                         .unwrap_or_default(),
-                    format!(
-                        "目标 {}",
-                        row.dest
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "（内存测试）".into())
-                    ),
-                    "跳过、自动改名或覆盖后任务继续执行。".into(),
-                ];
+                );
+                d.message(Message::new(
+                    "display.queue_output",
+                    [(
+                        "path",
+                        row.dest.map_or(Argument::Text("task.test_memory"), |p| {
+                            Argument::Raw(p.display().to_string())
+                        }),
+                    )],
+                ));
+                d.message(Message::text("queue.conflict_note"));
                 self.push(d);
                 Ok(true)
             }
             B::Details => {
                 let Some(job) = self.queue_jobs.iter().find(|j| j.job_id == row.job_id) else {
-                    return Err(Error::invalid("任务已不在当前列表"));
+                    return Err(Error::option("queue.removed"));
                 };
-                let mut lines = vec![
-                    format!("任务 ID  {}", job.job_id),
-                    format!("状态  {} ({})", status_label(&job.status), job.status),
-                    format!("尝试  第 {} 次", job.attempt.max(1)),
-                ];
-                if job.created > 0 {
-                    lines.push(format!("创建  {}", job.created));
-                }
-                if let Some(req) = &job.request_id {
-                    lines.push(format!("请求 ID  {req}"));
-                }
-                lines.push(format!("子项  {} 项", job.children.len()));
+                use Argument::{Raw, Text};
                 let mut view =
                     Dialog::named(Sheet::Message, "queue.details", &[Button::Ok, Button::Copy]);
+                view.message(Message::pair("queue.id", &job.job_id));
+                view.message(Message::new(
+                    "display.job_status",
+                    [
+                        ("status", Text(status_id(&job.status))),
+                        ("code", Raw(job.status.clone())),
+                    ],
+                ));
+                view.message(Message::new(
+                    "display.job_attempt",
+                    [("n", Raw(job.attempt.max(1).to_string()))],
+                ));
+                if job.created > 0 {
+                    view.message(Message::pair("queue.created", job.created));
+                }
+                if let Some(req) = &job.request_id {
+                    view.message(Message::pair("queue.request_id", req));
+                }
+                view.message(Message::new(
+                    "display.job_children",
+                    [("n", Raw(job.children.len().to_string()))],
+                ));
                 if let Some(index) = row.child_index
                     && let Some(child) = job.children.get(index)
                 {
-                    lines.push(String::new());
-                    lines.push(format!(
-                        "子项 #{}  {}",
-                        child.id,
-                        status_label(job.item_status(child))
+                    view.lines.push(String::new());
+                    view.message(Message::new(
+                        "display.job_child",
+                        [
+                            ("n", Raw(child.id.to_string())),
+                            ("status", Text(status_id(job.item_status(child)))),
+                        ],
                     ));
-                    lines.push(format!("来源  {}", child.source.display()));
+                    view.message(Message::pair("queue.source", child.source.display()));
                     if let Some(dest) = &child.dest {
-                        lines.push(format!("目标  {}", dest.display()));
+                        view.message(Message::pair("queue.target", dest.display()));
                     }
                     if let Some(req) = &child.request_id {
-                        lines.push(format!("请求  {req}"));
+                        view.message(Message::pair("queue.request", req));
                     }
                     if let Some(stage) = &child.stage {
-                        lines.push(format!("阶段  {stage}"));
+                        view.message(Message::pair("queue.phase", stage));
                     }
                     if let Some(phase) = &child.phase {
-                        lines.push(format!("进度  {phase}"));
+                        view.message(Message::pair("queue.progress", phase));
                     }
                     if let Some(rate) = child.rate.filter(|r| *r > 0.0) {
-                        lines.push(format!("速率  {}/s", fmt_bytes(rate as u64)));
+                        view.message(Message::pair(
+                            "queue.speed",
+                            format!("{}/s", fmt_bytes(rate as u64)),
+                        ));
                     }
                     if let Some(elapsed) = child.elapsed {
-                        lines.push(format!("用时  {elapsed}s"));
+                        view.message(Message::pair("queue.elapsed", format!("{elapsed}s")));
                     }
                     if let (Some(done), Some(total)) = (child.done, child.total) {
-                        lines.push(format!("字节  {} / {}", fmt_bytes(done), fmt_bytes(total)));
+                        view.message(Message::pair(
+                            "queue.bytes",
+                            format!("{} / {}", fmt_bytes(done), fmt_bytes(total)),
+                        ));
                     }
                     if let Some(err) = &child.error {
-                        lines.push(format!("错误  {err}"));
+                        view.message(Message::pair("queue.error", err));
                     }
                     if let Some(collision) = &child.collision {
-                        lines.push(format!("冲突  {collision}"));
+                        view.message(Message::pair("button.resolve", collision));
                     }
                     if let Some(result) = &child.result {
-                        lines.push(format!("结果  {result}"));
+                        view.message(Message::pair("queue.result", result));
                     }
                 } else {
-                    view.queue_children = Some((job.job_id.clone(), lines.len()));
+                    view.queue_children = Some((job.job_id.clone(), view.lines.len()));
                     for child in &job.children {
-                        lines.push(child_summary(job, child, self.prefs.language.current()));
+                        view.lines
+                            .push(child_summary(job, child, self.prefs.language.current()));
                     }
                 }
                 // 只在已结束的父任务详情提供整条记录操作，子项不能代替父任务授权。
@@ -831,7 +867,6 @@ impl Ui {
                     };
                     view.buttons.push(Button::ClearRecord);
                 }
-                view.lines = lines;
                 self.push(view);
                 Ok(true)
             }

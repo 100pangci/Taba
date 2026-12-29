@@ -21,7 +21,7 @@ impl Binding {
 }
 
 pub(super) fn engine_changed() -> Error {
-    Error::new(Code::Changed, Language::Chinese.text("error.stale"))
+    Error::msg(Code::Changed, "error.stale")
 }
 
 type Prepared = Option<(Vec<PathBuf>, bool)>;
@@ -111,7 +111,7 @@ impl Ui {
         let result = match p.reply.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(Error::new(Code::Internal, "工作线程意外退出，请刷新后重试"))
+                Err(Error::msg(Code::Internal, "task.worker_error"))
             }
             Err(mpsc::TryRecvError::Empty) => {
                 if p.redraw.elapsed().as_millis() >= 80 {

@@ -31,7 +31,7 @@ pub(super) fn open(dir: &Path, job: &str, item: usize) -> Result<File> {
         .open(path(dir, job, item))?;
     let m = log.metadata()?;
     if !m.is_file() || m.nlink() != 1 || m.len() != 0 || m.mode() & 0o077 != 0 {
-        return Err(Error::new(Code::Changed, "发现旧交付记录，禁止重放"));
+        return Err(Error::msg(Code::Changed, "journal.replay"));
     }
     File::open(dir)?.sync_all()?;
     Ok(log)
@@ -40,7 +40,7 @@ pub(super) fn content(path: &Path, control: &Control, expected: Option<&Row>) ->
     let file = linux::open(path, libc::O_RDONLY | libc::O_NONBLOCK)?;
     let before = file.metadata()?;
     if !before.is_file() {
-        return Err(Error::invalid("只能复核普通文件"));
+        return Err(Error::option("journal.regular"));
     }
     if let Some(row) = expected
         && (before.dev() != row.device
@@ -48,13 +48,13 @@ pub(super) fn content(path: &Path, control: &Control, expected: Option<&Row>) ->
             || before.len() != row.bytes
             || [before.ctime(), before.ctime_nsec()] != row.ctime)
     {
-        return Err(Error::new(Code::Changed, "复核时文件身份发生变化"));
+        return Err(Error::msg(Code::Changed, "journal.changed"));
     }
     let hash = crate::extract::hash_open(&file, control)?;
     let after = path.symlink_metadata()?;
     let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
     if identity(&before) != identity(&after) {
-        return Err(Error::new(Code::Changed, "交付文件发生变化"));
+        return Err(Error::msg(Code::Changed, "journal.output"));
     }
     Ok(hash
         .iter()
@@ -70,12 +70,12 @@ fn record(
     digest: Option<&str>,
 ) -> Result<()> {
     let m = source.symlink_metadata()?;
-    let row = json!({"content_sha256":digest,"event":event,"target_sha256":name_id(target.to_str().ok_or_else(||Error::invalid("目标路径不是 UTF-8"))?),"device":m.dev(),"inode":m.ino(),"bytes":m.len(),"ctime":[m.ctime(),m.ctime_nsec()]});
+    let row = json!({"content_sha256":digest,"event":event,"target_sha256":name_id(target.to_str().ok_or_else(||Error::option("journal.encoding"))?),"device":m.dev(),"inode":m.ino(),"bytes":m.len(),"ctime":[m.ctime(),m.ctime_nsec()]});
     let line = format!("{row}\n");
     // 意图写入前为发布记录留出空间，加载器拒绝超限日志。
     let reserve = if event == "intent" { 512 } else { 0 };
     if log.metadata()?.len() + line.len() as u64 + reserve > MAX_LOG {
-        return Err(Error::new(Code::Limit, "交付记录超过容量限制").at(target));
+        return Err(Error::msg(Code::Limit, "journal.limit").at(target));
     }
     log.write_all(line.as_bytes())?;
     log.sync_data()?;
@@ -128,6 +128,6 @@ pub(crate) fn deliver(from: &Path, to: &Path, apply: impl FnOnce() -> Result<()>
         record(log, "intent", to, from, None)?;
         apply()?;
         record(log, "published", to, to, Some(&digest))
-            .map_err(|_| Error::new(Code::Io, "成品已提交但无法登记，请核对输出").at(to))
+            .map_err(|_| Error::msg(Code::Io, "journal.record").at(to))
     })
 }

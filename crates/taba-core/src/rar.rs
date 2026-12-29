@@ -19,7 +19,7 @@ mod runner;
 #[cfg(target_os = "linux")]
 pub use crate::rar_group::recovery_target;
 use discovery::{Engine, locate};
-pub use discovery::{ProbeIdentity, probe, probe_snapshot, probe_with};
+pub use discovery::{ProbeIdentity, ProbeInfo, probe, probe_info, probe_snapshot, probe_with};
 pub use repair::{check_repair_target, repair};
 use runner::Process;
 
@@ -95,7 +95,7 @@ fn stage_dir(stage: &Stage) -> Result<PathBuf> {
     {
         let meta = fs::symlink_metadata(stage.path()).map_err(|e| Error::io(e, stage.path()))?;
         if !meta.is_dir() || reparse(&meta) {
-            return Err(Error::new(Code::Changed, "暂存目录发生变化，已停止交付").at(stage.path()));
+            return Err(Error::msg(Code::Changed, "rar.staging").at(stage.path()));
         }
         Ok(stage.path().to_path_buf())
     }
@@ -147,16 +147,14 @@ fn configured() -> Option<PathBuf> {
 }
 
 pub(crate) fn check_names(out: &Path, c: &Control) -> Result<()> {
-    let parent = out
-        .parent()
-        .ok_or_else(|| Error::invalid("无效 RAR 位置"))?;
+    let parent = out.parent().ok_or_else(|| Error::option("rar.location"))?;
     if existing(parent)?.is_none() {
         return Ok(());
     }
     let stem = out
         .file_stem()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| Error::invalid("无效 RAR 名称"))?
+        .ok_or_else(|| Error::option("rar.name"))?
         .to_lowercase();
     let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     for entry in fs::read_dir(parent)? {
@@ -204,18 +202,18 @@ fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
                 Err(e) => return Err(e.into()),
             };
             if !m.is_file() || reparse(&m) {
-                return Err(Error::new(Code::UnsafePath, "临时卷不是独立普通文件"));
+                return Err(Error::msg(Code::UnsafePath, "rar.regular"));
             }
             #[cfg(target_os = "linux")]
             {
                 use std::os::unix::fs::MetadataExt;
                 if m.nlink() != 1 {
-                    return Err(Error::new(Code::UnsafePath, "临时卷不是独立普通文件"));
+                    return Err(Error::msg(Code::UnsafePath, "rar.regular"));
                 }
             }
             parts.push((n, stage.path().join(e.file_name()), m.len()));
             if parts.len() > 4096 {
-                return Err(Error::new(Code::Limit, "RAR 超过 4096 卷，请增大容量"));
+                return Err(Error::msg(Code::Limit, "rar.limit"));
             }
         }
     }
@@ -305,10 +303,7 @@ impl Engine {
         c.check()?;
         #[cfg(windows)]
         if pass.is_some() {
-            return Err(Error::new(
-                Code::Unsupported,
-                "Windows 外部 RAR 的安全口令输入尚未验证，已禁用",
-            ));
+            return Err(Error::msg(Code::Unsupported, "rar.windows_password"));
         }
         // 探测之后程序被替换时立即停止，不再执行。
         self.unchanged()?;
@@ -319,7 +314,7 @@ impl Engine {
             validate_password(pass)?;
             let mut pipe = task
                 .stdin()
-                .ok_or_else(|| Error::new(Code::Internal, "RAR 引擎缺少标准输入"))?;
+                .ok_or_else(|| Error::msg(Code::Internal, "rar.stdin"))?;
             pipe.write_all(pass.as_bytes())?;
             pipe.write_all(b"\n")?;
         }
@@ -344,9 +339,7 @@ impl Engine {
                 let text = output.finish()?;
                 #[cfg(windows)]
                 let text = match output {
-                    Some(t) => t
-                        .join()
-                        .map_err(|_| Error::new(Code::Io, "读取 RAR 引擎状态失败"))??,
+                    Some(t) => t.join().map_err(|_| Error::msg(Code::Io, "rar.status"))??,
                     None => vec![],
                 };
                 c.check()?;
@@ -354,19 +347,19 @@ impl Engine {
                     return Ok(text);
                 }
                 let (code, msg) = match status.code() {
-                    Some(1) => (Code::Io, "RAR 返回读取警告，已停止交付"),
-                    Some(3) => (Code::Corrupt, "RAR 校验失败"),
-                    Some(5) => (Code::Io, "RAR 写入失败，请检查磁盘空间与权限"),
-                    Some(6) => (Code::Io, "RAR 无法打开输入文件"),
-                    Some(7) => (Code::InvalidOption, "RAR 不支持该参数组合"),
-                    Some(8) => (Code::Limit, "RAR 可用内存不足"),
-                    Some(9) => (Code::Permission, "RAR 无法创建临时文件"),
-                    Some(10) => (Code::NotFound, "RAR 未找到指定来源"),
-                    Some(11) => (Code::WrongPassword, "RAR 密码错误"),
-                    Some(255) => (Code::Cancelled, "RAR 已取消"),
-                    _ => (Code::Io, "RAR 引擎异常退出"),
+                    Some(1) => (Code::Io, "rar.warning"),
+                    Some(3) => (Code::Corrupt, "rar.test"),
+                    Some(5) => (Code::Io, "rar.write"),
+                    Some(6) => (Code::Io, "rar.open"),
+                    Some(7) => (Code::InvalidOption, "rar.options"),
+                    Some(8) => (Code::Limit, "rar.memory"),
+                    Some(9) => (Code::Permission, "rar.temporary"),
+                    Some(10) => (Code::NotFound, "rar.source"),
+                    Some(11) => (Code::WrongPassword, "rar.password"),
+                    Some(255) => (Code::Cancelled, "rar.cancelled"),
+                    _ => (Code::Io, "rar.exit"),
                 };
-                return Err(Error::new(code, msg));
+                return Err(Error::msg(code, msg));
             }
             // check() 会在暂停时阻塞。先停进程组再进入确认暂停的检查点。
             if c.snapshot().phase == Phase::Pausing {
@@ -393,7 +386,7 @@ impl Engine {
                 c.sample(|_| {})?;
             }
             if last.elapsed() > Duration::from_secs(3600) {
-                return Err(Error::new(Code::Io, "RAR 长时间未完成，请检查磁盘和引擎"));
+                return Err(Error::msg(Code::Io, "rar.timeout"));
             }
             #[cfg(target_os = "linux")]
             output.wait_for_data()?;
@@ -413,7 +406,7 @@ fn details(text: &str) -> Result<String> {
                 .filter(|s| s.starts_with("RAR"))
         })
         .map(str::to_owned)
-        .ok_or_else(|| Error::new(Code::Unsupported, "无法确认 RAR 固实或恢复记录标记"))
+        .ok_or_else(|| Error::msg(Code::Unsupported, "rar.flags"))
 }
 
 fn compress(
@@ -425,17 +418,14 @@ fn compress(
 ) -> Result<Vec<PathBuf>> {
     let f = &engine.features;
     for (requested, available, label) in [
-        (opts.solid, f.solid, "固实"),
-        (opts.volume.is_some(), f.volumes, "分卷"),
-        (opts.recovery_percent.is_some(), f.recovery, "恢复记录"),
-        (opts.encrypt_names, f.headers, "文件名加密"),
-        (opts.password.is_some(), f.password, "内容加密"),
+        (opts.solid, f.solid, "rar.solid"),
+        (opts.volume.is_some(), f.volumes, "hint.split"),
+        (opts.recovery_percent.is_some(), f.recovery, "rar.recovery"),
+        (opts.encrypt_names, f.headers, "rar.names"),
+        (opts.password.is_some(), f.password, "hint.encrypt"),
     ] {
         if requested && !available {
-            return Err(Error::new(
-                Code::Unsupported,
-                format!("当前 rar 未提供{label}选项"),
-            ));
+            return Err(Error::msg(Code::Unsupported, "rar.missing_option").label("option", label));
         }
     }
     let inputs = inputs::Tree::build(tmp, files, c)?;
@@ -465,7 +455,7 @@ fn compress(
     }
     cmd.arg("--").arg(output).arg("*");
     stage_dir(tmp)?;
-    c.stage("RAR 官方引擎压缩（已输出字节）", None)?;
+    c.begin("stage.rar", None)?;
     let result = engine.run(cmd, opts.password.as_ref(), tmp, c, true);
     drop(inputs);
     let entries = members(tmp)?;
@@ -486,14 +476,14 @@ fn compress(
             *n != 0 || entries.len() != 1
         };
         if invalid || *bytes == 0 {
-            return Err(Error::new(Code::Corrupt, "RAR 输出卷名、编号或长度不符"));
+            return Err(Error::msg(Code::Corrupt, "rar.volumes"));
         }
         parts.push(p.clone());
     }
     let first = parts
         .first()
-        .ok_or_else(|| Error::new(Code::Corrupt, "RAR 未生成新包"))?;
-    c.stage("从首卷执行官方 RAR 完整性测试", None)?;
+        .ok_or_else(|| Error::msg(Code::Corrupt, "rar.output"))?;
+    c.begin("stage.rar_test", None)?;
     for verb in ["t", "lt"] {
         if verb == "lt" && !opts.solid && opts.recovery_percent.is_none() {
             continue;
@@ -516,10 +506,7 @@ fn compress(
                 || flags.contains("encrypted headers") != opts.encrypt_names
                 || opts.solid && !flags.contains("solid")
             {
-                return Err(Error::new(
-                    Code::Unsupported,
-                    "RAR 恢复记录、固实或文件头加密未按要求生效",
-                ));
+                return Err(Error::msg(Code::Unsupported, "rar.settings"));
             }
         }
     }
@@ -549,10 +536,8 @@ pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verifi
     let first = parts
         .first()
         .cloned()
-        .ok_or_else(|| Error::new(Code::NotFound, "找不到可测试的归档").at(path))?;
-    let dir = first
-        .parent()
-        .ok_or_else(|| Error::invalid("缺少压缩包所在目录"))?;
+        .ok_or_else(|| Error::msg(Code::NotFound, "rar.no_archive").at(path))?;
+    let dir = first.parent().ok_or_else(|| Error::option("rar.folder"))?;
     let size = parts.iter().try_fold(65536u64, |s, p| {
         fs::metadata(p)
             .map(|m| s.saturating_add(m.len()))
@@ -562,7 +547,7 @@ pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verifi
     let _guard = DirGuard::take(dir, false)?;
     let details = Stage::scratch(dir, |work| {
         // 引擎在暂存副本上运行，不直接打开用户目录里的分卷。
-        c.stage("复制待测卷组", Some(size))?;
+        c.begin("stage.copy_test", Some(size))?;
         let mut buffer = vec![0u8; 256 * 1024];
         let mut names = Vec::with_capacity(parts.len());
         for part in &parts {
@@ -571,7 +556,7 @@ pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verifi
             let copy = work.path().join(part.file_name().unwrap());
             let mut source = File::open(part).map_err(|e| Error::io(e, part))?;
             if file_identity(&source, part)? != before.id || !source.metadata()?.is_file() {
-                return Err(Error::new(Code::Changed, "待测卷已变化").at(part));
+                return Err(Error::msg(Code::Changed, "rar.changed").at(part));
             }
             let mut dest = work.create(&copy)?;
             let mut done = 0u64;
@@ -588,7 +573,7 @@ pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verifi
             dest.sync_all()?;
             drop(dest);
             if done == 0 || stamp(part)? != before {
-                return Err(Error::new(Code::Changed, "复制后卷组不符").at(part));
+                return Err(Error::msg(Code::Changed, "rar.copied").at(part));
             }
             names.push(copy.file_name().unwrap().to_owned());
         }
@@ -635,10 +620,7 @@ pub(crate) fn encode(
 ) -> Result<Vec<PathBuf>> {
     let engine = locate(false)?;
     if expected.is_some_and(|p| p != engine.path) {
-        return Err(Error::new(
-            Code::Changed,
-            "后台与提交端的 rar 路径不一致，请在设置中选择同一系统绝对路径后重试",
-        ));
+        return Err(Error::msg(Code::Changed, "rar.worker"));
     }
     let Some(cache) = opts.cache_dir.as_deref() else {
         return compress(&engine, stage, files, opts, c);
@@ -646,7 +628,7 @@ pub(crate) fn encode(
     let cache = normal(cache)?;
     let _guard = DirGuard::take(&cache, false)?;
     if files.iter().any(|f| f.dir && cache.starts_with(&f.disk)) {
-        return Err(Error::new(Code::UnsafePath, "缓存目录不能位于来源内"));
+        return Err(Error::msg(Code::UnsafePath, "rar.cache"));
     }
     check_space(
         &cache,
@@ -654,7 +636,7 @@ pub(crate) fn encode(
     )?;
     Stage::scratch(&cache, |work| {
         let parts = compress(&engine, work, files, opts, c)?;
-        c.stage("校验并复制 RAR 到目标盘", None)?;
+        c.begin("stage.rar_copy", None)?;
         let mut result = vec![];
         let mut buffer = vec![0u8; 256 * 1024];
         for path in parts {
@@ -677,7 +659,7 @@ pub(crate) fn encode(
                 })?;
             }
             if dest.metadata()?.len() != expected_len {
-                return Err(Error::new(Code::Changed, "缓存卷长度发生变化"));
+                return Err(Error::msg(Code::Changed, "rar.length"));
             }
             work.open_owned(&path, false)?;
             dest.sync_all()?;
@@ -685,7 +667,7 @@ pub(crate) fn encode(
             stage.seal(&to)?;
             let expected: [u8; 32] = h.finalize().into();
             if crate::extract::hash_open(&stage.open_owned(&to, false)?, c)? != expected {
-                return Err(Error::new(Code::Corrupt, "缓存卷复制后校验不符"));
+                return Err(Error::msg(Code::Corrupt, "rar.copy"));
             }
             result.push(to)
         }

@@ -8,34 +8,69 @@ use std::{
 use taba_core::*;
 use zeroize::Zeroizing;
 
-const COMMAND_HELP: &str =
-    "{about}\n\n用法  {usage}\n\n路径\n{positionals}\n\n选项\n{options}{after-help}";
-#[cfg(all(feature = "tui", not(feature = "gui")))]
-const START: &str = "交互终端可用 taba tui [路径] 或直接给出路径。列表按 m 打开菜单，F1 查看帮助。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
-#[cfg(all(feature = "gui", feature = "tui"))]
-const START: &str = "完整版可用 taba --gui [--] [路径] 打开图形界面，用 taba --tui [路径] 进入全屏终端。\n交互终端也可用 taba tui [路径] 或直接给出路径。列表按 m 打开菜单，F1 查看帮助。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
-#[cfg(all(feature = "gui", not(feature = "tui")))]
-const START: &str = "完整版可用 taba --gui [--] [路径] 打开图形界面。\n脚本命令默认不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
-#[cfg(not(any(feature = "gui", feature = "tui")))]
-const START: &str =
-    "精简脚本版。所有命令均不交互。用 --json 读取结构化结果，用 taba <命令> --help 查看参数。";
+// Clap receives localized definitions. No user data or rendered help is scanned.
+// Structured help is pinned to the original language for script consumers.
+static HELP_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+
+pub fn set_help_language(json: bool) {
+    let _ = HELP_LANGUAGE.set(if json {
+        Language::Chinese
+    } else {
+        Language::cli()
+    });
+}
+
+fn help_text(id: &'static str) -> &'static str {
+    HELP_LANGUAGE
+        .get()
+        .copied()
+        .unwrap_or(Language::Chinese)
+        .text(id)
+}
+
+fn help_template(top: bool) -> String {
+    let (about, section, body) = if top {
+        ("{about}  {version}", "cli.commands", "{subcommands}")
+    } else {
+        ("{about}", "cli.path", "{positionals}")
+    };
+    format!(
+        "{about}\n\n{}  {{usage}}\n\n{}\n{body}\n\n{}\n{{options}}{{after-help}}",
+        help_text("cli.usage"),
+        help_text(section),
+        help_text("cli.flags")
+    )
+}
+
+fn start_help() -> String {
+    let keys: &[&str] = match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
+        (true, true) => &["cli.full", "cli.also", "cli.script"],
+        (true, false) => &["cli.gui", "cli.script"],
+        (false, true) => &["cli.terminal", "cli.script"],
+        (false, false) => &["cli.slim"],
+    };
+    keys.iter()
+        .map(|id| help_text(id))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[derive(Parser)]
 #[command(
     name = "taba",
     version,
-    about = "Taba · 便携压缩管理器",
+    about = format!("Taba · {}", help_text("cli.title")),
     propagate_version = true,
     disable_help_flag = true,
     disable_help_subcommand = true,
     disable_version_flag = true,
-    help_template = "{about}  {version}\n\n用法  {usage}\n\n命令\n{subcommands}\n\n选项\n{options}{after-help}",
-    after_help = START
+    help_template = help_template(true),
+    after_help = start_help()
 )]
 pub struct App {
-    #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help, display_order=90, help="查看帮助")]
+    #[arg(short = 'h', long, global = true, action = clap::ArgAction::Help, display_order=90, help=help_text("cli.help"))]
     help: Option<bool>,
-    #[arg(short = 'V', long, global = true, action = clap::ArgAction::Version, display_order=91, help="查看版本")]
+    #[arg(short = 'V', long, global = true, action = clap::ArgAction::Version, display_order=91, help=help_text("cli.version"))]
     version: Option<bool>,
     #[command(subcommand)]
     pub command: Command,
@@ -43,90 +78,90 @@ pub struct App {
 #[derive(Subcommand)]
 pub enum Command {
     #[cfg(any(windows, target_os = "linux"))]
-    #[command(about="在隔离副本上修复单卷 RAR，Linux 也可用 .partN.rev 重建一个缺卷", help_template=COMMAND_HELP)]
+    #[command(about=help_text("cli.repair"), help_template=help_template(false))]
     Repair {
         archive: PathBuf,
-        #[arg(long, help = "不存在的新 .rar 文件")]
+        #[arg(long, help = help_text("cli.output"))]
         output: PathBuf,
         #[arg(long)]
         json: bool,
     },
     #[cfg(any(windows, target_os = "linux"))]
-    #[command(about = "检查本机归档引擎", after_help = "示例：taba engines --json")]
+    #[command(help_template=help_template(false), about = help_text("cli.engines"), after_help = help_text("cli.engines_example"))]
     Engines {
         #[arg(long)]
         json: bool,
     },
     #[cfg(target_os = "linux")]
     #[command(
-        about = "批量处理独立归档",
-        after_help = "示例：taba batch extract 输入 --recursive --dest 输出 --dry-run --json"
+        help_template=help_template(false), about = help_text("cli.batch"),
+        after_help = help_text("cli.batch_example")
     )]
     Batch(Batch),
     #[cfg(target_os = "linux")]
     #[command(
-        about = "查询与管理本机后台任务",
-        after_help = "示例：taba jobs list --json；taba jobs wait ID --timeout 30 --json"
+        help_template=help_template(false), about = help_text("cli.jobs"),
+        after_help = help_text("cli.jobs_example")
     )]
     Jobs(Jobs),
     #[cfg(feature = "tui")]
-    #[command(about = "进入全屏终端，默认打开当前目录", help_template=COMMAND_HELP,after_help="需要交互式标准输入和输出。建议至少 80 × 24，Ctrl+G 切换鼠标捕获。")]
+    #[command(about = help_text("cli.tui"), help_template=help_template(false),after_help=help_text("cli.interactive"))]
     Tui {
         #[arg(
             default_value = ".",
             hide_default_value = true,
-            help = "本机目录或压缩包"
+            help = help_text("cli.local")
         )]
         path: PathBuf,
     },
-    #[command(about = "列举压缩包条目", help_template=COMMAND_HELP)]
+    #[command(about = help_text("cli.list"), help_template=help_template(false))]
     List(Source),
-    #[command(about = "完整性测试", help_template=COMMAND_HELP)]
+    #[command(about = help_text("cli.test"), help_template=help_template(false))]
     Test(Source),
-    #[command(about = "以包内起点为基准，按原名提取文件和目录", help_template=COMMAND_HELP, after_help="目录包含所有后代。省略 --entry 提取起点内全部条目。\n示例  taba extract 驱动.zip --dest 输出 --base Drivers/x64 --entry 打印机.inf --json")]
+    #[command(about = help_text("cli.extract"), help_template=help_template(false), after_help=[help_text("cli.recursive"), help_text("cli.extract_example")].join("\n"))]
     Extract {
         #[command(flatten)]
         source: Source,
-        #[arg(long, help = "输出目录")]
+        #[arg(long, help = help_text("cli.dest"))]
         dest: PathBuf,
         #[arg(
             long,
             default_value = "",
             hide_default_value = true,
-            help = "包内起点，默认包根"
+            help = help_text("cli.base")
         )]
         base: String,
         #[arg(
             long = "entry",
             value_name = "ENTRY",
             allow_hyphen_values = true,
-            help = "相对起点的字面名称，可多次指定。前导短横线可用 --entry=-名称"
+            help = help_text("cli.entry")
         )]
         entries: Vec<String>,
-        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","ask"],hide_possible_values=true, hide_default_value=true, help="fail 中止（默认），skip 跳过，rename 自动改名，overwrite 覆盖")]
+        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","ask"],hide_possible_values=true, hide_default_value=true, help=help_text("cli.conflict"))]
         on_conflict: String,
     },
-    #[command(about = "从磁盘创建新包，拒绝替换已有包", help_template=COMMAND_HELP, after_help="密码只接受 --password-stdin 加重定向输入。ZIP 密码限可打印 ASCII，中文密码请选择 7z。\n示例  taba create 交付.7z 素材 说明.txt --format 7z --level normal")]
+    #[command(about = help_text("cli.create"), help_template=help_template(false), after_help=[help_text("cli.password"), help_text("cli.create_example")].join("\n"))]
     Create {
-        #[arg(help = "新包保存路径")]
+        #[arg(help = help_text("cli.archive"))]
         output: PathBuf,
-        #[arg(required=true,num_args=1..,help="要收录的文件或目录，可提供多项")]
+        #[arg(required=true,num_args=1..,help=help_text("cli.inputs"))]
         sources: Vec<PathBuf>,
-        #[arg(long, value_parser=["7z","zip","rar"],hide_possible_values=true, help="zip、7z 或 rar。默认根据扩展名判断")]
+        #[arg(long, value_parser=["7z","zip","rar"],hide_possible_values=true, help=help_text("cli.format"))]
         format: Option<String>,
-        #[arg(long, default_value="normal",value_parser=["store","fastest","fast","normal","good","max"],hide_default_value=true, hide_possible_values=true, help="store 存储，fastest 最快（RAR），fast 快速，normal 标准（默认），good 较好（RAR），max 最大")]
+        #[arg(long, default_value="normal",value_parser=["store","fastest","fast","normal","good","max"],hide_default_value=true, hide_possible_values=true, help=help_text("cli.level"))]
         level: String,
-        #[arg(long, help = "7z LZMA2 字典，例如 8MiB")]
+        #[arg(long, help = help_text("cli.dictionary"))]
         dict_size: Option<String>,
-        #[arg(long, help = "7z / RAR 分卷大小，例如 512KiB")]
+        #[arg(long, help = help_text("cli.volume"))]
         volume_size: Option<String>,
-        #[arg(long, help = "加密 7z / RAR 文件名，需要密码")]
+        #[arg(long, help = help_text("cli.encrypt"))]
         encrypt_names: bool,
-        #[arg(long, help = "RAR 内置恢复记录百分比")]
+        #[arg(long, help = help_text("cli.record"))]
         recovery_percent: Option<u8>,
-        #[arg(long, help = "RAR 固实压缩")]
+        #[arg(long, help = help_text("cli.solid"))]
         solid: bool,
-        #[arg(long, help = "RAR 工作目录")]
+        #[arg(long, help = help_text("cli.work"))]
         cache_dir: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
@@ -134,7 +169,7 @@ pub enum Command {
 }
 #[derive(Args)]
 pub struct Source {
-    #[arg(help = "ZIP、7z、RAR 或 RAR5 路径。分卷 7z 指定 .001 首卷")]
+    #[arg(help = help_text("cli.source"))]
     archive: PathBuf,
     #[command(flatten)]
     common: Common,
@@ -142,14 +177,14 @@ pub struct Source {
 #[derive(Args)]
 pub struct Common {
     #[cfg(target_os = "linux")]
-    #[arg(long, help = "交给本机后台进程执行")]
+    #[arg(long, help = help_text("cli.background"))]
     background: bool,
     #[cfg(target_os = "linux")]
-    #[arg(long, requires = "background", help = "提交去重键")]
+    #[arg(long, requires = "background", help = help_text("cli.key"))]
     request_id: Option<String>,
-    #[arg(long, help = "从重定向的 stdin 读取一行 UTF-8 密码")]
+    #[arg(long, help = help_text("cli.stdin"))]
     password_stdin: bool,
-    #[arg(long, help = "输出单个 UTF-8 JSON 文档")]
+    #[arg(long, help = help_text("cli.json"))]
     json: bool,
 }
 fn password(requested: bool) -> Result<Option<Secret>> {
@@ -157,9 +192,7 @@ fn password(requested: bool) -> Result<Option<Secret>> {
         return Ok(None);
     }
     if io::stdin().is_terminal() {
-        return Err(Error::invalid(
-            "--password-stdin 需要将密码重定向至标准输入",
-        ));
+        return Err(Error::option("usage.stdin"));
     }
     password_line(io::stdin().lock()).map(Some)
 }
@@ -168,14 +201,14 @@ fn password_line(reader: impl BufRead) -> Result<Secret> {
     reader
         .take(8194)
         .read_until(b'\n', &mut bytes)
-        .map_err(|_| Error::invalid("密码读取失败"))?;
+        .map_err(|_| Error::option("usage.read"))?;
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
     }
     if bytes.last() == Some(&b'\r') {
         bytes.pop();
     }
-    let s = std::str::from_utf8(&bytes).map_err(|_| Error::invalid("密码输入必须为 UTF-8"))?;
+    let s = std::str::from_utf8(&bytes).map_err(|_| Error::option("usage.utf8"))?;
     validate_password(s)?;
     Ok(Secret::new(s.to_owned()))
 }
@@ -354,7 +387,7 @@ pub fn execute(cmd: Command) -> Result<Response> {
     let c = Control::default();
     let cancel = c.clone();
     ctrlc::set_handler(move || cancel.cancel())
-        .map_err(|_| Error::new(Code::Internal, "无法注册取消处理器"))?;
+        .map_err(|_| Error::msg(Code::Internal, "usage.cancel"))?;
     // Register after ctrlc. Ctrl+C falls through to its handler, while the
     // host-close callback waits for owned staging files to be released.
     #[cfg(any(windows, unix))]
@@ -391,7 +424,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
         Command::List(s) => {
             #[cfg(target_os = "linux")]
             if s.common.background {
-                return Err(Error::invalid("浏览仅支持前台"));
+                return Err(Error::option("usage.foreground"));
             }
             let (a, _) = read(&s, c)?;
             Ok(Response {
@@ -428,7 +461,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             let conflict = match on_conflict.as_str() {
                 #[cfg(target_os = "linux")]
                 "ask" if source.common.background => Conflict::Ask,
-                "ask" => return Err(Error::invalid("等待询问需要后台运行")),
+                "ask" => return Err(Error::option("usage.wait")),
                 "rename" => Conflict::Rename,
                 "skip" => Conflict::Skip,
                 "overwrite" => Conflict::Overwrite,
@@ -684,7 +717,7 @@ mod tests {
             (Code::Changed, 3),
             (Code::Cancelled, 130),
         ] {
-            let mut e = Error::new(code, "测试");
+            let mut e = Error::msg(code, "cmd.Test");
             assert_eq!(e.exit_code(), exit);
             e.partial = Some(Box::new(Report {
                 completed: vec!["完成".into()],

@@ -10,10 +10,13 @@ pub(super) struct Navigation {
 }
 impl Navigation {
     fn label(&self) -> &'static str {
+        Language::Chinese.text(self.label_id())
+    }
+    fn label_id(&self) -> &'static str {
         if self.loc.filter.is_some() {
-            "查找"
+            "cmd.Find"
         } else {
-            "打开"
+            "nav.open"
         }
     }
     fn object(&self) -> String {
@@ -44,17 +47,20 @@ pub(super) enum Operation {
 }
 impl Operation {
     pub fn label(&self) -> &'static str {
+        Language::Chinese.text(self.label_id())
+    }
+    fn label_id(&self) -> &'static str {
         match self {
-            Self::Enqueue(op) => op.label(),
-            Self::Repair(..) => "修复 RAR",
-            Self::Create(..) => "添加",
-            Self::InspectDeletion(..) | Self::Delete(..) => "删除",
-            Self::PreviewDisk(_) | Self::PreviewEntry(..) => "查看",
-            Self::Read(_, Cmd::Test) | Self::Test(_) => "测试",
-            Self::Read(_, Cmd::Extract) => "解压到",
-            Self::Read(_, _) => "读取压缩包",
-            Self::Extract(_, _) => "解压到",
-            Self::Batch(_) => "批量处理",
+            Self::Enqueue(op) => op.label_id(),
+            Self::Repair(..) => "form.repair",
+            Self::Create(..) => "cmd.Add",
+            Self::InspectDeletion(..) | Self::Delete(..) => "cmd.Delete",
+            Self::PreviewDisk(_) | Self::PreviewEntry(..) => "cmd.Preview",
+            Self::Read(_, Cmd::Test) | Self::Test(_) => "cmd.Test",
+            Self::Read(_, Cmd::Extract) => "cmd.Extract",
+            Self::Read(_, _) => "task.read",
+            Self::Extract(_, _) => "cmd.Extract",
+            Self::Batch(_) => "task.batch",
         }
     }
     pub fn object(&self) -> String {
@@ -89,8 +95,8 @@ impl Operation {
                 lines.push(format!(
                     "{} · {} · {}",
                     options.format.name(),
-                    lang.label(options.level.label()),
-                    crate::actions::localized_options(lang, &crate::actions::options_text(options))
+                    lang.text(options.level.label_id()),
+                    crate::actions::options_message(options).render(lang)
                 ));
                 lines.push(number("task.source_count", sources.len()));
                 lines.extend(sources.iter().take(64).map(|s| s.display().to_string()));
@@ -103,7 +109,7 @@ impl Operation {
                     "task.location",
                     &[
                         ("base", &r.selection.base),
-                        ("conflict", lang.label(r.conflict.label())),
+                        ("conflict", lang.text(r.conflict.label_id())),
                     ],
                 ));
                 if r.selection.entries.is_empty() {
@@ -190,14 +196,14 @@ impl Operation {
                         a.check_source_with(c)?;
                         (vec![plan], pass)
                     }
-                    _ => return Err(Error::invalid("该操作不支持后台提交")),
+                    _ => return Err(Error::option("task.background_unsupported")),
                 };
                 binding.verify(c)?;
                 c.commit()?;
                 Ok(Outcome::Submitted(queue::submit(plans, None, secret)?))
             }
             #[cfg(not(target_os = "linux"))]
-            Self::Enqueue(_) => Err(Error::new(Code::Unsupported, "后台任务队列仅支持 Linux")),
+            Self::Enqueue(_) => Err(Error::msg(Code::Unsupported, "queue.linux")),
             Self::Repair(src, dst) => Ok(Outcome::Written(rar::repair(src, dst, c)?)),
             Self::Create(p, sources, settings) => Ok(Outcome::Written(create_guarded(
                 p,
@@ -240,12 +246,18 @@ impl Operation {
                     a.warnings,
                     vec![
                         if a.warnings != 0 {
-                            format!("完整性通过，包头警告 0x{:X}", a.warnings)
+                            Message::new(
+                                "task.verify_ok",
+                                [("warning", Argument::Raw(format!("{:X}", a.warnings)))],
+                            )
                         } else {
-                            "完整性测试通过".into()
+                            Message::text("task.check")
                         },
-                        a.path.display().to_string(),
-                        format!("共 {} 个条目", a.entries.len()),
+                        Message::raw(a.path.display().to_string()),
+                        Message::new(
+                            "task.total",
+                            [("count", Argument::Raw(a.entries.len().to_string()))],
+                        ),
                     ],
                 ))
             }
@@ -260,7 +272,7 @@ enum Outcome {
     Plan(Box<Dialog>),
     Text(Preview),
     Archive(Arc<Archive>, Cmd, Option<Secret>),
-    Summary(u64, Vec<String>),
+    Summary(u64, Vec<Message>),
     Written(Report),
 }
 fn result_phase(res: &Result<Outcome>) -> Phase {
@@ -306,26 +318,40 @@ impl Job {
         }
     }
 }
-fn report_lines(r: &Report) -> Vec<String> {
-    let mut lines = vec![format!(
-        "完成 {}   跳过 {}   改名 {}   失败 {}",
-        r.completed.len(),
-        r.skipped.len(),
-        r.renamed.len(),
-        r.failed.len()
+fn report_lines(r: &Report) -> Vec<Message> {
+    use Argument::*;
+    let mut lines = vec![Message::new(
+        "task.result",
+        [
+            ("done", Raw(r.completed.len().to_string())),
+            ("skipped", Raw(r.skipped.len().to_string())),
+            ("renamed", Raw(r.renamed.len().to_string())),
+            ("failed", Raw(r.failed.len().to_string())),
+        ],
     )];
     if r.warnings != 0 {
-        lines.push(format!("包头警告 0x{:X}，请核对提取结果。", r.warnings));
+        lines.push(Message::new(
+            "archive.extract_warning",
+            [("code", Raw(format!("{:X}", r.warnings)))],
+        ));
     }
     if let Some(comp) = &r.compression {
-        lines.push(comp.describe())
+        lines.push(Message::value(Compression(Box::new(comp.clone()))))
     }
     // Exceptions must be visible before a potentially very long success list.
-    lines.extend(r.failed.iter().map(|s| format!("失败  {s}")));
-    lines.extend(r.skipped.iter().map(|s| format!("跳过  {s}")));
-    lines.extend(r.renamed.iter().map(|(a, b)| format!("改名  {a} → {b}")));
-    lines.extend(r.created_parents.iter().map(|s| format!("新建父目录  {s}")));
-    lines.extend(r.completed.iter().map(|s| format!("✓  {s}")));
+    lines.extend(r.failed.iter().map(|s| Message::pair("phase.error", s)));
+    lines.extend(r.skipped.iter().map(|s| Message::pair("form.skip", s)));
+    lines.extend(
+        r.renamed
+            .iter()
+            .map(|(a, b)| Message::pair("cli.renamed", format!("{a} → {b}"))),
+    );
+    lines.extend(
+        r.created_parents
+            .iter()
+            .map(|s| Message::pair("task.created", s)),
+    );
+    lines.extend(r.completed.iter().map(|s| Message::raw(format!("✓  {s}"))));
     lines
 }
 impl Ui {
@@ -469,7 +495,7 @@ impl Ui {
             None
         };
         let sort = self.prefs.sort;
-        self.message = "正在读取…".into();
+        self.message = self.language().text("nav.read").into();
         self.nav = Some(Navigation {
             control: control.clone(),
             loc: loc.clone(),
@@ -596,10 +622,10 @@ impl Ui {
             },
             &[Button::Ok, Button::Close],
         );
-        d.lines = vec![err.to_string()];
+        d.message(Message::error(err));
         d.fields = vec![
-            Field::password("pass", "密码"),
-            Field::check("show", "临时显示密码", false),
+            Field::password("pass", "form.password"),
+            Field::check("show", "form.temp", false),
         ];
         self.push(d)
     }
@@ -645,7 +671,25 @@ impl Ui {
         if review {
             self.end_waits();
         }
-        let mut lines = vec![j.op.object()];
+        let mut lines = vec![match j.op.as_ref() {
+            Operation::Create(path, sources, _) => Message::new(
+                "task.create",
+                [
+                    ("sources", Argument::Count("sources", sources.len())),
+                    ("path", Argument::Raw(path.display().to_string())),
+                ],
+            ),
+            Operation::Batch(plans) => {
+                Message::value(Argument::Count("archives", plans.infos().len()))
+            }
+            _ => Message::raw(j.op.object()),
+        }];
+        let history = |lines: &[Message]| {
+            lines
+                .iter()
+                .map(|m| m.render(Language::Chinese))
+                .collect::<Vec<_>>()
+        };
         match res {
             #[cfg(target_os = "linux")]
             Ok(Outcome::Submitted(value)) => {
@@ -664,7 +708,7 @@ impl Ui {
             }
             Ok(Outcome::Text(v)) => {
                 j.control.finish(phase);
-                self.record(&j.control, "查看 · 完成", &lines);
+                self.record(&j.control, "查看 · 完成", &history(&lines));
                 self.display_preview(v);
                 return;
             }
@@ -677,7 +721,7 @@ impl Ui {
                     d.continuation = Some((j.control, pass));
                 } else {
                     j.control.finish(phase);
-                    self.record(&j.control, "信息 · 完成", &lines);
+                    self.record(&j.control, "信息 · 完成", &history(&lines));
                 }
                 return;
             }
@@ -721,7 +765,7 @@ impl Ui {
                 self.password_dialog(e, true);
                 return;
             }
-            Err(e) => {
+            Err(mut e) => {
                 if matches!(j.op.as_ref(), Operation::Repair(..) | Operation::Enqueue(_))
                     && e.code != Code::Cancelled
                     && e.exit_code() != 4
@@ -745,10 +789,16 @@ impl Ui {
                     && let Some(mut d) = j.retry_form.take()
                 {
                     j.control.finish(Phase::Failed);
-                    lines.push(e.to_string());
-                    self.record(&j.control, "添加 · 目标冲突", &lines);
-                    self.message = "添加 · 目标冲突".into();
-                    d.error = "目标包或分卷已存在。请修改文件名或取消。".into();
+                    lines.push(Message::error(e));
+                    self.record(&j.control, "添加 · 目标冲突", &history(&lines));
+                    self.message = self.language().format(
+                        "display.status",
+                        &[
+                            ("action", Cmd::Add.localized(self.language())),
+                            ("phase", self.language().text("task.target_conflict")),
+                        ],
+                    );
+                    d.error = self.language().text("form.filename_taken").into();
                     d.invalid_field = Some("name");
                     d.focus = 0;
                     if let Some(ed) = d.edit() {
@@ -757,37 +807,56 @@ impl Ui {
                     self.push(d);
                     return;
                 }
-                if let Some(path) = &e.path {
-                    lines.insert(0, path.clone());
+                if let Some(path) = e.path.take() {
+                    lines.insert(0, Message::raw(path.clone()));
                     if e.code == Code::MissingVolume
-                        && let Some(part) = Path::new(path).file_name()
+                        && let Some(part) = Path::new(&path).file_name()
                     {
-                        lines.insert(0, format!("请补齐  {}", part.to_string_lossy()));
+                        lines.insert(0, Message::pair("task.parts", part.to_string_lossy()));
                     }
                 }
-                lines.insert(0, e.message);
-                if let Some(r) = e.partial {
+                let partial = e.partial.take();
+                lines.insert(0, Message::error(e));
+                if let Some(r) = partial {
                     lines.extend(report_lines(&r));
                 }
             }
         }
         j.control.finish(phase);
-        let title = format!("{} · {}", j.op.label(), phase.label());
-        self.message = title.clone();
-        self.record(&j.control, &title, &lines);
-        if review {
+        let title = Message::new(
+            "display.status",
+            [
+                ("action", Argument::Text(j.op.label_id())),
+                ("phase", Argument::Text(phase.label_id())),
+            ],
+        );
+        self.message = title.render(self.language());
+        self.record(
+            &j.control,
+            &title.render(Language::Chinese),
+            &history(&lines),
+        );
+        let mut d = if review {
             let mut d = Dialog::new(
                 Sheet::ReviewExit,
-                format!("退出前核对 · {title}"),
+                "",
                 &[Button::Close, Button::Copy, Button::Quit],
             );
-            d.lines
-                .push("已有部分文件写入。请先核对清单，再决定是否退出。".into());
-            d.lines.extend(lines);
-            self.push(d);
+            d.title(Message::new(
+                "task.failed_title",
+                [("title", Argument::Series(vec![title], ""))],
+            ));
+            d.message(Message::text("task.partial_output"));
+            d
         } else {
-            self.tell(title, lines);
+            let mut d = Dialog::new(Sheet::Message, "", &[Button::Ok]);
+            d.title(title);
+            d
+        };
+        for line in lines {
+            d.message(line);
         }
+        self.push(d);
     }
     pub fn poll(&mut self) -> bool {
         self.poll_saves();
@@ -846,7 +915,7 @@ impl Ui {
         self.poll_mapping();
         self.poll_batch();
         self.poll_queue();
-        let receive_error = || Error::new(Code::Internal, "工作线程意外退出，请刷新后重试");
+        let receive_error = || Error::msg(Code::Internal, "task.worker_error");
         if let Some(n) = &mut self.nav
             && n.control.snapshot().phase != Phase::Password
         {
@@ -898,7 +967,7 @@ impl Ui {
                             self.horizontal = 0;
                         }
                         self.message = if fallback {
-                            "原目录已不存在，已返回最近的有效目录".into()
+                            self.language().text("nav.missing").into()
                         } else {
                             String::new()
                         };
@@ -909,11 +978,11 @@ impl Ui {
                             .staging_notice
                             .as_ref())
                         {
-                            self.message = why.clone();
+                            self.message = self.language().diagnostic(why);
                         } else if let Some(a) = self.browser.archive().filter(|a| a.warnings != 0) {
-                            self.message = format!(
-                                "包头警告 0x{:X}，请测试并核对内容。已禁用删除。",
-                                a.warnings
+                            self.message = self.language().format(
+                                "archive.delete_warning",
+                                &[("code", &format!("{:X}", a.warnings))],
                             );
                         }
                         if self.browser.archive().is_none() {
@@ -983,13 +1052,12 @@ impl Ui {
                     [("path", Argument::Raw(c.source.to_string()))],
                 ));
                 d.lines.push(format!("      {}", c.incoming));
-                d.lines.push(if c.type_mismatch {
-                    "文件和目录类型不同，不可覆盖".into()
+                d.message(Message::text(if c.type_mismatch {
+                    "form.replace_type"
                 } else {
-                    "覆盖将替换原有内容".into()
-                });
-                d.fields
-                    .push(Field::check("all", "应用到后续同类冲突", false));
+                    "form.replace_warning"
+                }));
+                d.fields.push(Field::check("all", "form.applyall", false));
                 d.focus_button(Button::Close);
                 self.push(d);
             } else if p.phase != Phase::Password {
@@ -1021,11 +1089,11 @@ impl Ui {
         let (p, label, object) = if let Some(j) = &self.job {
             (
                 j.control.snapshot(),
-                j.op.label(),
+                j.op.label_id(),
                 j.op.localized_object(lang),
             )
         } else if let Some(n) = &self.nav {
-            (n.control.snapshot(), n.label(), n.localized_object(lang))
+            (n.control.snapshot(), n.label_id(), n.localized_object(lang))
         } else {
             return vec![];
         };
@@ -1063,9 +1131,9 @@ impl Ui {
             format!(
                 "#{}  {} · {}  {}",
                 p.id,
-                lang.label(label),
-                lang.label(&p.stage),
-                lang.label(p.phase.label())
+                lang.text(label),
+                p.localized_stage(lang),
+                lang.text(p.phase.label_id())
             ),
             object,
             p.item,

@@ -3569,3 +3569,68 @@ fn changing_a_preset_and_appearance_is_one_settings_edit() {
     assert_eq!(p.language, Language::English);
     assert!(ui.dialogs.is_empty());
 }
+
+#[test]
+fn opaque_names_diagnostics_and_live_fields_are_never_translated() {
+    let dir = sandbox();
+    let names = [
+        "刷新",
+        "取消",
+        "{name} · 目标空间不足 (条目 #41)",
+        "cmd.Add",
+        "未知的压缩格式：{path}",
+    ];
+    for name in &names[..4] {
+        fs::write(dir.path().join(name), b"raw").unwrap();
+    }
+    for terminal in [true, false] {
+        let mut ui = run(dir.path(), terminal);
+        ui.prefs.language = Language::English;
+        let snapshot = frame(&mut ui);
+        for name in &names[..4] {
+            assert!(
+                snapshot.tiles.iter().any(|t| t.text.contains(name)),
+                "{name}"
+            );
+        }
+        let mut d = Dialog::named(Sheet::Message, "form.info", &[Button::Ok]);
+        for name in names {
+            d.lines.push(name.into());
+            d.message(Message::error(Error::new(Code::Io, name)));
+            d.message(Message::pair("task.created", name));
+        }
+        for lang in [Language::English, Language::Chinese, Language::English] {
+            for (i, line) in d.lines.iter().enumerate() {
+                let shown = localized_line(lang, &d, i, line);
+                if i % 3 == 2 {
+                    assert!(shown.ends_with(names[i / 3]));
+                } else {
+                    assert_eq!(shown, names[i / 3]);
+                }
+            }
+        }
+        let raw_preset = Field::choice(
+            "preset",
+            "settings.preset_title",
+            ["form.custom", "cmd.Add"],
+            1,
+        );
+        assert_eq!(
+            raw_preset.choice_label(Language::English, 1, "cmd.Add"),
+            "cmd.Add"
+        );
+        let raw_member = Field::choice("member", "kind.archive", ["cmd.Refresh"], 0);
+        assert_eq!(
+            raw_member.choice_label(Language::English, 0, "cmd.Refresh"),
+            "cmd.Refresh"
+        );
+        ui.execute(Cmd::Settings);
+        ui.dialogs.last_mut().unwrap().set("rar", names[2]);
+        for _ in 0..3 {
+            ui.key("f12", false);
+            frame(&mut ui);
+            assert_eq!(ui.dialogs.last().unwrap().get("rar"), names[2]);
+        }
+        ui.close_dialog();
+    }
+}

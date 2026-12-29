@@ -20,12 +20,10 @@ impl Reservation {
         let limit = available.min(8 * 1024 * 1024 * 1024);
         let need = known.unwrap_or(limit);
         if limit == 0 || need > limit {
-            return Err(Error::new(
+            return Err(Error::localized(
                 Code::Limit,
-                format!(
-                    "复合归档暂存预算为 {}（单层最多 8 GiB），请关闭其他归档或更换临时目录",
-                    size(limit)
-                ),
+                "error.compound",
+                [("size", size(limit))],
             ));
         }
         *used += need;
@@ -67,7 +65,7 @@ impl Archive {
         if let Some(inner) = &self.backing
             && stamp(&inner.part)? != inner.stamp
         {
-            return Err(Error::new(Code::Changed, "中间层文件已变化，请重新打开"));
+            return Err(Error::msg(Code::Changed, "compound.changed"));
         }
         Ok(())
     }
@@ -106,7 +104,7 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     let stage = Stage::open(&std::env::temp_dir())?;
     let mut reservation = Reservation::acquire(stage.path(), entry.size)?;
     let size = reservation.0;
-    c.stage("限量展开单流", entry.size)?;
+    c.begin("stage.stream", entry.size)?;
     let part = stage.path().join("inner.tar");
     let item = FileItem {
         disk: part.clone(),
@@ -132,7 +130,7 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     stage.seal(&part)?;
     let info = stamp(&part)?;
     if info.size > size || entry.size.is_some_and(|n| n != info.size) {
-        return Err(Error::new(Code::Corrupt, "中间层大小与索引不符"));
+        return Err(Error::msg(Code::Corrupt, "compound.size"));
     }
     // 只采用受写入上限约束的实际字节数，不用估计大小替代校验。
     reservation.shrink(info.size);
@@ -140,7 +138,7 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     if !try_tar {
         return Ok(outer);
     }
-    c.stage("读取 TAR 目录", None)?;
+    c.begin("stage.tar", None)?;
     let inner = Run {
         mode: Mode::List,
         format: Format::Tar,

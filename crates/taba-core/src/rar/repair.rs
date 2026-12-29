@@ -6,10 +6,10 @@ pub fn check_repair_target(output: &Path) -> Result<()> {
         .extension()
         .is_some_and(|v| v.eq_ignore_ascii_case("rar"))
     {
-        return Err(Error::invalid("修复目标须为新的 .rar 文件"));
+        return Err(Error::option("repair.target"));
     }
     if existing(output)?.is_some() {
-        return Err(Error::new(Code::Conflict, "目标已存在，修复不会替换文件").at(output));
+        return Err(Error::msg(Code::Conflict, "error.repair").at(output));
     }
     Ok(())
 }
@@ -25,14 +25,11 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     }
     let before = stamp(&source)?;
     if volumes(&source, c)?.len() != 1 {
-        return Err(Error::new(
-            Code::Unsupported,
-            "当前仅支持单卷 RAR 修复，不重建分卷",
-        ));
+        return Err(Error::msg(Code::Unsupported, "repair.single"));
     }
     let mut input = File::open(&source).map_err(|e| Error::io(e, &source))?;
     if file_identity(&input, &source)? != before.id || !input.metadata()?.is_file() {
-        return Err(Error::new(Code::Changed, "修复来源已变化"));
+        return Err(Error::msg(Code::Changed, "repair.changed"));
     }
     let mut header = vec![0; before.size.min(128) as usize];
     input.read_exact(&mut header)?;
@@ -40,20 +37,17 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     std::io::Seek::rewind(&mut input)?;
     let dir = output
         .parent()
-        .ok_or_else(|| Error::invalid("缺少目标目录"))?;
+        .ok_or_else(|| Error::option("repair.destination"))?;
     let guard = DirGuard::take(dir, false)?;
     if fs2::available_space(dir)? < before.size.saturating_mul(3) {
-        return Err(Error::new(
-            Code::Space,
-            "目标目录空间不足，需容纳副本、修复结果与临时文件",
-        ));
+        return Err(Error::msg(Code::Space, "repair.space"));
     }
     let engine = locate(false)?;
     if !engine.features.repair {
-        return Err(Error::new(Code::Unsupported, "RAR 工具未声明修复能力"));
+        return Err(Error::msg(Code::Unsupported, "repair.capability"));
     }
     Stage::write(dir, |stage| {
-        c.stage("复制待修复归档", Some(before.size))?;
+        c.begin("stage.copy_repair", Some(before.size))?;
         let copy = stage.path().join("source.rar");
         let mut out = stage.create(&copy)?;
         let mut buffer = vec![0u8; 256 * 1024];
@@ -66,7 +60,7 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             }
             copied += n as u64;
             if copied > before.size {
-                return Err(Error::new(Code::Changed, "复制时源包变大"));
+                return Err(Error::msg(Code::Changed, "repair.growth"));
             }
             out.write_all(&buffer[..n])?;
             c.update(|p| p.done = copied)?;
@@ -75,27 +69,27 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
         drop(out);
         stage.seal(&copy)?;
         if copied == 0 || copied != before.size || stamp(&source)? != before {
-            return Err(Error::new(Code::Changed, "源包为空或已变化"));
+            return Err(Error::msg(Code::Changed, "repair.empty"));
         }
-        c.stage("在副本上执行 RAR 修复", None)?;
+        c.begin("stage.repair", None)?;
         let roots = Roots::at(stage)?;
         let mut cmd = engine.command("r", &roots);
         cmd.args(["-p-", "-y", "--", "source.rar"]);
         let candidate = run_copy(&engine, cmd, stage, c)?;
         let candidate = &candidate;
-        c.stage("独立验证修复结果", None)?;
+        c.begin("stage.repair_test", None)?;
         let archive = list(candidate, None, c)?;
         if !matches!(archive.format, Format::Rar | Format::Rar5)
             || archive.parts.len() != 1
             || archive.entries.is_empty()
             || archive.warnings != 0
         {
-            return Err(Error::new(Code::Corrupt, "修复产物无法完整列举，未交付"));
+            return Err(Error::msg(Code::Corrupt, "repair.list"));
         }
         test(&archive, None, c)?;
         archive.check_source()?;
         if stamp(&source)? != before {
-            return Err(Error::new(Code::Changed, "修复期间源文件发生变化"));
+            return Err(Error::msg(Code::Changed, "repair.modified"));
         }
         engine.unchanged()?;
         c.commit()?;
@@ -121,13 +115,13 @@ fn run_copy(engine: &Engine, cmd: Command, stage: &Stage, c: &Control) -> Result
         }
         let meta = entry.metadata()?;
         if !meta.is_file() || reparse(&meta) {
-            return Err(Error::new(Code::UnsafePath, "修复引擎返回异常产物"));
+            return Err(Error::msg(Code::UnsafePath, "repair.unexpected"));
         }
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt;
             if meta.nlink() != 1 {
-                return Err(Error::new(Code::UnsafePath, "修复结果存在硬链接"));
+                return Err(Error::msg(Code::UnsafePath, "repair.link"));
             }
         }
         let path = stage.path().join(entry.file_name());
@@ -137,10 +131,7 @@ fn run_copy(engine: &Engine, cmd: Command, stage: &Stage, c: &Control) -> Result
     }
     result?;
     let [candidate] = products.as_slice() else {
-        return Err(Error::new(
-            Code::Ambiguous,
-            "无法确定唯一的修复产物，未交付",
-        ));
+        return Err(Error::msg(Code::Ambiguous, "repair.multiple"));
     };
     Ok(candidate.clone())
 }
@@ -149,8 +140,7 @@ fn run_copy(engine: &Engine, cmd: Command, stage: &Stage, c: &Control) -> Result
 #[cfg(target_os = "linux")]
 fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
-    let invalid =
-        || Error::invalid("请选择 name.partN.rev，目标须使用实际缺少的 name.partN.rar 文件名");
+    let invalid = || Error::option("repair.volume");
     let (stem, number) = source
         .file_stem()
         .and_then(|v| v.to_str())
@@ -180,7 +170,7 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
     };
     open(source)?.read_exact(&mut signature)?;
     if &signature != b"Rar!\x1aRev" {
-        return Err(Error::new(Code::Unsupported, "未识别 RAR5 恢复卷签名"));
+        return Err(Error::msg(Code::Unsupported, "repair.signature"));
     }
     for entry in fs::read_dir(source.parent().ok_or_else(invalid)?)? {
         c.check()?;
@@ -202,22 +192,22 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
         inputs.push((path.clone(), format!("taba.part{digits}.rar"), before));
     }
     if inputs.len() < 2 {
-        return Err(Error::new(Code::MissingVolume, "缺少可用的相邻数据卷"));
+        return Err(Error::msg(Code::MissingVolume, "repair.neighbor"));
     }
     let dir = output.parent().ok_or_else(invalid)?;
     let guard = DirGuard::take(dir, false)?;
     check_space(dir, total.saturating_add(largest.saturating_mul(2)))?;
     let engine = locate(false)?;
     if !engine.features.reconstruct {
-        return Err(Error::new(Code::Unsupported, "RAR 工具未声明重建能力"));
+        return Err(Error::msg(Code::Unsupported, "repair.reconstruct"));
     }
     Stage::write(dir, |stage| {
-        c.stage("复制恢复卷与数据卷", Some(total))?;
+        c.begin("stage.copy_rev", Some(total))?;
         let mut buffer = vec![0; 256 * 1024];
         for (path, name, before) in &inputs {
             let mut file = open(path)?;
             if file_identity(&file, path)? != before.id || !file.metadata()?.is_file() {
-                return Err(Error::new(Code::Changed, "来源已变化"));
+                return Err(Error::msg(Code::Changed, "code.Changed"));
             }
             let copy = stage.path().join(name);
             let mut dest = stage.create(&copy)?;
@@ -234,7 +224,7 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             drop(dest);
             stage.seal(&copy)?;
         }
-        c.stage("在副本上重建缺卷", None)?;
+        c.begin("stage.rebuild", None)?;
         let roots = Roots::at(stage)?;
         let mut cmd = engine.command("rc", &roots);
         cmd.args(["-p-", "-o-", "--", &rev]);
@@ -259,9 +249,13 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             .ok_or_else(invalid)?;
         let expected = format!("{prefix}{suffix}");
         if output.file_name().and_then(|v| v.to_str()) != Some(&expected) {
-            return Err(Error::invalid(format!("请使用缺卷原名 {expected} 另存")));
+            return Err(Error::localized(
+                Code::InvalidOption,
+                "error.save_as",
+                [("name", expected.to_string())],
+            ));
         }
-        c.stage("独立验证重建卷组", None)?;
+        c.begin("stage.rev_test", None)?;
         let archive = list(&candidate, None, c)?;
         if archive.format != Format::Rar5
             || archive.parts.len() != inputs.len()
@@ -269,14 +263,14 @@ fn reconstruct(source: &Path, output: &Path, c: &Control) -> Result<Report> {
             || archive.entries.is_empty()
             || archive.warnings != 0
         {
-            return Err(Error::new(Code::Corrupt, "重建卷组不完整"));
+            return Err(Error::msg(Code::Corrupt, "repair.incomplete"));
         }
         test(&archive, None, c)?;
         archive.check_source()?;
         for (path, name, before) in &inputs {
             stage.seal(&stage.path().join(name))?;
             if stamp(path)? != *before {
-                return Err(Error::new(Code::Changed, "重建期间来源已变化"));
+                return Err(Error::msg(Code::Changed, "repair.stale"));
             }
         }
         engine.unchanged()?;

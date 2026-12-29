@@ -235,9 +235,7 @@ impl Desktop {
                     }
                     match response {
                         Ok(path) => this.ui.finish_native(path),
-                        _ => this.ui.fail(taba_core::Error::invalid(
-                            "系统选择器打开失败，可直接填写路径",
-                        )),
+                        _ => this.ui.fail(taba_core::Error::option("picker.failed")),
                     }
                     this.sync(window, cx);
                 });

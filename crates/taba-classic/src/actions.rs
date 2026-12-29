@@ -23,14 +23,28 @@ pub(super) fn levels(format: Format) -> &'static [Level] {
     }
 }
 const DICT: [&str; 9] = [
-    "自动", "64 KiB", "1 MiB", "4 MiB", "8 MiB", "16 MiB", "32 MiB", "64 MiB", "128 MiB",
+    "hint.auto",
+    "64 KiB",
+    "1 MiB",
+    "4 MiB",
+    "8 MiB",
+    "16 MiB",
+    "32 MiB",
+    "64 MiB",
+    "128 MiB",
 ];
-const SPLITS: [&str; 5] = ["关闭", "10 MiB", "100 MiB", "700 MiB", "自定义"];
+const SPLITS: [&str; 5] = [
+    "button.close",
+    "10 MiB",
+    "100 MiB",
+    "700 MiB",
+    "form.custom",
+];
 const UNITS: [&str; 3] = ["KiB", "MiB", "GiB"];
 fn format_field(v: Format) -> Field {
     Field::choice(
         "format",
-        "压缩格式",
+        "form.format",
         FORMATS.map(Format::name),
         FORMATS.iter().position(|&f| f == v).unwrap_or(0),
     )
@@ -53,7 +67,12 @@ fn level_field(format: Format, v: Level) -> Field {
         .iter()
         .position(|&l| l == v)
         .unwrap_or_else(|| levels.iter().position(|&l| l == Level::Normal).unwrap());
-    Field::choice("level", "压缩等级", levels.iter().map(|l| l.label()), index)
+    Field::choice(
+        "level",
+        "form.level",
+        levels.iter().map(|l| l.label_id()),
+        index,
+    )
 }
 fn set_level(d: &mut Dialog, format: Format, v: Level) {
     if let Some(field) = d.fields.iter_mut().find(|f| f.id == "level") {
@@ -63,24 +82,24 @@ fn set_level(d: &mut Dialog, format: Format, v: Level) {
 fn preset_name(text: &str) -> Result<String> {
     let name = text.trim();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Error::invalid("预设名称限 1–64 个字符，不能含控制字符"));
+        return Err(Error::option("settings.preset_name"));
     }
     Ok(name.to_owned())
 }
 impl Preferences {
     pub(super) fn add_preset(&mut self, preset: Preset) -> Result<()> {
         if self.presets.iter().any(|p| p.name == preset.name) {
-            return Err(Error::invalid("存在同名预设，请换一个名称"));
+            return Err(Error::option("settings.preset_exists"));
         }
         if self.presets.len() >= 32 {
-            return Err(Error::invalid("最多保存 32 个压缩预设"));
+            return Err(Error::option("settings.preset_count"));
         }
         self.presets.push(preset);
         Ok(())
     }
     pub(super) fn manage_preset(&mut self, index: usize, rename: Option<&str>) -> Result<()> {
         let Some(n) = index.checked_sub(1).filter(|&n| n < self.presets.len()) else {
-            return Err(Error::invalid("请先选择一个已保存的预设"));
+            return Err(Error::option("settings.preset_required"));
         };
         if let Some(name) = rename {
             let name = preset_name(name)?;
@@ -90,7 +109,7 @@ impl Preferences {
                 .enumerate()
                 .any(|(i, p)| i != n && p.name == name)
             {
-                return Err(Error::invalid("存在同名预设，请换一个名称"));
+                return Err(Error::option("settings.preset_exists"));
             }
             self.presets[n].name = name;
         } else {
@@ -100,25 +119,25 @@ impl Preferences {
     }
 }
 pub(super) fn preset_field(p: &Preferences) -> Field {
-    let mut items = vec!["自定义".to_owned()];
+    let mut items = vec!["form.custom".to_owned()];
     items.extend(p.presets.iter().map(|v| v.name.clone()));
-    Field::choice("preset", "压缩预设", items, 0)
+    Field::choice("preset", "form.preset", items, 0)
 }
 fn advanced() -> Vec<Field> {
     vec![
-        Field::choice("dict", "字典上限", DICT, 0),
-        Field::choice("split", "分卷大小", SPLITS, 0),
-        Field::text("volume", "自定义容量", ""),
-        Field::choice("unit", "容量单位", UNITS, 1),
-        Field::password("pass", "设置密码"),
-        Field::password("again", "确认密码"),
-        Field::check("show", "临时显示密码（10 秒）", false),
-        Field::check("headers", "加密文件名（打开目录也需要密码）", false),
-        Field::check("solid", "固实压缩（RAR）", false),
-        Field::text("recovery", "恢复记录 %（RAR 1–100）", ""),
-        Field::text("cache", "缓存目录（RAR）", ""),
+        Field::choice("dict", "form.dict", DICT, 0),
+        Field::choice("split", "form.split", SPLITS, 0),
+        Field::text("volume", "form.volume", ""),
+        Field::choice("unit", "form.unit", UNITS, 1),
+        Field::password("pass", "form.setpass"),
+        Field::password("again", "form.again"),
+        Field::check("show", "form.seconds", false),
+        Field::check("headers", "form.headers", false),
+        Field::check("solid", "form.solid", false),
+        Field::text("recovery", "form.recovery", ""),
+        Field::text("cache", "form.cache", ""),
         Field::link("cache_browse", Button::Browse),
-        Field::check("encrypted", "需要密码（预设仅保存加密意图）", false),
+        Field::check("encrypted", "form.password_required", false),
     ]
 }
 pub(super) fn advanced_from_prefs(p: &Preferences) -> Vec<Field> {
@@ -274,12 +293,10 @@ pub(super) fn advanced_options(
     };
     let pass = get("pass");
     if pass != get("again") {
-        return Err(Error::invalid("两次密码输入不一致，请核对"));
+        return Err(Error::option("form.password_mismatch"));
     }
     if pass.is_empty() && index("encrypted") == 1 {
-        return Err(Error::invalid(
-            "本预设要求加密，请设置密码或主动取消加密意图",
-        ));
+        return Err(Error::option("form.password_preset"));
     }
     let volume = match (format, index("split")) {
         (Format::Seven | Format::Rar, 0) => None,
@@ -303,9 +320,9 @@ pub(super) fn advanced_options(
         } else {
             let n: u8 = recovery_text
                 .parse()
-                .map_err(|_| Error::invalid("恢复记录应为 1 至 100 的整数"))?;
+                .map_err(|_| Error::option("settings.number"))?;
             if !(1..=100).contains(&n) {
-                return Err(Error::invalid("恢复记录应为 1 至 100 的整数"));
+                return Err(Error::option("settings.number"));
             }
             Some(n)
         };
@@ -359,71 +376,61 @@ fn exact_capacity(bytes: u64) -> String {
     }
     unreachable!()
 }
-/// Preserve the cache path even if a directory contains a separator or
-/// happens to have the same name as an option.
-pub(super) fn localized_options(lang: Language, line: &str) -> String {
-    if lang == Language::Chinese {
-        return line.into();
-    }
-    let (options, path) = line
-        .split_once("  ·  缓存 ")
-        .map_or((line, None), |(a, b)| (a, Some(b)));
-    let mut text = options
-        .split("  ·  ")
-        .map(|part| {
-            if let Some((key, value)) = part.split_once(' ')
-                && matches!(key, "字典上限" | "分卷" | "恢复记录")
-            {
-                let value = if value == "关闭" {
-                    lang.text("hint.disabled")
-                } else {
-                    lang.label(value)
-                };
-                format!("{} {value}", lang.label(key))
-            } else {
-                lang.label(part).to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("  ·  ");
-    if let Some(path) = path {
-        text.push_str(&format!("  ·  {} {path}", lang.text("rar.cache_label")));
-    }
-    text
-}
-
-pub(super) fn options_text(opts: &CreateOptions) -> String {
-    let mut s = format!(
-        "{}  ·  字典上限 {}  ·  分卷 {}  ·  {}",
-        method_label(opts.format, opts.level),
-        opts.dictionary.map(size).unwrap_or_else(|| {
-            if opts.format == Format::Seven && opts.level != Level::Store {
-                "自动".into()
-            } else {
-                "–".into()
-            }
-        }),
-        opts.volume.map(exact_capacity).unwrap_or("关闭".into()),
-        if opts.encrypt_names {
-            "内容与文件名加密"
-        } else if opts.password.is_some() {
-            "内容加密"
-        } else {
-            "未设置密码"
-        }
-    );
+pub(super) fn options_message(opts: &CreateOptions) -> Message {
+    use Argument::*;
+    let mut extra = Vec::new();
     if opts.format == Format::Rar {
         if opts.solid {
-            s.push_str("  ·  固实压缩");
+            extra.push(Message::text("display.extra_solid"));
         }
-        if let Some(v) = opts.recovery_percent {
-            s.push_str(&format!("  ·  恢复记录 {v}%"));
+        if let Some(value) = opts.recovery_percent {
+            extra.push(Message::new(
+                "display.extra_recovery",
+                [("value", Raw(value.to_string()))],
+            ));
         }
-        if let Some(v) = &opts.cache_dir {
-            s.push_str(&format!("  ·  缓存 {}", v.display()));
+        if let Some(path) = &opts.cache_dir {
+            extra.push(Message::new(
+                "display.extra_cache",
+                [("path", Raw(path.display().to_string()))],
+            ));
         }
     }
-    s
+    Message::new(
+        "display.options",
+        [
+            ("method", Raw(method_label(opts.format, opts.level).into())),
+            (
+                "dict",
+                opts.dictionary.map_or_else(
+                    || {
+                        if opts.format == Format::Seven && opts.level != Level::Store {
+                            Text("hint.auto")
+                        } else {
+                            Raw("–".into())
+                        }
+                    },
+                    |v| Raw(size(v)),
+                ),
+            ),
+            (
+                "split",
+                opts.volume
+                    .map_or(Text("button.close"), |v| Raw(exact_capacity(v))),
+            ),
+            (
+                "encryption",
+                Text(if opts.encrypt_names {
+                    "hint.header"
+                } else if opts.password.is_some() {
+                    "hint.encrypt"
+                } else {
+                    "hint.none"
+                }),
+            ),
+            ("extra", Series(extra, "")),
+        ],
+    )
 }
 impl Ui {
     pub(crate) fn extended(&mut self, cmd: Cmd, prepared: Option<(Vec<PathBuf>, bool)>) {
@@ -448,16 +455,16 @@ impl Ui {
                     &[Button::Ok, Button::Close, Button::SavePreset],
                 );
                 d.fields = vec![
-                    Field::text("name", "文件名", name),
-                    Field::text("path", "保存位置", dir.display().to_string()),
+                    Field::text("name", "form.name", name),
+                    Field::text("path", "form.dir", dir.display().to_string()),
                     Field::link("browse", Button::Browse),
                     format_field(self.prefs.format),
                     level_field(self.prefs.format, self.prefs.level),
-                    Field::line("method", "压缩方法", ""),
+                    Field::line("method", "form.method", ""),
                     Field::link("advanced", Button::Advanced),
                     preset_field(&self.prefs),
                     #[cfg(target_os = "linux")]
-                    Field::check("background", "后台提交（F8 管理）", false),
+                    Field::check("background", "form.bg", false),
                 ];
                 d.binding.source = b.snapshot(false);
                 d.advanced = advanced_from_prefs(&self.prefs);
@@ -494,14 +501,16 @@ impl Ui {
                     "settings.title",
                     &[Button::Ok, Button::Close],
                 );
-                d.lines = vec![
-                    "默认压缩格式、等级、冲突处理与预设在两个界面间共享。".into(),
-                    Preferences::path().display().to_string(),
-                ];
-
-                d.lines
-                    .push(format!("默认缓存目录 {}", default_cache_dir().display()));
-                d.lines.push(self.rar_status());
+                d.message(Message::text("settings.note"));
+                d.lines.push(Preferences::path().display().to_string());
+                d.message(Message::new(
+                    "display.cache",
+                    [(
+                        "path",
+                        Argument::Raw(default_cache_dir().display().to_string()),
+                    )],
+                ));
+                d.message(self.rar_status());
                 d.rar_pending = self.rar_pending.is_some();
                 let mut policy = conflict_choice(base.conflict);
                 if let Value::Option(choices, selected) = &mut policy.value {
@@ -515,18 +524,18 @@ impl Ui {
                     level_field(base.format, base.level),
                     policy,
                     preset_field(base.as_ref()),
-                    Field::text("preset_name", "选中预设改名为", ""),
-                    Field::check("delete_preset", "删除所选预设", false),
+                    Field::text("preset_name", "settings.rename", ""),
+                    Field::check("delete_preset", "settings.delete", false),
                     Field::text(
                         "recovery",
-                        "默认恢复记录 %（RAR）",
+                        "settings.recovery",
                         base.recovery_percent
                             .map(|v| v.to_string())
                             .unwrap_or_default(),
                     ),
                     Field::text(
                         "cache",
-                        "默认缓存目录",
+                        "settings.cache",
                         base.cache_dir
                             .as_ref()
                             .map(|v| v.display().to_string())
@@ -534,13 +543,13 @@ impl Ui {
                     ),
                     Field::text(
                         "rar",
-                        "RAR 绝对路径（清空恢复自动，保存后重开复检）",
+                        "settings.engine",
                         base.rar_engine
                             .as_ref()
                             .map(|v| v.display().to_string())
                             .unwrap_or_default(),
                     ),
-                    Field::check("solid", "默认固实压缩（RAR）", base.solid),
+                    Field::check("solid", "settings.solid", base.solid),
                     base.theme_field(self.terminal),
                     base.language_field(),
                 ];
@@ -553,24 +562,22 @@ impl Ui {
                     "settings.layout",
                     &[Button::Ok, Button::Close],
                 );
-                let names = COLUMNS.map(Column::name);
+                let names = COLUMNS.map(Column::label_id);
                 d.fields = vec![
-                    Field::choice("sort", "排序列", names, self.prefs.sort.column as usize),
-                    Field::check(
-                        "reverse",
-                        "降序排列（目录始终在前）",
-                        self.prefs.sort.reverse,
+                    Field::choice(
+                        "sort",
+                        "settings.sort",
+                        names,
+                        self.prefs.sort.column as usize,
                     ),
-                    Field::choice("column", "要调整的列", names, 0),
-                    Field::text("width", "宽度 6–128", self.prefs.widths[0].to_string()),
-                    Field::text("offset", "水平偏移", self.horizontal.to_string()),
+                    Field::check("reverse", "settings.reverse", self.prefs.sort.reverse),
+                    Field::choice("column", "settings.column", names, 0),
+                    Field::text("width", "settings.width", self.prefs.widths[0].to_string()),
+                    Field::text("offset", "settings.offset", self.horizontal.to_string()),
                 ];
                 for (i, name) in names.iter().enumerate().skip(1) {
-                    d.fields.push(Field::check(
-                        "visible",
-                        &format!("显示 {name}"),
-                        self.prefs.visible[i],
-                    ))
+                    d.fields
+                        .push(Field::check("visible", name, self.prefs.visible[i]))
                 }
                 self.push(d);
             }
@@ -602,6 +609,7 @@ impl Ui {
         self.push(d);
     }
     pub(super) fn refresh_form(&mut self) {
+        let lang = self.language();
         let is_rar = {
             let Some(d) = self.dialogs.last() else {
                 return;
@@ -638,7 +646,7 @@ impl Ui {
             let level = levels(format)
                 .iter()
                 .copied()
-                .find(|v| old.is_some_and(|label| label == v.label()))
+                .find(|v| old.is_some_and(|label| label == v.label_id()))
                 .unwrap_or_default();
             set_level(d, format, level);
         }
@@ -669,7 +677,7 @@ impl Ui {
                 }
                 if let Some(f) = d.fields.iter_mut().find(|v| v.id == "method") {
                     f.value = Value::Line(if format == Format::Zip && level != Level::Store {
-                        "Deflate（未压小的条目可直接存储）".into()
+                        "form.deflate".into()
                     } else {
                         method_label(format, level).into()
                     })
@@ -691,9 +699,10 @@ impl Ui {
                 let split = opts.as_ref().is_ok_and(|v| v.volume.is_some());
                 let target = crate::request::create_destination(d, format);
                 let validation = match (&target, &opts) {
-                    (Ok(p), Ok(o)) => o.validate(p).err().map(|e| e.message),
-                    (Err(e), _) | (_, Err(e)) => Some(e.message.clone()),
+                    (Ok(p), Ok(o)) => o.validate(p).err(),
+                    (Err(e), _) | (_, Err(e)) => Some(e.clone()),
                 };
+                let source_count = sources.len();
                 // The listing is already indexed. Warn without probing the
                 // filesystem on every keystroke. The core always checks again.
                 let occupied = !split
@@ -713,20 +722,28 @@ impl Ui {
                 } else {
                     ""
                 };
-                d.lines = vec![
-                    format!("{} 个来源   {}", sources.len(), names),
-                    match &target {
-                        Ok(p) => format!("{}{}", p.display(), split_suffix),
-                        Err(_) => "尚未确定输出路径".into(),
-                    },
+                d.lines.clear();
+                d.messages.clear();
+                d.message(Message::new(
+                    "display.create_sources",
+                    [
+                        ("count", Argument::Count("sources", source_count)),
+                        ("names", Argument::Raw(names)),
+                    ],
+                ));
+                match &target {
+                    Ok(p) => d.lines.push(format!("{}{}", p.display(), split_suffix)),
+                    Err(_) => d.message(Message::text("hint.invalid")),
+                }
+                d.message(
                     opts.as_ref()
-                        .map(options_text)
-                        .unwrap_or_else(|e| e.message.clone()),
-                ];
+                        .map(options_message)
+                        .unwrap_or_else(|e| Message::error(e.clone())),
+                );
                 d.rar_pending = false;
                 if let Some(note) = rar_note {
                     d.rar_pending = self.rar_pending.is_some();
-                    d.lines.push(note);
+                    d.message(note);
                 }
                 d.invalid_field = if d.get("name").is_empty() {
                     Some("name")
@@ -737,13 +754,16 @@ impl Ui {
                 } else {
                     None
                 };
-                d.error = validation.unwrap_or_else(|| {
-                    if occupied {
-                        Language::Chinese.text("form.exists").into()
-                    } else {
-                        String::new()
-                    }
-                });
+                d.error = validation.map_or_else(
+                    || {
+                        if occupied {
+                            lang.text("form.exists").into()
+                        } else {
+                            String::new()
+                        }
+                    },
+                    |e| lang.diagnostic(&e),
+                );
             }
             Sheet::Advanced => {
                 if focus == Some("volume")
@@ -778,11 +798,10 @@ impl Ui {
                     "settings.preset_save",
                     &[Button::Ok, Button::Close],
                 );
-                dialog.lines =
-                    vec!["仅保存选项和加密意图，不保存口令或来源，不改变默认设置。".into()];
+                dialog.message(Message::text("settings.preset_explain"));
                 dialog.fields = vec![
-                    Field::text("name", "预设名称", ""),
-                    Field::check("include_path", "同时保存输出目录", false),
+                    Field::text("name", "settings.preset_title", ""),
+                    Field::check("include_path", "settings.preset_path", false),
                 ];
                 self.push(dialog)
             }
@@ -836,42 +855,40 @@ impl Ui {
                 for field in &mut adv.fields {
                     field.disabled = match field.id {
                         "pass" if unsupported("password") && !has_password => {
-                            Some("系统 rar 不支持加密内容")
+                            Some("rar.encryption_disabled")
                         }
                         "solid" if unsupported("solid") && field.index() == 0 => {
-                            Some("系统 rar 不支持固实压缩")
+                            Some("rar.solid_disabled")
                         }
                         "headers" if unsupported("encrypt_names") && field.index() == 0 => {
-                            Some("系统 rar 不支持加密文件名")
+                            Some("rar.headers_disabled")
                         }
                         "recovery" if unsupported("recovery_record") && !has_recovery => {
-                            Some("系统 rar 不支持恢复记录")
+                            Some("rar.recovery_disabled")
                         }
                         "split" | "volume" | "unit"
                             if unsupported("volumes") && field.index() == 0 =>
                         {
-                            Some("系统 rar 不支持分卷")
+                            Some("rar.split_disabled")
                         }
                         "dict" if !caps.dictionary && field.index() == 0 => {
                             Some(if format == Format::Rar {
-                                "RAR 不支持自选字典"
+                                "form.dictionary_rar"
                             } else {
-                                "仅 7z LZMA2 可自选字典"
+                                "form.dictionary_7z"
                             })
                         }
-                        "split" if !caps.volumes && field.index() == 0 => {
-                            Some("分卷需要 7z 或 RAR 格式")
-                        }
-                        "volume" | "unit" if !caps.volumes => Some("分卷需要 7z 或 RAR 格式"),
+                        "split" if !caps.volumes && field.index() == 0 => Some("form.split_format"),
+                        "volume" | "unit" if !caps.volumes => Some("form.split_format"),
                         "headers" if !caps.header_encryption && field.index() == 0 => {
-                            Some("加密文件名需要 7z 或 RAR 格式")
+                            Some("form.header_format")
                         }
                         "solid" | "recovery" | "cache" | "cache_browse"
                             if format != Format::Rar =>
                         {
                             Some(match field.id {
-                                "solid" => "固实压缩仅用于 RAR",
-                                _ => "恢复记录与缓存仅用于 RAR",
+                                "solid" => "form.solid_format",
+                                _ => "form.recovery_format",
                             })
                         }
                         _ => None,
@@ -881,31 +898,30 @@ impl Ui {
                     adv.tab(1);
                 }
                 let dictionary = if caps.dictionary {
-                    "字典上限 4 KiB–128 MiB，实际字典可能缩小"
+                    "form.advanced_dictionary"
                 } else {
-                    "此方法不可自选字典"
+                    "form.dictionary_fixed"
                 };
-                let mut lines = vec![
-                    format!(
-                        "{}  ·  {}  ·  {dictionary}",
-                        format.name(),
-                        method_label(format, level)
-                    ),
-                    if format == Format::Rar {
-                        "RAR：单卷至少 64 KiB，恢复记录留空关闭。固实压缩可能使单项提取变慢。"
-                            .into()
-                    } else if caps.volumes {
-                        "分卷 1 KiB–1 TiB，首卷 .001。文件名加密后，浏览也要密码。".into()
-                    } else {
-                        "ZIP AES 密码限 99 个可打印 ASCII 字符。分卷和中文密码请选 7z。".into()
-                    },
-                    "密码留空代表不加密。密码不写入配置。".into(),
-                ];
+                adv.message(Message::new(
+                    "display.advanced",
+                    [
+                        ("format", Argument::Raw(format.name().into())),
+                        ("method", Argument::Raw(method_label(format, level).into())),
+                        ("dictionary", Argument::Text(dictionary)),
+                    ],
+                ));
+                adv.message(Message::text(if format == Format::Rar {
+                    "form.advanced_rar"
+                } else if caps.volumes {
+                    "form.advanced_7z"
+                } else {
+                    "form.advanced_zip"
+                }));
+                adv.message(Message::text("form.password_note"));
                 if format == Format::Rar {
-                    lines.push(self.rar_status());
+                    adv.message(self.rar_status());
                     adv.rar_pending = self.rar_pending.is_some();
                 }
-                adv.lines = lines;
                 self.push(adv)
             }
             (Sheet::Advanced, Button::Ok) => {
@@ -962,10 +978,8 @@ impl Ui {
                     "queue.clear",
                     &[Button::Close, Button::Confirm],
                 );
-                confirm.lines = vec![
-                    format!("任务 ID  {job}"),
-                    "清除本任务及全部子项的记录和交付清单，保留源文件与成品。".into(),
-                ];
+                confirm.message(Message::pair("queue.id", job));
+                confirm.message(Message::text("queue.clear_explain"));
                 self.push(confirm);
                 return Ok(true);
             }
@@ -1013,17 +1027,15 @@ impl Ui {
                 if POLICIES.get(d.index("conflict")) == Some(&Conflict::Overwrite) =>
             {
                 if !self.batch_ready() {
-                    return Err(Error::invalid("请等待预览完成"));
+                    return Err(Error::option("form.wait_preview"));
                 }
                 let mut dialog = Dialog::named(
                     Sheet::BatchOverwrite,
                     "form.confirm_batch",
                     &[Button::Close, Button::Overwrite],
                 );
-                dialog.lines = vec![
-                    "已勾选压缩包中的同名普通文件将被覆盖，不再逐个询问。".into(),
-                    "不希望修改原件时，请返回改选自动改名或跳过。".into(),
-                ];
+                dialog.message(Message::text("form.overwrite_batch"));
+                dialog.message(Message::text("form.overwrite_back"));
                 self.push(dialog);
                 return Ok(true);
             }
@@ -1033,13 +1045,13 @@ impl Ui {
                 }
                 let d = self.dialogs.last().unwrap();
                 if !self.batch_ready() {
-                    return Err(Error::invalid("批处理计划尚未生成完成，请稍候"));
+                    return Err(Error::option("batch.not_ready"));
                 }
                 let plans = self
                     .batch_plans()
-                    .ok_or_else(|| Error::invalid("批处理计划不可用"))?;
+                    .ok_or_else(|| Error::option("batch.unavailable"))?;
                 if plans.infos().is_empty() {
-                    return Err(Error::invalid("请至少勾选一个压缩包"));
+                    return Err(Error::option("batch.mark"));
                 }
                 let pass_text = d.get("pass");
                 let pass = if pass_text.is_empty() {
@@ -1073,7 +1085,7 @@ impl Ui {
                     && options.format == Format::Rar
                     && !self.rar_probe.as_ref().is_some_and(|p| p["create"] == true)
                 {
-                    return Err(Error::invalid(self.rar_status()));
+                    return Err(Error::invalid(self.rar_status().render(self.language())));
                 }
                 let background = self
                     .dialogs
@@ -1105,10 +1117,8 @@ impl Ui {
                             "archive.destination",
                             [("path", Argument::Raw(request.dest.display().to_string()))],
                         ));
-                        confirm.lines.extend([
-                            "同名普通文件将被替换，本次任务不再逐个询问。".into(),
-                            "如需保留旧文件，请返回并改选“逐项询问”或“自动改名”。".to_owned(),
-                        ]);
+                        confirm.message(Message::text("form.overwrite_impact"));
+                        confirm.message(Message::text("form.overwrite_warn"));
                         self.push(confirm);
                         return Ok(true);
                     }
@@ -1160,7 +1170,7 @@ impl Ui {
                     .nth(1)
                     .is_some_and(|parent| matches!(parent.sheet, Sheet::Delete { .. }))
                 {
-                    return Err(Error::invalid("删除请求已失效，请重新选择条目"));
+                    return Err(Error::option("form.delete_stale"));
                 }
                 let operation = self.form_operation()?;
                 self.pop();
@@ -1180,7 +1190,7 @@ impl Ui {
                 let delete = d.index("delete_preset") == 1;
                 if delete || !new_name.is_empty() {
                     if delete && !new_name.is_empty() {
-                        return Err(Error::invalid("不能同时改名和删除预设"));
+                        return Err(Error::option("settings.preset_conflict"));
                     }
                     prefs.manage_preset(selected_preset, (!delete).then_some(new_name))?;
                 }
@@ -1197,7 +1207,7 @@ impl Ui {
                             .filter(|n| (1..=100).contains(n))
                         else {
                             self.dialogs.last_mut().unwrap().invalid_field = Some("recovery");
-                            return Err(Error::invalid("恢复记录应为 1 至 100 的整数"));
+                            return Err(Error::option("settings.number"));
                         };
                         Some(n)
                     };
@@ -1216,7 +1226,7 @@ impl Ui {
                     let raw = PathBuf::from(expand_path_text(rar_text));
                     if !raw.is_absolute() {
                         self.dialogs.last_mut().unwrap().invalid_field = Some("rar");
-                        return Err(Error::invalid("请选择官方 rar 的绝对路径"));
+                        return Err(Error::option("settings.rar_path"));
                     }
                     Some(normal(&raw)?)
                 };
@@ -1234,13 +1244,13 @@ impl Ui {
                     .parse::<usize>()
                     .ok()
                     .filter(|n| (6..=128).contains(n))
-                    .ok_or_else(|| Error::invalid("列宽应为 6 至 128 的整数"))?;
+                    .ok_or_else(|| Error::option("error.width"))?;
                 let offset = d
                     .get("offset")
                     .parse::<usize>()
                     .ok()
                     .filter(|n| *n <= 768)
-                    .ok_or_else(|| Error::invalid("水平偏移应为 0 至 768 的整数"))?;
+                    .ok_or_else(|| Error::option("error.offset"))?;
                 prefs.sort = Sort {
                     column: COLUMNS[d.index("sort")],
                     reverse: d.index("reverse") == 1,
@@ -1262,7 +1272,7 @@ impl Ui {
         let id = batch::job_id(value).unwrap_or_default();
         self.queue_started = true;
         self.queue_open_tasks();
-        self.message = format!("已提交后台任务 #{id}  ·  F8 管理");
+        self.message = self.language().format("task.submitted", &[("id", &id)]);
     }
     pub(crate) fn reset_rar(&mut self) {
         if let Some((control, _)) = self.rar_pending.take() {
@@ -1270,6 +1280,7 @@ impl Ui {
         }
         self.rar_identity = None;
         self.rar_probe = None;
+        self.rar_message = None;
         self.rar_checked = None;
     }
     pub(crate) fn request_rar(&mut self) {
@@ -1285,109 +1296,82 @@ impl Ui {
                 return;
             }
         }
-        self.spawn_rar(|c| rar::probe_snapshot(c, false));
+        self.spawn_rar(|c| rar::probe_info(c, false));
     }
-    pub(crate) fn spawn_rar(&mut self, probe: impl FnOnce(&Control) -> RarReply + Send + 'static) {
+    pub(crate) fn spawn_rar<R: Into<RarReply>>(
+        &mut self,
+        probe: impl FnOnce(&Control) -> R + Send + 'static,
+    ) {
         let control = Control::default();
         let worker = control.clone();
         let (tx, rx) = mpsc::channel();
         self.rar_identity = None;
         self.rar_probe = None;
+        self.rar_message = None;
         self.rar_pending = Some((control, rx));
         self.readers.push(std::thread::spawn(move || {
-            let _ = tx.send(probe(&worker));
+            let _ = tx.send(probe(&worker).into());
         }));
     }
     pub(crate) fn poll_rar(&mut self) {
         let Some((_, rx)) = &self.rar_pending else {
             return;
         };
-        let (result, identity) = match rx.try_recv() {
+        let result = match rx.try_recv() {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => (
                 serde_json::json!({"available":false,"message":"RAR 检测线程异常退出"}),
                 None,
-            ),
+            )
+                .into(),
         };
         self.rar_pending = None;
         self.rar_checked = Some(Instant::now());
-        let text = engine_probe_text(&result);
-        self.rar_identity = identity;
-        self.rar_probe = Some(result);
+        let message = engine_probe_message(&result);
+        self.rar_identity = result.identity;
+        self.rar_probe = Some(result.value);
+        self.rar_message = Some(message.clone());
         self.dirty = true;
 
         for d in &mut self.dialogs {
-            if std::mem::take(&mut d.rar_pending)
-                && let Some(line) = d.lines.last_mut()
-            {
-                line.clone_from(&text);
+            if std::mem::take(&mut d.rar_pending) && d.lines.pop().is_some() {
+                d.messages.retain(|(i, _)| *i < d.lines.len());
+                d.message(message.clone());
             }
         }
     }
-    pub(crate) fn rar_status(&mut self) -> String {
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            self.request_rar();
-            let Some(value) = &self.rar_probe else {
-                return "RAR 引擎检测中…".into();
-            };
-            engine_probe_text(value)
-        }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            "RAR 建包仅支持在 Linux / Windows 上使用已安装的 rar 引擎。".into()
-        }
+    pub(crate) fn rar_status(&mut self) -> Message {
+        self.request_rar();
+        self.rar_message
+            .clone()
+            .unwrap_or_else(|| Message::text("rar.detect"))
     }
 }
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn engine_probe_text(value: &serde_json::Value) -> String {
-    if let Some(s) = value.as_str() {
-        return format!("RAR 引擎：{s}");
-    }
-    if let Some(obj) = value.as_object() {
-        let path = obj
-            .get("path")
-            .or_else(|| obj.get("exe"))
-            .or_else(|| obj.get("binary"))
-            .and_then(|v| v.as_str());
-        let version = obj
-            .get("version")
-            .or_else(|| obj.get("detail"))
-            .and_then(|v| v.as_str());
-        let available = obj
-            .get("available")
-            .or_else(|| obj.get("ok"))
-            .and_then(|v| v.as_bool());
-        let message = obj
-            .get("message")
-            .or_else(|| obj.get("error"))
-            .or_else(|| obj.get("reason"))
-            .and_then(|v| v.as_str());
 
-        let mut parts = Vec::new();
-        match available {
-            Some(true) => parts.push("RAR 引擎可用".to_owned()),
-            Some(false) => parts.push("RAR 引擎不可用".to_owned()),
-            None => {}
-        }
-        if let Some(source) = obj.get("source").and_then(serde_json::Value::as_str) {
-            parts.push(source.to_owned());
-        }
-        if let Some(v) = version {
-            parts.push(v.to_owned());
-        }
-        if let Some(p) = path {
-            parts.push(p.to_owned());
-        }
-        if let Some(m) = message {
-            parts.push(m.to_owned());
-        }
-        if !parts.is_empty() {
-            return parts.join("  ·  ");
+fn engine_probe_message(result: &rar::ProbeInfo) -> Message {
+    let value = &result.value;
+    let mut parts = vec![Message::text(if value["available"] == true {
+        "rar.ok"
+    } else {
+        "rar.fail"
+    })];
+    if let Some(id) = result.source_id {
+        parts.push(Message::text(id));
+    }
+    for field in ["version", "path"] {
+        if let Some(v) = value[field].as_str() {
+            parts.push(Message::raw(v));
         }
     }
-    format!("RAR 引擎：{}", value)
+    if let Some(error) = &result.error {
+        parts.push(Message::error(error.clone()));
+    } else if result.identity.is_some() {
+        parts.push(Message::text("rar.message"));
+    } else if let Some(raw) = value["message"].as_str() {
+        parts.push(Message::raw(raw));
+    }
+    Message::value(Argument::Series(parts, "  ·  "))
 }
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -1444,7 +1428,7 @@ pub(super) fn delete_plan(
     }
     let mut buttons = vec![Button::Close, Button::Confirm];
     let mut hidden = vec![];
-    c.stage("生成删除清单", Some(n as u64))?;
+    c.begin("form.create_delete", Some(n as u64))?;
     for (i, &index) in req.indices.iter().enumerate() {
         if i % 256 == 0 {
             c.update(|p| {

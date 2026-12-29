@@ -46,7 +46,7 @@ Cmd::Extract => include_str!("../resources/fluent/ic_fluent_arrow_download_16_re
     French => ("fr", "Français"),
 ```
 
-新消息用 `lang.text("cmd.Extract")`、`lang.count("entries", n)` 或 `lang.format(id, &[("name", name)])`。参数只代入一次，文件名中的花括号保持原样。旧静态标签通过 `lang.label` 兼容迁移，同一原文需使用一致的译文。用户输入、路径、原始引擎输出和 JSON 不经此转换。终端按字素簇和显示列宽裁剪，切换语言时从原逻辑行重新排版。
+新消息用 `lang.text("cmd.Extract")`、`lang.count("entries", n)` 或 `lang.format(id, &[("name", name)])`。参数只代入一次，文件名中的花括号保持原样。控件和命令绑定消息 ID，Clap 在构建命令树时使用本地化参数定义。错误用 `Error::msg` 或 `Error::localized` 传递 ID 与参数，序列化保留原协议。兼容入口只在 `scene.rs::localized_record` 的 F8 历史标题，以及 `queue_ui.rs::child_summary` 读取旧 worker 的阶段、错误字段时使用。用户输入、路径、原始引擎输出和 JSON 不经此转换。终端按字素簇和显示列宽裁剪，切换语言时从原逻辑行重新排版。
 
 ## 复验
 

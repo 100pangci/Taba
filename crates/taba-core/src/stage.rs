@@ -33,7 +33,7 @@ pub(crate) struct Stage {
     preserve: AtomicBool,
 }
 fn changed(p: &Path) -> Error {
-    Error::new(Code::Changed, "暂存对象发生变化，已停止交付").at(p)
+    Error::msg(Code::Changed, "stage.changed").at(p)
 }
 impl Stage {
     /// A hint for directory listings, never a grant to delete or overwrite.
@@ -47,11 +47,7 @@ impl Stage {
 
     pub(crate) fn reject_source(path: &Path) -> Result<()> {
         if Self::marked(path) {
-            return Err(Error::new(
-                Code::UnsafePath,
-                "来源含任务暂存目录，可能有未加密数据。请先核对暂存说明并另选来源",
-            )
-            .at(path));
+            return Err(Error::msg(Code::UnsafePath, "stage.source").at(path));
         }
         Ok(())
     }

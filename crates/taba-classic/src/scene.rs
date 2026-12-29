@@ -628,7 +628,7 @@ impl Scene {
                 } else {
                     Head
                 },
-                format!(" {}{arrow}", lang.label(col.name())),
+                format!(" {}{arrow}", lang.text(col.label_id())),
                 Target::Header(i),
                 false,
             );
@@ -742,18 +742,12 @@ impl Scene {
                     if t { format!("{symbol} {name}") } else { name }
                 } else {
                     row.map(|v| {
-                        let value = v.value(COLUMNS[i]);
-                        if i == 2 {
-                            if let Some(ext) = value.strip_suffix(" 文件") {
-                                format!(" {}", lang.format("kind.extension", &[("ext", ext)]))
-                            } else if let Some(ext) = value.strip_suffix(" 压缩包") {
-                                format!(" {}", lang.format("kind.package", &[("ext", ext)]))
-                            } else {
-                                format!(" {}", lang.label(&value))
-                            }
+                        let value = if i == 2 {
+                            v.kind_in(lang)
                         } else {
-                            format!(" {value}")
-                        }
+                            v.value(COLUMNS[i])
+                        };
+                        format!(" {value}")
                     })
                     .unwrap_or_default()
                 };
@@ -854,7 +848,7 @@ impl Scene {
         let address_edit =
             t && ui.focus == Focus::Address && ui.dialogs.is_empty() && ui.menu.is_none();
         let message = if address_edit {
-            "Enter 转到   Esc 还原   Ctrl+V 内部粘贴".into()
+            lang.text("nav.edit").into()
         } else if let Some(check) = &ui.preflight {
             let p = check.control.snapshot();
             if let Some(total) = p.total {
@@ -866,21 +860,21 @@ impl Scene {
                 lang.text("source.pending").into()
             }
         } else if ui.busy() {
-            "任务进行中，点击查看进度".into()
+            lang.text("nav.running").into()
         } else if let Some(n) = &ui.nav {
             let p = n.control.snapshot();
             if t {
                 format!(
                     "{}   {}  ·  {}  F8",
                     lang.text("nav.read"),
-                    lang.label(&p.stage),
+                    p.localized_stage(lang),
                     lang.text("task.progress_link")
                 )
             } else {
-                format!("{}   {}", lang.text("nav.read"), lang.label(&p.stage))
+                format!("{}   {}", lang.text("nav.read"), p.localized_stage(lang))
             }
         } else if !ui.message.is_empty() {
-            localized_title(lang, &ui.message)
+            ui.message.clone()
         } else if let Some(f) = &b.view.location.filter {
             let current = b.row().map(|v| b.view.partial(&v.id)).unwrap_or_default();
             format!(
@@ -895,9 +889,9 @@ impl Scene {
             )
         } else if t {
             (if ui.mouse {
-                "m 菜单  Enter 打开  Space 标记  ↑↓ 移动  Ctrl+G 关闭鼠标"
+                lang.text("nav.mouse")
             } else {
-                "键盘模式 · m 菜单 · Ctrl+G 恢复鼠标"
+                lang.text("nav.keyboard")
             })
             .into()
         } else {
@@ -909,7 +903,7 @@ impl Scene {
             w,
             sh,
             Hint,
-            format!(" {}", lang.label(&message)),
+            format!(" {message}"),
             if address_edit {
                 Target::Popup
             } else if ui.busy() || ui.nav.is_some() {
@@ -967,7 +961,7 @@ impl Scene {
                 let right = ui.menu_reasons[i]
                     .clone()
                     .unwrap_or_else(|| cmd.displayed_keys(self.terminal));
-                ui.menu_label(menu, *cmd).width() + lang.label(&right).width() + 8
+                ui.menu_label(menu, *cmd).width() + right.width() + 8
             })
             .max()
             .unwrap_or(0)
@@ -1003,7 +997,7 @@ impl Scene {
                     _ => " ",
                 },
                 ui.menu_label(menu, *cmd),
-                lang.label(why.as_deref().unwrap_or(&hint))
+                why.as_deref().unwrap_or(&hint)
             );
             self.put(
                 x,
@@ -1065,7 +1059,9 @@ impl Scene {
             d.lines = progress;
         }
         if matches!(d.sheet, Sheet::Exit) && phase == Some(Phase::Commit) {
-            d.lines = vec!["正在提交，暂不可中断。可返回任务，或等待提交结束后退出。".into()];
+            d.messages.clear();
+            d.lines.clear();
+            d.message(Message::text("task.commit"));
         }
         let (t, u) = (self.terminal, self.unit);
         let default_row = if t { 1 } else { 31 };
@@ -1177,7 +1173,7 @@ impl Scene {
         } else {
             d.title_message
                 .as_ref()
-                .map_or_else(|| localized_title(lang, &d.title), |m| m.render(lang))
+                .map_or_else(|| d.title.clone(), |m| m.render(lang))
         };
         self.put(
             x,
@@ -1258,7 +1254,7 @@ impl Scene {
                     localized_record(lang, s)
                 } else if matches!(&d.sheet, Sheet::Directory { dir, .. } if dir.as_os_str().is_empty())
                 {
-                    lang.label(s).to_owned()
+                    lang.text(s).to_owned()
                 } else {
                     s.clone()
                 };
@@ -1311,24 +1307,24 @@ impl Scene {
             let visible_label;
             let field_label = match (&d.sheet, f.id) {
                 (Sheet::Layout, "visible") => {
-                    let column = f.label.strip_prefix("显示 ").unwrap_or(&f.label);
-                    visible_label = lang.format("settings.show", &[("column", lang.label(column))]);
+                    let column = &f.label;
+                    visible_label = lang.format("settings.show", &[("column", lang.text(column))]);
                     &visible_label
                 }
                 (Sheet::Settings, "rar") => lang.text("settings.engine_short"),
                 (Sheet::Settings, "recovery") => lang.text("settings.recovery_short"),
-                _ => lang.label(&f.label),
+                _ => lang.text(&f.label),
             };
-            if lang != Language::Chinese {
+            {
                 match &f.value {
                     Value::Option(items, n) if f.id != "preset" || *n == 0 => {
-                        value = format!("‹ {} ›", lang.label(&items[*n]))
+                        value = format!("‹ {} ›", f.choice_label(lang, *n, &items[*n]))
                     }
                     Value::Check(v) => {
                         value = format!("[{}] {field_label}", if *v { "x" } else { " " })
                     }
-                    Value::Line(s) if f.id == "method" => value = lang.label(s).to_owned(),
-                    Value::Link(b) => value = lang.label(b.name()).into(),
+                    Value::Line(s) if f.id == "method" => value = lang.text(s).to_owned(),
+                    Value::Link(b) => value = lang.text(b.label_id()).into(),
                     _ => (),
                 }
             }
@@ -1352,7 +1348,7 @@ impl Scene {
             let fh = if t { 1 } else { r - 2 };
             let fy = if t { field_y } else { field_y + 1 };
             if let Some(why) = f.disabled {
-                let why = lang.label(why);
+                let why = lang.text(why);
                 let label = match f.value {
                     Value::Option(_, _) => format!("– {field_label}  {value}  ·  {why}"),
                     _ => format!("– {field_label}  ·  {why}"),
@@ -1393,7 +1389,7 @@ impl Scene {
                         value = if f.id == "preset" && *n > 0 {
                             items[*n].clone()
                         } else {
-                            lang.label(&items[*n]).to_owned()
+                            f.choice_label(lang, *n, &items[*n]).to_owned()
                         };
                         Decoration::Choice
                     }
@@ -1484,9 +1480,9 @@ impl Scene {
                 lang.text("task.choose")
             )
         } else if directory && ui.picker_job.is_some() {
-            "正在读取目录，仍可返回…".into()
+            lang.text("nav.directory_loading").into()
         } else if directory {
-            "单击后确定或 Space 选用，双击或 Enter 进入".into()
+            lang.text("hint.browse").into()
         } else if scroll {
             format!(
                 "{}–{} / {}  ·  {}",
@@ -1516,7 +1512,7 @@ impl Scene {
             })
             .to_owned()
         } else if t && !d.fields.is_empty() {
-            "Tab 切换   ← → 调整   Enter 确认   Esc 返回".into()
+            lang.text("hint.dialog").into()
         } else {
             String::new()
         };
@@ -1548,7 +1544,7 @@ impl Scene {
             } else {
                 Role::Error
             },
-            localized_error(lang, &status),
+            status,
             Target::Popup,
             false,
         );
@@ -1571,21 +1567,21 @@ impl Scene {
             }
             let enabled = (manager || b.enabled(phase)) && (b != Button::Ok || d.range_ready());
             let is_focused = enabled && d.focus == d.fields.len() + i;
-            let mut label = b.name();
+            let mut label = b.label_id();
             if b == Button::Quit && phase == Some(Phase::Commit) {
-                label = "完成后退出";
+                label = "form.finish_exit";
             }
             if !enabled && t {
                 label = if b == Button::Ok {
-                    "–确定"
+                    "form.disabled_ok"
                 } else if b == Button::Cancel {
-                    "–取消"
+                    "form.disabled_cancel"
                 } else {
-                    "–暂停"
+                    "form.disabled_pause"
                 };
             }
             if b == Button::Pause && matches!(phase, Some(Phase::Paused | Phase::Pausing)) {
-                label = "继续"
+                label = "button.resume"
             }
             if b == Button::Ok
                 && matches!(
@@ -1598,34 +1594,34 @@ impl Scene {
                         | Sheet::Tasks
                 )
             {
-                label = "关闭"
+                label = "button.close"
             }
             if b == Button::Ok && history {
-                label = "填入地址";
+                label = "button.insert";
             }
             if b == Button::Close && matches!(d.sheet, Sheet::Exit) {
-                label = "返回任务"
+                label = "button.back"
             }
             if matches!(d.sheet, Sheet::ReviewExit) {
                 label = match b {
-                    Button::Quit => "确认退出",
-                    Button::Close => "返回列表",
+                    Button::Quit => "button.yes",
+                    Button::Close => "button.hide",
                     _ => label,
                 };
             }
             if b == Button::Details && matches!(d.sheet, Sheet::Batch { .. }) {
-                label = "逐包调整…";
+                label = "batch.edit";
             }
             if b == Button::Confirm && matches!(d.sheet, Sheet::QueueClear { .. }) {
-                label = "确认清除";
+                label = "form.confirm_clear";
             }
             if b == Button::Confirm && matches!(d.sheet, Sheet::QueueRetry { .. }) {
-                label = "确认重试";
+                label = "form.confirm_retry";
             }
             if b == Button::Close
                 && matches!(d.sheet, Sheet::ConfirmOverwrite | Sheet::BatchOverwrite)
             {
-                label = "返回修改"
+                label = "button.edit"
             }
             let label = if !t && b == Button::Ok {
                 match d.sheet {
@@ -1637,10 +1633,10 @@ impl Scene {
                     Sheet::Open => lang.text("action.open"),
                     #[cfg(target_os = "linux")]
                     Sheet::Test { .. } => lang.text("action.test"),
-                    _ => lang.label(label),
+                    _ => lang.text(label),
                 }
             } else {
-                lang.label(label)
+                lang.text(label)
             };
             let bw = ((label.width() as i32 + if t { 3 } else { 5 }) * u)
                 .max(if t { 8 } else { 82 })
@@ -1690,11 +1686,7 @@ impl Scene {
             let first = (selected + 1).saturating_sub(rows);
             let y = y.min(self.h - rows as i32 * r).max(0);
             for (i, label) in options.iter().enumerate().skip(first).take(rows) {
-                let label = if d.fields[d.focus].id == "preset" && i > 0 {
-                    label.as_str()
-                } else {
-                    lang.label(label)
-                };
+                let label = d.fields[d.focus].choice_label(lang, i, label);
                 self.put(
                     left + indent,
                     y + (i - first) as i32 * r,
@@ -1741,127 +1733,14 @@ fn wrap_label(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn localized_title(lang: Language, s: &str) -> String {
-    if let Some(id) = s
-        .strip_prefix("已提交后台任务 #")
-        .and_then(|v| v.strip_suffix("  ·  F8 管理"))
-    {
-        return lang.format("task.submitted", &[("id", id)]);
-    }
-    if let Some(title) = s.strip_prefix("退出前核对 · ") {
-        return lang.format(
-            "task.failed_title",
-            &[("title", &localized_title(lang, title))],
-        );
-    }
-    if let Some(raw) = s
-        .strip_prefix("包头警告 0x")
-        .and_then(|s| s.strip_suffix("，请测试并核对内容。已禁用删除。"))
-    {
-        return lang.format("archive.delete_warning", &[("code", raw)]);
-    }
-    if lang == Language::Chinese || lang.label(s) != s {
-        return lang.label(s).to_owned();
-    }
-    let detail = lang.detail(s);
-    if detail != s {
-        return detail;
-    }
-    s.split(" · ")
-        .map(|part| lang.label(part))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
 pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
     if let Some(translated) = d.translated(i, lang) {
         return translated;
     }
-    if lang == Language::Chinese {
-        return s.to_owned();
+    if d.has_title("form.task") && i == 0 {
+        return localized_record(lang, s);
     }
-    match &d.sheet {
-        Sheet::Preview
-        | Sheet::Directory { .. }
-        | Sheet::History
-        | Sheet::Find
-        | Sheet::BatchEdit => {
-            return s.to_owned();
-        }
-        Sheet::Progress | Sheet::Details | Sheet::Reading(_) => {
-            return s.to_owned();
-        }
-        Sheet::QueuePassword { .. } | Sheet::QueueResolve { .. } if i == 0 => return s.to_owned(),
-        Sheet::Password { .. } => return localized_error(lang, s),
-        Sheet::Message | Sheet::QueueDetails { .. } if d.has_title("queue.details") => {
-            return localized_detail(lang, s);
-        }
-        Sheet::Message | Sheet::QueueDetails { .. } => return localized_report(lang, s),
-        Sheet::Extract { scopes, .. } => {
-            if i == 0 {
-                return s.to_owned();
-            }
-            if i == 1
-                && let Some(scope) = scopes.get(d.index("scope"))
-            {
-                let mut text = format!(
-                    "{}{}   ·   {}",
-                    lang.text("hint.base"),
-                    scope.selection.base,
-                    lang.label(scope.label())
-                );
-                if let Some(summary) = &scope.summary {
-                    text.push_str(&format!("   {}", lang.count("entries", summary.count)));
-                }
-                return text;
-            }
-            if let Some(rest) = s.strip_prefix("输出  ") {
-                return format!("{}{rest}", lang.text("hint.output"));
-            }
-        }
-        Sheet::Add { sources } if i < 3 => {
-            if i == 0
-                && let Some((_, names)) = s.split_once("   ")
-            {
-                return format!("{}   {names}", lang.count("sources", sources.len()));
-            }
-            if i == 1 {
-                return if s == "尚未确定输出路径" {
-                    lang.text("hint.invalid").into()
-                } else {
-                    s.to_owned()
-                };
-            }
-            if i == 2 {
-                return crate::actions::localized_options(lang, s);
-            }
-        }
-        Sheet::Advanced if i == 0 => return crate::actions::localized_options(lang, s),
-        Sheet::Settings if i == 1 => return s.to_owned(),
-        Sheet::Settings | Sheet::Advanced | Sheet::Add { .. } if s.starts_with("RAR ") => {
-            return localized_engine(lang, s);
-        }
-        #[cfg(target_os = "linux")]
-        Sheet::Test { .. } if i == 0 => return s.to_owned(),
-        Sheet::Help => return s.to_owned(),
-        _ => (),
-    }
-    if let Some(code) = extract_warning(s) {
-        return lang.format("archive.extract_warning", &[("code", code)]);
-    }
-    if let Some(id) = s.strip_prefix("任务 ID  ") {
-        return format!("{}  {id}", lang.text("queue.id"));
-    }
-    if let Some((key, rest)) = s.split_once(' ')
-        && matches!(key, "目标" | "任务")
-    {
-        return format!("{} {rest}", lang.label(key));
-    }
-    for id in ["hint.source", "hint.cache"] {
-        if let Some(rest) = s.strip_prefix(Language::Chinese.text(id)) {
-            return format!("{}{rest}", lang.text(id));
-        }
-    }
-    lang.label(s).to_owned()
+    s.to_owned()
 }
 
 fn localized_record(lang: Language, line: &str) -> String {
@@ -1869,153 +1748,12 @@ fn localized_record(lang: Language, line: &str) -> String {
         && id.starts_with('#')
         && let Some((title, tail)) = rest.split_once("    ")
     {
-        return format!("{id}  {}    {tail}", localized_title(lang, title));
+        let title = title
+            .split(" · ")
+            .map(|part| lang.history_label(part))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        return format!("{id}  {title}    {tail}");
     }
-    lang.label(line).to_owned()
-}
-
-fn localized_engine(lang: Language, s: &str) -> String {
-    let Some((state, rest)) = s.split_once("  ·  ") else {
-        return lang.label(s).into();
-    };
-    if state == Language::Chinese.text("rar.fail") {
-        return format!("{}  ·  {}", lang.text("rar.fail"), lang.detail(rest));
-    }
-    // The middle fields contain an unmodified engine version and path.
-    if state == Language::Chinese.text("rar.ok")
-        && let Some((source, tail)) = rest.split_once("  ·  ")
-        && let Some((raw, message)) = tail.rsplit_once("  ·  ")
-    {
-        return format!(
-            "{}  ·  {}  ·  {raw}  ·  {}",
-            lang.text("rar.ok"),
-            lang.label(source),
-            lang.label(message)
-        );
-    }
-    format!("{}  ·  {rest}", lang.label(state))
-}
-
-fn localized_error(lang: Language, s: &str) -> String {
-    if s.starts_with(Language::Chinese.text("rar.fail")) {
-        return localized_engine(lang, s);
-    }
-    if let Some((message, path)) = s.split_once(" · ") {
-        format!("{} · {path}", lang.detail(message))
-    } else {
-        lang.detail(s)
-    }
-}
-
-// These adapters only consume the fixed parts of legacy in-memory summaries.
-// Archive member names, paths, raw engine diagnostics and JSON remain opaque.
-fn extract_warning(s: &str) -> Option<&str> {
-    s.strip_prefix("包头警告 0x")?
-        .strip_suffix("，请核对提取结果。")
-}
-fn localized_report(lang: Language, s: &str) -> String {
-    if let Some(code) = extract_warning(s) {
-        return lang.format("archive.extract_warning", &[("code", code)]);
-    }
-    if let Some((n, path)) = s.split_once(" 个来源 → ")
-        && let Ok(n) = n.parse::<usize>()
-    {
-        return lang.format(
-            "task.create",
-            &[("sources", &lang.count("sources", n)), ("path", path)],
-        );
-    }
-    if let Some((folders, files)) = s
-        .strip_suffix(" 个文件")
-        .and_then(|raw| raw.split_once(" 个文件夹    "))
-        && let (Ok(folders), Ok(files)) = (folders.parse::<usize>(), files.parse::<usize>())
-    {
-        return format!(
-            "{}    {}",
-            lang.count("folders", folders),
-            lang.count("files", files)
-        );
-    }
-    if let Some(summary) = s.strip_prefix("完成 ") {
-        let counts: Vec<&str> = summary.split_whitespace().collect();
-        if let [done, "跳过", skipped, "改名", renamed, "失败", failed] = counts.as_slice()
-            && [done, skipped, renamed, failed]
-                .into_iter()
-                .all(|v| v.parse::<usize>().is_ok())
-        {
-            return lang.format(
-                "task.result",
-                &[
-                    ("done", done),
-                    ("skipped", skipped),
-                    ("renamed", renamed),
-                    ("failed", failed),
-                ],
-            );
-        }
-    }
-    if let Some(n) = s
-        .strip_prefix("共 ")
-        .and_then(|v| v.strip_suffix(" 个条目"))
-        .and_then(|v| v.parse::<usize>().ok())
-    {
-        return lang.count("entries", n);
-    }
-    if let Some((prefix, raw)) = s.split_once("  ")
-        && matches!(prefix, "失败" | "跳过" | "改名" | "新建父目录" | "请补齐")
-    {
-        return format!("{}  {raw}", lang.label(prefix));
-    }
-    if let Some(raw) = s.strip_prefix("实际方法 ") {
-        return format!(
-            "{} {}",
-            lang.text("task.actual"),
-            raw.split('，')
-                .map(|v| {
-                    if let Some(limit) = v.strip_prefix("字典上限 ") {
-                        format!("{} {limit}", lang.text("task.dictionary"))
-                    } else {
-                        lang.label(v).to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if let Some(raw) = s.strip_prefix("完整性通过，包头警告 0x") {
-        return lang.format("task.verify_ok", &[("warning", raw)]);
-    }
-    if s.starts_with('#') {
-        return localized_record(lang, s);
-    }
-    localized_error(lang, s)
-}
-
-fn localized_detail(lang: Language, s: &str) -> String {
-    if let Some((key, value)) = s.split_once("  ") {
-        let value = match key {
-            "状态" => value.split_once(" (").map_or_else(
-                || lang.label(value).to_string(),
-                |(name, code)| format!("{} ({code}", lang.label(name)),
-            ),
-            "尝试" => value
-                .trim_start_matches("第 ")
-                .trim_end_matches(" 次")
-                .to_string(),
-            "子项" => value.trim_end_matches(" 项").to_string(),
-            "阶段" | "进度" | "错误" => lang.detail(value),
-            _ if key.starts_with("子项 #") => {
-                return format!(
-                    "{} #{}  {}",
-                    lang.text("queue.child"),
-                    &key["子项 #".len()..],
-                    lang.label(value)
-                );
-            }
-            _ => value.to_string(),
-        };
-        format!("{}  {value}", lang.label(key))
-    } else {
-        lang.label(s).to_owned()
-    }
+    line.to_owned()
 }

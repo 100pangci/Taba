@@ -31,7 +31,7 @@ impl SelectionIds {
         if self.base.is_none() && self.entries.is_empty() {
             return Ok(Selection::all());
         }
-        let missing = || Error::new(Code::MissingEntry, "无法在当前索引中还原选择，请重新选择");
+        let missing = || Error::msg(Code::MissingEntry, "plan.selection");
         let mut base = String::new();
         if let Some(id) = &self.base {
             'search: for e in &a.entries {
@@ -106,6 +106,8 @@ pub struct Plan {
     pub members: Vec<PathBuf>,
     pub bytes: Option<u64>,
     pub diagnostic: Option<String>,
+    #[serde(skip)]
+    pub diagnostic_info: Option<Error>,
     #[serde(default)]
     pub skip: bool,
     op: Operation,
@@ -114,7 +116,7 @@ pub struct Plan {
 fn identity(p: &Path) -> Result<String> {
     let m = fs::symlink_metadata(p).map_err(|e| Error::io(e, p))?;
     if !m.is_file() && !m.is_dir() {
-        return Err(Error::new(Code::UnsafePath, "拒绝链接或特殊文件").at(p));
+        return Err(Error::msg(Code::UnsafePath, "plan.link").at(p));
     }
     Ok(format!(
         "{}:{}:{}:{}:{}",
@@ -146,7 +148,7 @@ impl Plan {
             .collect::<Result<Vec<_>>>()?;
         let source = sources
             .first()
-            .ok_or_else(|| Error::invalid("请选择来源"))?
+            .ok_or_else(|| Error::option("error.source"))?
             .clone();
         let mut plan = Self {
             source,
@@ -154,6 +156,7 @@ impl Plan {
             members: sources.clone(),
             bytes: None,
             diagnostic: None,
+            diagnostic_info: None,
             skip: false,
             identities: vec![],
             op: Operation::Create {
@@ -195,6 +198,7 @@ impl Plan {
             members: vec![],
             bytes: None,
             diagnostic: None,
+            diagnostic_info: None,
             skip: false,
             identities: vec![],
             op: req.map_or(Operation::Test, |r| Operation::Extract {
@@ -204,7 +208,8 @@ impl Plan {
         };
         if let Err(e) = plan.refresh_with(c) {
             c.check()?;
-            plan.diagnostic = Some(e.message)
+            plan.diagnostic = Some(e.message.clone());
+            plan.diagnostic_info = Some(e);
         }
         Ok(plan)
     }
@@ -219,16 +224,13 @@ impl Plan {
                 .map_err(|e| Error::io(e, &self.source))?
                 .is_file()
             {
-                return Err(Error::new(
-                    Code::UnsafePath,
-                    "来源不是普通文件，禁止跟随链接",
-                ));
+                return Err(Error::msg(Code::UnsafePath, "plan.regular"));
             }
             self.members = crate::paths::volumes(&self.source, c)?;
             self.source = self
                 .members
                 .first()
-                .ok_or_else(|| Error::new(Code::MissingVolume, "未找到首卷"))?
+                .ok_or_else(|| Error::msg(Code::MissingVolume, "plan.first"))?
                 .clone();
         }
         self.identities = self
@@ -250,6 +252,7 @@ impl Plan {
         });
         c.check()?;
         self.diagnostic = None;
+        self.diagnostic_info = None;
         Ok(())
     }
 }
@@ -258,12 +261,12 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
     let mut current = plan.clone();
     current.refresh_with(c)?;
     if plan.identities != current.identities || plan.members != current.members {
-        return Err(Error::new(Code::Changed, "来源或分卷已变化，请重新确认"));
+        return Err(Error::msg(Code::Changed, "plan.changed"));
     }
     let target = || {
         plan.dest
             .clone()
-            .ok_or_else(|| Error::invalid("缺少输出位置"))
+            .ok_or_else(|| Error::option("plan.target"))
     };
     if let Operation::Create {
         sources,
@@ -280,7 +283,7 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
     } = &plan.op
     {
         if *encrypted && password.is_none() {
-            return Err(Error::new(Code::PasswordRequired, "需要建包密码"));
+            return Err(Error::msg(Code::PasswordRequired, "plan.password"));
         }
         return create_checked(
             &target()?,
@@ -345,7 +348,7 @@ pub fn batch(
             continue;
         }
         if !scan && !recursive {
-            return Err(Error::invalid("目录需要 --scan 或 --recursive"));
+            return Err(Error::option("plan.scan"));
         }
         let dev = p.metadata()?.dev();
         let mut dirs = vec![p.clone()];
@@ -360,7 +363,7 @@ pub fn batch(
                 .strip_prefix(&p)
                 .is_ok_and(|r| r.components().count() > 128)
             {
-                return Err(Error::new(Code::Limit, "目录扫描深度超过 128 层").at(&dir));
+                return Err(Error::msg(Code::Limit, "plan.depth").at(&dir));
             }
             let rd = match fs::read_dir(guard.anchor()) {
                 Ok(rd) => rd,
@@ -373,7 +376,7 @@ pub fn batch(
                 c.check()?;
                 scanned += 1;
                 if scanned > 100_000 {
-                    return Err(Error::new(Code::Limit, "扫描超过十万项"));
+                    return Err(Error::msg(Code::Limit, "plan.limit"));
                 }
                 let entry = entry?;
                 let f = dir.join(entry.file_name());
@@ -432,7 +435,9 @@ pub fn batch(
                 && !header.starts_with(b"Rar!\x1a\x07")
             {
                 plan.skip = true;
-                plan.diagnostic = Some("已跳过普通文件，未识别到支持的压缩包头".into());
+                let error = Error::msg(Code::Unsupported, "plan.skipped");
+                plan.diagnostic = Some(error.message.clone());
+                plan.diagnostic_info = Some(error);
                 plans.push(plan);
                 continue;
             }
@@ -441,13 +446,13 @@ pub fn batch(
             let beside = suggest_dest(&plan.source);
             let name = beside
                 .file_name()
-                .ok_or_else(|| Error::invalid("不能确定输出名称"))?;
+                .ok_or_else(|| Error::option("plan.name"))?;
             let base = match layout {
                 "per-archive" => root.join(name),
                 "beside" => beside,
                 "preserve" => root.join(relative).join(name),
                 "merge" => root.clone(),
-                _ => return Err(Error::invalid("未知布局")),
+                _ => return Err(Error::option("plan.layout")),
             };
             let mut dest = base.clone();
             let mut i = 1;
@@ -466,7 +471,7 @@ pub fn batch(
         plans.push(plan);
     }
     if plans.is_empty() {
-        return Err(Error::invalid("没有可处理的文件"));
+        return Err(Error::option("plan.empty"));
     }
     Ok(plans)
 }

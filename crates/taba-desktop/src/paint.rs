@@ -127,7 +127,7 @@ impl Desktop {
         {
             let name = cmd.localized(self.language);
             let tip = if let Some(reason) = self.ui.reason(cmd) {
-                format!("{name}  ·  {}", self.language.label(&reason))
+                format!("{name}  ·  {}", reason)
             } else {
                 format!("{}  {}", name, cmd.displayed_keys(false))
             };
@@ -396,7 +396,7 @@ impl Desktop {
                 "{}  {}  {}",
                 i.localized(self.language),
                 i.displayed_keys(false),
-                self.language.label(&reason)
+                reason
             );
             return node
                 .flex_col()

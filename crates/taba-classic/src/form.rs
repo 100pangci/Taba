@@ -163,49 +163,52 @@ impl Button {
         }
     }
     pub fn name(self) -> &'static str {
+        Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::SavePreset => "另存为预设…",
-            Self::Advanced => "字典、分卷与密码…",
-            Self::Apply => "应用",
-            Self::Ok => "确定",
-            Self::Close => "取消",
-            Self::Browse => "浏览…",
-            Self::ChooseFile => "选文件…",
-            Self::Up => "上一级",
+            Self::SavePreset => "button.save",
+            Self::Advanced => "button.advanced",
+            Self::Apply => "button.apply",
+            Self::Ok => "button.ok",
+            Self::Close => "button.cancel",
+            Self::Browse => "button.browse",
+            Self::ChooseFile => "button.choose",
+            Self::Up => "cmd.Up",
             Self::Roots => {
                 #[cfg(target_os = "linux")]
                 {
-                    "位置"
+                    "button.roots"
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    "盘符"
+                    "button.drives"
                 }
             }
-            Self::New => "新建目录",
-            Self::Go => "转到",
-            Self::OpenFolder => "进入",
-            Self::Skip => "跳过",
-            Self::Rename => "自动改名",
-            Self::Overwrite => "覆盖",
-            Self::Pause => "暂停",
-            Self::Resume => "继续",
-            Self::Cancel => "取消任务",
-            Self::Quit => "取消并退出",
-            Self::Hide => "返回列表",
-            Self::Show => "显示密码",
-            Self::Details => "详情",
-            Self::Explain => "错误详情",
-            Self::Expand => "展开清单",
-            Self::Collapse => "收起清单",
-            Self::Copy => "复制",
-            Self::Confirm => "确认删除",
-            Self::Clear => "清空",
-            Self::Refresh => "刷新",
-            Self::ClearRecord => "清除记录…",
-            Self::Retry => "重试",
-            Self::Password => "密码",
-            Self::Resolve => "冲突",
+            Self::New => "form.newdir",
+            Self::Go => "nav.go",
+            Self::OpenFolder => "button.enter",
+            Self::Skip => "form.skip",
+            Self::Rename => "form.rename",
+            Self::Overwrite => "form.replace",
+            Self::Pause => "button.pause",
+            Self::Resume => "button.resume",
+            Self::Cancel => "button.stop",
+            Self::Quit => "button.quit",
+            Self::Hide => "button.hide",
+            Self::Show => "button.show",
+            Self::Details => "button.details",
+            Self::Explain => "button.error",
+            Self::Expand => "button.expand",
+            Self::Collapse => "button.collapse",
+            Self::Copy => "nav.copy",
+            Self::Confirm => "button.confirm",
+            Self::Clear => "nav.clear",
+            Self::Refresh => "cmd.Refresh",
+            Self::ClearRecord => "button.record",
+            Self::Retry => "button.retry",
+            Self::Password => "form.password",
+            Self::Resolve => "button.resolve",
         }
     }
 }
@@ -266,7 +269,7 @@ impl Field {
         Self {
             id,
             disabled: None,
-            label: b.name().into(),
+            label: b.label_id().into(),
             value: Value::Link(b),
         }
     }
@@ -295,11 +298,26 @@ impl Field {
             _ => 0,
         }
     }
+    pub fn choice_label<'a>(&self, lang: Language, n: usize, item: &'a str) -> &'a str {
+        match self.id {
+            "member" => item,
+            "preset" if n > 0 => item,
+            "language" if n > 0 => item,
+            _ => lang.text(item),
+        }
+    }
     pub fn render(&self, show: bool) -> String {
         match &self.value {
             Value::Edit(v) => v.display(show),
-            Value::Option(opts, n) => format!("‹ {} ›", opts[*n]),
-            Value::Check(v) => format!("[{}] {}", if *v { "x" } else { " " }, self.label),
+            Value::Option(opts, n) => format!(
+                "‹ {} ›",
+                self.choice_label(Language::Chinese, *n, &opts[*n])
+            ),
+            Value::Check(v) => format!(
+                "[{}] {}",
+                if *v { "x" } else { " " },
+                Language::Chinese.text(&self.label)
+            ),
             Value::Link(b) => b.name().into(),
             Value::Line(text) => text.clone(),
         }
@@ -387,7 +405,9 @@ impl Drop for Suggestion {
 #[derive(Clone, Debug)]
 pub(crate) enum Argument {
     Raw(String),
-    Diagnostic(String),
+    Error(Box<Error>),
+    Series(Vec<Message>, &'static str),
+    Compression(Box<Compression>),
     Text(&'static str),
     Count(&'static str, usize),
 }
@@ -399,6 +419,27 @@ pub(crate) struct Message {
 }
 
 impl Message {
+    pub(crate) fn value(value: Argument) -> Self {
+        Self::new("display.value", [("value", value)])
+    }
+    pub(crate) fn raw(text: impl Into<String>) -> Self {
+        Self::value(Argument::Raw(text.into()))
+    }
+    pub(crate) fn text(key: &'static str) -> Self {
+        Self::new(key, [])
+    }
+    pub(crate) fn error(error: Error) -> Self {
+        Self::value(Argument::Error(Box::new(error)))
+    }
+    pub(crate) fn pair(key: &'static str, value: impl ToString) -> Self {
+        Self::new(
+            "display.pair",
+            [
+                ("label", Argument::Text(key)),
+                ("value", Argument::Raw(value.to_string())),
+            ],
+        )
+    }
     pub(crate) fn new<const N: usize>(
         key: &'static str,
         arguments: [(&'static str, Argument); N],
@@ -415,7 +456,15 @@ impl Message {
             .map(|(name, value)| {
                 let text = match value {
                     Argument::Raw(s) => std::borrow::Cow::Borrowed(s.as_str()),
-                    Argument::Diagnostic(s) => std::borrow::Cow::Owned(lang.detail(s)),
+                    Argument::Error(e) => std::borrow::Cow::Owned(lang.diagnostic(e)),
+                    Argument::Compression(c) => std::borrow::Cow::Owned(c.describe_in(lang)),
+                    Argument::Series(parts, separator) => std::borrow::Cow::Owned(
+                        parts
+                            .iter()
+                            .map(|m| m.render(lang))
+                            .collect::<Vec<_>>()
+                            .join(separator),
+                    ),
                     Argument::Text(id) => std::borrow::Cow::Borrowed(lang.text(id)),
                     Argument::Count(id, n) => std::borrow::Cow::Owned(lang.count(id, *n)),
                 };
@@ -463,18 +512,31 @@ pub struct Dialog {
     pub reveal_until: Option<Instant>,
 }
 impl Dialog {
+    pub(crate) fn title(&mut self, message: Message) {
+        self.title = message.render(Language::Chinese);
+        self.title_message = Some(message);
+    }
     pub(crate) fn message(&mut self, message: Message) {
         // Preserve the full, unwrapped base text for non-rendering consumers.
         // The scene re-renders the parameters when the user changes language.
-        let base = message.render(Language::Chinese);
-        self.messages.push((self.lines.len(), message));
-        self.lines.push(base);
+        if message.key == "display.value"
+            && matches!(message.arguments.first(), Some((_, Argument::Raw(_))))
+        {
+            let Some((_, Argument::Raw(value))) = message.arguments.into_iter().next() else {
+                unreachable!()
+            };
+            self.lines.push(value);
+        } else {
+            let base = message.render(Language::Chinese);
+            self.messages.push((self.lines.len(), message));
+            self.lines.push(base);
+        }
     }
     pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
         self.messages
-            .iter()
-            .find(|(i, _)| *i == row)
-            .map(|(_, m)| m.render(lang))
+            .binary_search_by_key(&row, |(i, _)| *i)
+            .ok()
+            .map(|index| self.messages[index].1.render(lang))
     }
     pub(crate) fn selectable_records(&self) -> bool {
         matches!(self.sheet, Sheet::History)

@@ -15,7 +15,7 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
     let mut paths = Vec::new();
     let mut labels = Vec::new();
     if dir.as_os_str().is_empty() {
-        for (label, path) in navigation_roots() {
+        for (label, path) in root_ids() {
             labels.push(label);
             paths.push(path);
         }
@@ -48,7 +48,7 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             let name = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| Error::new(Code::UnsafePath, "名称无法无损显示").at(&path))?;
+                .map_err(|_| Error::msg(Code::UnsafePath, "nav.non_utf8").at(&path))?;
             let kind = if meta.is_dir() {
                 "[+]"
             } else {
@@ -79,16 +79,12 @@ impl Ui {
             self.pop();
         }
         let open = self.dialogs.iter().any(|d| matches!(d.sheet, Sheet::Open));
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Directory {
                 dir: path.clone(),
                 paths: vec![],
             },
-            if open {
-                "选择目录或压缩包"
-            } else {
-                "选择目的地"
-            },
+            if open { "picker.open" } else { "picker.dest" },
             &[
                 Button::Ok,
                 Button::Close,
@@ -98,7 +94,11 @@ impl Ui {
                 Button::Go,
             ],
         );
-        d.fields = vec![Field::text("path", "位置", path.display().to_string())];
+        d.fields = vec![Field::text(
+            "path",
+            "button.roots",
+            path.display().to_string(),
+        )];
         d.focus = 1;
         self.push(d);
         let (tx, rx) = mpsc::channel();
@@ -133,7 +133,7 @@ impl Ui {
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(Error::new(Code::Internal, "读取选择器目录失败，请重试")),
+            Err(_) => Err(Error::msg(Code::Internal, "picker.error")),
         };
         job.control.finish(if result.is_ok() {
             Phase::Completed
@@ -141,6 +141,7 @@ impl Ui {
             Phase::Failed
         });
         self.picker_job = None;
+        let lang = self.language();
         if let Some(d) = self
             .dialogs
             .iter_mut()
@@ -163,7 +164,7 @@ impl Ui {
                 }
                 Err(e) => {
                     d.focus = 0;
-                    d.error = e.to_string();
+                    d.error = lang.diagnostic(&e);
                 }
             }
             self.dirty = true;

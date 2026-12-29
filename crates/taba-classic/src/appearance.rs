@@ -28,9 +28,9 @@ macro_rules! themes {
             }
             fn label(self, terminal: bool) -> &'static str {
                 match self {
-                    Self::System if terminal => "终端默认",
-                    Self::System => "跟随系统",
-                    $(Self::$variant => Language::Chinese.text($label),)+
+                    Self::System if terminal => "theme.default",
+                    Self::System => "theme.auto",
+                    $(Self::$variant => $label,)+
                 }
             }
             pub fn palette(self, system_dark: bool) -> &'static Palette {
@@ -73,7 +73,7 @@ impl Preferences {
     pub(crate) fn theme_field(&self, terminal: bool) -> Field {
         Field::choice(
             "theme",
-            "外观 · F11",
+            "theme.label",
             ThemeChoice::ALL.iter().map(|choice| choice.label(terminal)),
             index(ThemeChoice::ALL, self.theme_for(terminal)),
         )
@@ -81,8 +81,14 @@ impl Preferences {
     pub(crate) fn language_field(&self) -> Field {
         Field::choice(
             "language",
-            "语言 · F12",
-            Language::ALL.iter().copied().map(Language::name),
+            "language.label",
+            Language::ALL.iter().map(|l| {
+                if *l == Language::System {
+                    "theme.auto"
+                } else {
+                    l.name()
+                }
+            }),
             index(Language::ALL, self.language),
         )
     }

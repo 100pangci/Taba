@@ -45,7 +45,7 @@ pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Resul
         }
         IndexBudget::path_depth(&e.path)?;
         if e.link {
-            return Err(Error::new(Code::UnsafePath, "包内含链接或特殊条目，拒绝写入").at(&e.path));
+            return Err(Error::msg(Code::UnsafePath, "extract.link").at(&e.path));
         }
         relative(&e.path)?;
         let mut name = e.path.as_str();
@@ -55,11 +55,7 @@ pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Resul
             let k = key(name);
             if let Some((previous, was_dir, explicit)) = paths.get_mut(&k) {
                 if *previous != name || *was_dir != dir || (exact && *explicit) {
-                    return Err(Error::new(
-                        Code::Ambiguous,
-                        "重名、大小写或文件与目录存在歧义，拒绝写入",
-                    )
-                    .at(name));
+                    return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(name));
                 }
                 *explicit |= exact;
                 break;
@@ -190,12 +186,10 @@ pub(crate) fn visit_selection(
         }
     }
     if !valid_base {
-        return Err(Error::new(Code::MissingEntry, "包内起点不是有效目录").at(base));
+        return Err(Error::msg(Code::MissingEntry, "extract.base").at(base));
     }
     if let Some(missing) = selected.iter().find(|p| !found.contains(p.as_str())) {
-        return Err(
-            Error::new(Code::MissingEntry, "起点下没有此条目，请使用完整相对名称").at(missing),
-        );
+        return Err(Error::msg(Code::MissingEntry, "extract.relative").at(missing));
     }
     Ok(())
 }
@@ -256,12 +250,12 @@ pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
     #[cfg(target_os = "linux")]
     let file = {
         if before.readonly {
-            return Err(Error::new(Code::ReadOnly, "目标为只读，不能替换").at(to));
+            return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
         // rename 只检查目录写权限；另以读写方式打开原件，确认模式位和 ACL 允许更新。
         let file = linux::open(to, libc::O_RDWR | libc::O_NONBLOCK)?;
         if file.metadata()?.permissions().readonly() {
-            return Err(Error::new(Code::ReadOnly, "目标为只读，不能替换").at(to));
+            return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
         file
     };
@@ -320,17 +314,13 @@ pub(crate) fn replace(
             return Err(Error::io(e, to));
         }
         if stamp(saved)?.id != before.id {
-            return Err(Error::new(
-                Code::Changed,
-                "提交时原件被其他进程替换，请从恢复目录核对原件",
-            )
-            .at(to));
+            return Err(Error::msg(Code::Changed, "extract.recovery").at(to));
         }
     }
     #[cfg(target_os = "linux")]
     linux::publish(from, to, verified, Some((before, saved)), None)?;
     #[cfg(not(any(windows, target_os = "linux")))]
-    return Err(Error::new(Code::Unsupported, "此系统不支持安全替换"));
+    return Err(Error::msg(Code::Unsupported, "extract.platform"));
     Ok(())
 }
 fn conflict_detail(
@@ -400,7 +390,7 @@ impl Delivery {
         if let Some(id) = self.directory_id
             && stamp(&self.out)?.id != id
         {
-            return Err(Error::new(Code::Changed, "交付目录已被替换").at(&self.out));
+            return Err(Error::msg(Code::Changed, "extract.directory").at(&self.out));
         }
         let compatible = match (&self.old, existing(&self.out)?) {
             (None, None) => true,
@@ -492,10 +482,10 @@ fn resolve(
                         return Err(Error::conflict(&out));
                     }
                     if archive.stamps.iter().any(|v| v.id == s.id && v.id != 0) {
-                        return Err(Error::new(Code::UnsafePath, "禁止覆盖来源压缩包").at(out));
+                        return Err(Error::msg(Code::UnsafePath, "extract.self").at(out));
                     }
                     if s.readonly {
-                        return Err(Error::new(Code::ReadOnly, "目标为只读，请改名或跳过").at(out));
+                        return Err(Error::msg(Code::ReadOnly, "extract.rename").at(out));
                     }
                     old = Some(s);
                 }
@@ -548,13 +538,11 @@ pub(crate) fn unpack(
         }
         let bytes = e
             .size
-            .ok_or_else(|| Error::new(Code::Limit, "展开大小未知，无法安全提取").at(&e.path))?;
+            .ok_or_else(|| Error::msg(Code::Limit, "extract.unknown").at(&e.path))?;
         total = total
             .checked_add(bytes)
             .filter(|v| *v <= 1_u64 << 40)
-            .ok_or_else(|| {
-                Error::new(Code::Limit, "单次展开上限为 1 TiB，请减少选择范围").at(&archive.path)
-            })?;
+            .ok_or_else(|| Error::msg(Code::Limit, "extract.limit").at(&archive.path))?;
         items.push(FileItem {
             index: id,
             dir: false,
@@ -572,7 +560,7 @@ pub(crate) fn unpack(
     items.sort_unstable_by_key(|v| v.index);
     check_space(stage.path(), total)?;
     archive.check_source()?;
-    c.stage("解压并校验", Some(total))?;
+    c.begin("stage.extract", Some(total))?;
     Run {
         mode: Mode::Extract,
         format: archive.format,
@@ -591,7 +579,7 @@ pub(crate) fn unpack(
         let owned = stage.open_owned(&it.disk, it.mtime > 0)?;
         let m = owned.metadata().map_err(|e| Error::io(e, &it.disk))?;
         if !m.is_file() || m.len() != it.size {
-            return Err(Error::new(Code::Corrupt, "展开长度与索引不符").at(&it.path));
+            return Err(Error::msg(Code::Corrupt, "extract.length").at(&it.path));
         }
         if it.mtime > 0 {
             let time = filetime::FileTime::from_unix_time(
@@ -611,7 +599,7 @@ pub fn extract(
     password: Option<&str>,
     c: &Control,
 ) -> Result<Report> {
-    c.stage("检查输出映射", None)?;
+    c.begin("stage.mapping", None)?;
     let mapped = map_with_control(archive, &req.selection, Some(c))?;
     if password.is_none()
         && (archive.header_encrypted
@@ -619,9 +607,7 @@ pub fn extract(
                 .iter()
                 .any(|m| archive.entries[m.index as usize].encrypted))
     {
-        return Err(
-            Error::new(Code::PasswordRequired, "所选条目需要密码，请输入后重试").at(&archive.path),
-        );
+        return Err(Error::msg(Code::PasswordRequired, "extract.password").at(&archive.path));
     }
     let root = normal(&req.dest)?;
     archive.check_source()?;
@@ -640,7 +626,7 @@ pub fn extract(
         _guard.verify(&base)?;
         Stage::write(&base, |stage| {
             unpack(archive, &ids, stage, password, c)?;
-            c.stage("复核交付目标", Some(output.len() as u64))?;
+            c.begin("stage.recheck", Some(output.len() as u64))?;
             for (pos, d) in output.iter().enumerate() {
                 c.update(|p| {
                     p.item.clone_from(&d.relative);
@@ -652,7 +638,7 @@ pub fn extract(
                     return Err(e);
                 }
             }
-            c.stage("提交文件", Some(output.len() as u64))?;
+            c.begin("stage.file", Some(output.len() as u64))?;
             c.check()?;
             archive.check_source()?;
             #[cfg(target_os = "linux")]

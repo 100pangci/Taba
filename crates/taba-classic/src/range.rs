@@ -24,6 +24,7 @@ impl Ui {
         self.refresh_mapping_with_limit(8_192)
     }
     pub(super) fn refresh_mapping_with_limit(&mut self, sync_limit: usize) {
+        let lang = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -40,15 +41,42 @@ impl Ui {
         d.previewed = None;
         d.top = 0;
         let Some(choice) = scopes.get_mut(index) else {
-            d.error = "此范围没有可操作条目".into();
+            d.error = lang.text("hint.range").into();
             return;
         };
         let s = &choice.selection;
         let name = choice.label();
+        d.messages.clear();
+        let scope_id = choice.label_id();
         d.lines = vec![
             arc.path.display().to_string(),
             format!("起点 /{}   ·   {name}", s.base),
         ];
+        let scope_line = |summary: Option<&MappingSummary>| {
+            Message::new(
+                "display.range",
+                [
+                    ("base", Argument::Raw(s.base.clone())),
+                    ("name", Argument::Text(scope_id)),
+                    (
+                        "count",
+                        summary.map_or_else(
+                            || Argument::Raw(String::new()),
+                            |sum| {
+                                Argument::Series(
+                                    vec![
+                                        Message::raw("   "),
+                                        Message::value(Argument::Count("entries", sum.count)),
+                                    ],
+                                    "",
+                                )
+                            },
+                        ),
+                    ),
+                ],
+            )
+        };
+        d.messages.push((1, scope_line(choice.summary.as_ref())));
         if choice.summary.is_none() {
             if arc.entries.len() > sync_limit {
                 let (tx, result) = mpsc::channel();
@@ -62,23 +90,37 @@ impl Ui {
                     control,
                     result,
                 });
-                d.lines
-                    .push("正在核对输出范围…  可编辑目的地、切换范围或取消。".into());
+                d.message(Message::text("hint.check"));
                 return;
             }
             match mapping_summary(arc, s) {
                 Ok(v) => choice.summary = Some(v),
                 Err(e) => {
-                    d.error = e.to_string();
+                    d.error = lang.diagnostic(&e);
                     return;
                 }
             }
         }
         if let Some(summary) = &choice.summary {
+            d.messages[0] = (1, scope_line(Some(summary)));
+            d.messages.push((
+                2,
+                Message::new(
+                    "display.output",
+                    [("examples", Argument::Raw(summary.examples.join("  /  ")))],
+                ),
+            ));
             d.lines[1].push_str(&format!("   {} 项", summary.count));
             d.lines
                 .push(format!("输出  {}", summary.examples.join("  /  ")));
             if arc.warnings != 0 {
+                d.messages.push((
+                    3,
+                    Message::new(
+                        "archive.extract_warning",
+                        [("code", Argument::Raw(format!("{:X}", arc.warnings)))],
+                    ),
+                ));
                 d.lines
                     .push(format!("包头警告 0x{:X}，请核对提取结果。", arc.warnings));
             }
@@ -91,6 +133,7 @@ impl Ui {
             .is_some_and(|d| d.mapping_read.is_some())
     }
     pub(super) fn poll_mapping(&mut self) {
+        let lang = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -102,7 +145,7 @@ impl Ui {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(Error::new(Code::Internal, "范围核对意外中断，请重新选择"))
+                Err(Error::msg(Code::Internal, "task.mapping_error"))
             }
         };
         d.mapping_read = None;
@@ -117,7 +160,7 @@ impl Ui {
                 }
                 Err(e) => {
                     d.lines.truncate(2);
-                    d.error = e.to_string()
+                    d.error = lang.diagnostic(&e)
                 }
             }
             // Reflow may move fields or buttons beneath a held mouse button.

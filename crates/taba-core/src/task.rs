@@ -31,19 +31,22 @@ pub enum Phase {
 }
 impl Phase {
     pub fn label(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Running => "进行中",
-            Self::Pausing => "正在暂停",
-            Self::Paused => "已暂停",
-            Self::Waiting => "等待冲突处理",
-            Self::Form => "确认参数",
-            Self::Password => "等待密码",
-            Self::Cancelling => "正在取消",
-            Self::Commit => "提交中，暂不可中断",
-            Self::Completed => "完成",
-            Self::Partial => "部分完成",
-            Self::Failed => "失败",
-            Self::Cancelled => "已取消",
+            Self::Running => "phase.running",
+            Self::Pausing => "phase.pausing",
+            Self::Paused => "phase.paused",
+            Self::Waiting => "phase.conflict",
+            Self::Form => "phase.form",
+            Self::Password => "phase.password",
+            Self::Cancelling => "phase.cancel",
+            Self::Commit => "phase.commit",
+            Self::Completed => "phase.done",
+            Self::Partial => "phase.partial",
+            Self::Failed => "phase.error",
+            Self::Cancelled => "phase.stopped",
         }
     }
     pub fn terminal(self) -> bool {
@@ -57,6 +60,7 @@ impl Phase {
 pub struct Progress {
     pub id: u64,
     pub stage: String,
+    stage_id: Option<&'static str>,
     pub item: String,
     pub phase: Phase,
     pub done: u64,
@@ -68,6 +72,13 @@ pub struct Progress {
     pub rate: Option<u64>,
     pub remaining: Option<Duration>,
 }
+impl Progress {
+    pub fn localized_stage(&self, lang: crate::Language) -> &str {
+        self.stage_id
+            .map_or(self.stage.as_str(), |id| lang.text(id))
+    }
+}
+
 struct State {
     p: Progress,
     started: Instant,
@@ -116,6 +127,7 @@ impl Default for Control {
                 p: Progress {
                     id,
                     stage: "准备".into(),
+                    stage_id: Some("operation.prepare"),
                     item: String::new(),
                     phase: Phase::Running,
                     done: 0,
@@ -276,7 +288,14 @@ impl Control {
         Ok(())
     }
     pub fn stage(&self, label: &str, total: Option<u64>) -> Result<()> {
+        self.set_stage(None, label, total)
+    }
+    pub fn begin(&self, id: &'static str, total: Option<u64>) -> Result<()> {
+        self.set_stage(Some(id), crate::Language::Chinese.text(id), total)
+    }
+    fn set_stage(&self, id: Option<&'static str>, label: &str, total: Option<u64>) -> Result<()> {
         self.update(|p| {
+            p.stage_id = id;
             p.stage = label.into();
             p.done = 0;
             p.total = total;

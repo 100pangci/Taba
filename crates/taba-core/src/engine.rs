@@ -186,6 +186,33 @@ pub(crate) struct Index {
     pub(crate) warnings: u64,
     metadata_lock: bool,
 }
+#[cfg(any(windows, target_os = "linux"))]
+fn backend_error(code: i32, index: u32, missing: Error) -> Error {
+    let (kind, text) = match code {
+        1 => return Error::cancelled(),
+        2 => (Code::PasswordRequired, "engine.password"),
+        3 => (Code::WrongPassword, "engine.wrong"),
+        4 => (Code::Corrupt, "engine.checksum"),
+        5 => (Code::Unsupported, "engine.method"),
+        6 => return missing,
+        7 => (Code::InvalidOption, "engine.options"),
+        8 => (Code::Limit, "engine.limit"),
+        11 => (Code::UnsafePath, "engine.filename"),
+        12 => (Code::Changed, "engine.changed"),
+        14 => (Code::Permission, "engine.busy"),
+        15 => (Code::Space, "engine.space"),
+        16 => (Code::MissingVolume, "engine.incomplete"),
+        17 => (Code::Ambiguous, "engine.group"),
+        _ => (Code::Io, "engine.io"),
+    };
+
+    if index == u32::MAX {
+        Error::msg(kind, text)
+    } else {
+        Error::localized(kind, "error.indexed", [("index", (index + 1).to_string())])
+            .label("error", text)
+    }
+}
 impl Run<'_> {
     pub fn execute(&self, c: &Control) -> Result<Index> {
         c.check()?;
@@ -198,9 +225,10 @@ impl Run<'_> {
             && matches!(self.format, Format::Zip | Format::Seven)
             && !engine_support().can_create(self.format)
         {
-            return Err(Error::new(
+            return Err(Error::localized(
                 Code::Unsupported,
-                format!("当前 7-Zip 引擎不支持创建 {}", self.format.name()),
+                "error.create_format",
+                [("format", self.format.name().to_string())],
             ));
         }
         #[cfg(windows)]
@@ -213,10 +241,7 @@ impl Run<'_> {
         }
         #[cfg(all(not(windows), not(target_os = "linux")))]
         {
-            Err(Error::new(
-                Code::Unsupported,
-                "本版仅提供 Windows x64 与 Linux 的 7-Zip 接口",
-            ))
+            Err(Error::msg(Code::Unsupported, "engine.platform"))
         }
     }
 }
@@ -241,9 +266,9 @@ fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
 pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive> {
     let path = normal(path)?;
     if existing(&path)?.is_none() {
-        return Err(Error::new(Code::NotFound, "找不到压缩包").at(path));
+        return Err(Error::msg(Code::NotFound, "engine.missing").at(path));
     }
-    c.stage("检查来源和分卷", None)?;
+    c.begin("stage.check", None)?;
     let parts = volumes(&path, c)?;
     let path = parts[0].clone();
     let stamps = parts
@@ -253,7 +278,7 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
             stamp(p)
         })
         .collect::<Result<Vec<_>>>()?;
-    c.stage("读取索引", None)?;
+    c.begin("stage.index", None)?;
     // TAR's ustar marker is at byte 257, unlike the other short signatures.
     let mut signature = [0u8; 512];
     let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
@@ -295,28 +320,22 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
     let format = match candidate {
         Some(f) => f,
         None if Format::for_path(&path).is_some() => {
-            return Err(
-                Error::new(Code::Corrupt, "无效的压缩包头，文件可能损坏或格式不符").at(&path),
-            );
+            return Err(Error::msg(Code::Corrupt, "engine.header").at(&path));
         }
         None => {
-            return Err(
-                Error::new(Code::Unsupported, "未识别归档签名或当前格式不受支持").at(&path),
-            );
+            return Err(Error::msg(Code::Unsupported, "engine.signature").at(&path));
         }
     };
     // The engine file can be replaced by the user. Ask it before the call so
     // a missing handler is named instead of a generic failure.
     if !engine_support().installed {
-        return Err(Error::new(Code::MissingEngine, "未找到可用的 7-Zip 引擎").at(backend_path()));
+        return Err(Error::msg(Code::MissingEngine, "engine.unavailable").at(backend_path()));
     }
     if !engine_support().can_read(format) {
-        return Err(Error::new(
+        return Err(Error::localized(
             Code::Unsupported,
-            format!(
-                "当前 7-Zip 引擎不支持读取 {}，请恢复发行包内的引擎文件",
-                format.name()
-            ),
+            "error.read_format",
+            [("format", format.name().to_string())],
         )
         .at(&path));
     }
@@ -355,7 +374,7 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
 }
 pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()> {
     archive.check_source()?;
-    c.stage("测试压缩包", None)?;
+    c.begin("form.test", None)?;
     Run {
         mode: Mode::Test,
         format: archive.format,
@@ -596,13 +615,7 @@ mod win {
     }
     pub(super) fn execute(job: &Run<'_>, c: &Control) -> Result<Index> {
         let path = backend_path();
-        let missing = || {
-            Error::new(
-                Code::MissingEngine,
-                "未找到可用的 7-Zip x64 引擎，请恢复便携包内的 engine\\7z.dll",
-            )
-            .at(&path)
-        };
+        let missing = || Error::msg(Code::MissingEngine, "engine.dll").at(&path);
         if !path.is_absolute() || !path.is_file() {
             return Err(missing());
         }
@@ -618,10 +631,7 @@ mod win {
         let target = job.output.map(output_path).transpose()?;
         let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
         if parts.len() != job.stamps.len() {
-            return Err(Error::new(
-                Code::Changed,
-                "分卷清单已变化，请重新打开压缩包",
-            ));
+            return Err(Error::msg(Code::Changed, "engine.volumes"));
         }
         let sources = parts
             .iter()
@@ -699,38 +709,15 @@ mod win {
         // All buffers and the context outlive this blocking call. The DLL is unloaded after callbacks return.
         let code = unsafe { taba_seven(&r, &mut index) };
         c.check()?;
-        let (kind, text) = match code {
-            0 => return Ok(ctx.data.into_inner().unwrap()),
-            1 => return Err(Error::cancelled()),
-            2 => (Code::PasswordRequired, "需要密码，请输入后重试"),
-            3 => (Code::WrongPassword, "密码错误或加密数据损坏，请核对后重试"),
-            4 => (Code::Corrupt, "数据或校验码损坏，请检查源文件"),
-            5 => (Code::Unsupported, "引擎不支持此压缩方法"),
-            6 => return Err(missing()),
-            7 => (
-                Code::InvalidOption,
-                "7-Zip 拒绝了参数组合，请检查格式、字典及密码",
-            ),
-            8 => (Code::Limit, "超出内存、条目数量或输出大小限制"),
-            11 => (Code::UnsafePath, "文件名无法安全解析或含有重解析点"),
-            12 => (Code::Changed, "来源文件在操作期间发生变化"),
-            14 => (Code::Permission, "文件被占用或权限不足"),
-            15 => (Code::Space, "目标空间不足"),
-            16 => (Code::MissingVolume, "缺少必需分卷，请核对首卷和后续卷"),
-            17 => (Code::Ambiguous, "引擎实际读取的卷数与候选组不符"),
-            _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
-        };
-        let msg = if index == u32::MAX {
-            text.to_string()
-        } else {
-            format!("{text} (条目 #{})", index + 1)
-        };
+        if code == 0 {
+            return Ok(ctx.data.into_inner().unwrap());
+        }
         let object = if job.mode == Mode::Create {
             job.items.get(index as usize).map(|v| v.disk.as_path())
         } else {
             job.parts.first().map(|p| p.as_path())
         };
-        Err(Error::new(kind, msg).at(object.or(job.output).unwrap_or(&path)))
+        Err(backend_error(code, index, missing()).at(object.or(job.output).unwrap_or(&path)))
     }
 }
 
@@ -964,13 +951,7 @@ mod unix {
     }
     pub(super) fn execute(job: &Run<'_>, c: &Control) -> Result<Index> {
         let path = backend_path();
-        let missing = || {
-            Error::new(
-                Code::MissingEngine,
-                "未找到可用的 7-Zip 引擎，请恢复便携包内的 engine/7z.so",
-            )
-            .at(&path)
-        };
+        let missing = || Error::msg(Code::MissingEngine, "engine.so").at(&path);
         if !path.is_absolute() || !path.is_file() {
             return Err(missing());
         }
@@ -986,10 +967,7 @@ mod unix {
         let target = job.output.map(output_path).transpose()?;
         let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
         if parts.len() != job.stamps.len() {
-            return Err(Error::new(
-                Code::Changed,
-                "分卷清单已变化，请重新打开压缩包",
-            ));
+            return Err(Error::msg(Code::Changed, "engine.volumes"));
         }
         let sources = parts
             .iter()
@@ -1065,37 +1043,14 @@ mod unix {
         let mut index = u32::MAX;
         let code = unsafe { taba_seven(&r, &mut index) };
         c.check()?;
-        let (kind, text) = match code {
-            0 => return Ok(ctx.data.into_inner().unwrap()),
-            1 => return Err(Error::cancelled()),
-            2 => (Code::PasswordRequired, "需要密码，请输入后重试"),
-            3 => (Code::WrongPassword, "密码错误或加密数据损坏，请核对后重试"),
-            4 => (Code::Corrupt, "数据或校验码损坏，请检查源文件"),
-            5 => (Code::Unsupported, "引擎不支持此压缩方法"),
-            6 => return Err(missing()),
-            7 => (
-                Code::InvalidOption,
-                "7-Zip 拒绝了参数组合，请检查格式、字典及密码",
-            ),
-            8 => (Code::Limit, "超出内存、条目数量或输出大小限制"),
-            11 => (Code::UnsafePath, "文件名无法安全解析或含有重解析点"),
-            12 => (Code::Changed, "来源文件在操作期间发生变化"),
-            14 => (Code::Permission, "文件被占用或权限不足"),
-            15 => (Code::Space, "目标空间不足"),
-            16 => (Code::MissingVolume, "缺少必需分卷，请核对首卷和后续卷"),
-            17 => (Code::Ambiguous, "引擎实际读取的卷数与候选组不符"),
-            _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
-        };
-        let msg = if index == u32::MAX {
-            text.to_string()
-        } else {
-            format!("{text} (条目 #{})", index + 1)
-        };
+        if code == 0 {
+            return Ok(ctx.data.into_inner().unwrap());
+        }
         let object = if job.mode == Mode::Create {
             job.items.get(index as usize).map(|v| v.disk.as_path())
         } else {
             job.parts.first().map(|p| p.as_path())
         };
-        Err(Error::new(kind, msg).at(object.or(job.output).unwrap_or(&path)))
+        Err(backend_error(code, index, missing()).at(object.or(job.output).unwrap_or(&path)))
     }
 }
