@@ -3476,6 +3476,12 @@ fn menu_preflight_is_cancellable_and_never_follows_a_late_cursor() {
 #[test]
 #[ignore = "creates 100k synthetic files, run separately in release mode"]
 fn measure_listing_and_menu() {
+    fs::create_dir_all("../../qa").unwrap();
+    let tid = fs::read_link("/proc/thread-self").unwrap();
+    println!(
+        "MENU_CONTROLLER {}",
+        tid.file_name().unwrap().to_str().unwrap()
+    );
     let dir = tempfile::tempdir_in("../../qa").unwrap();
     let mut generated = 0;
     let iterations = std::env::var("TABA_BENCH_ROUNDS")
@@ -3489,9 +3495,29 @@ fn measure_listing_and_menu() {
         generated = n;
         for round in 0..iterations {
             let start = Instant::now();
-            let mut ui = run(dir.path(), true);
-            assert_eq!(ui.browser.count(), n);
-            let _ = frame(&mut ui);
+            let mut ui = Ui::new(
+                dir.path(),
+                true,
+                Preferences {
+                    language: Language::Chinese,
+                    ..Preferences::default()
+                },
+            );
+            let mut longest_tick = start.elapsed().as_micros();
+            loop {
+                let tick = Instant::now();
+                ui.poll();
+                if !ui.is_loading() && !ui.busy() && !ui.mapping_pending() {
+                    ui.prefs.last = ui.last_open.clone();
+                    assert_eq!(ui.browser.count(), n);
+                    let _ = frame(&mut ui);
+                    longest_tick = longest_tick.max(tick.elapsed().as_micros());
+                    break;
+                }
+                longest_tick = longest_tick.max(tick.elapsed().as_micros());
+                assert!(start.elapsed() < Duration::from_secs(60));
+                thread::sleep(Duration::from_millis(1));
+            }
             let opened = start.elapsed().as_micros();
             let mark = Instant::now();
             ui.key("ctrl-a", false);
@@ -3534,15 +3560,24 @@ fn measure_listing_and_menu() {
             let cancelled = cancel.elapsed().as_micros();
             assert!(ui.dialogs.is_empty() && !ui.is_loading());
             let status = fs::read_to_string("/proc/self/status").unwrap();
-            let rss = status
-                .lines()
-                .find(|s| s.starts_with("VmRSS:"))
-                .unwrap()
-                .split_whitespace()
-                .nth(1)
-                .unwrap();
+            let kib = |label: &str| {
+                status
+                    .lines()
+                    .find(|s| s.starts_with(label))
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+            };
+            let rss = kib("VmRSS:");
+            let peak = kib("VmHWM:");
+            longest_tick = longest_tick
+                .max(marked)
+                .max(right)
+                .max(longest)
+                .max(cancelled);
             println!(
-                "METRIC {n} {round} {opened} {marked} {right} {first} {verified} {cancelled} {longest} {rss}"
+                "METRIC {n} {round} {opened} {marked} {right} {first} {verified} {cancelled} {longest} {rss} {longest_tick} {peak}"
             );
         }
     }

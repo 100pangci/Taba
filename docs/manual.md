@@ -29,6 +29,21 @@ python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 
 额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。
 
+### 菜单性能和故障注入
+
+`cargo test --locked --release -p taba-classic --no-run` 会输出测试程序位置。将其作为 `python3 -I scripts/menu_metrics.py 测试程序 --require-responsive` 的参数。在本地磁盘依次创建 1、1000、10000 和 100000 个合成文件。每档 20 轮，按最近秩输出 P50 和 P95。首帧包括等待目录枚举。命令计时从激活「添加」到首次构造场景、校验完成，取消计时包含再次激活与立即 Esc。每档还报告最长事件处理、命令阶段最长处理、驻留和进程峰值 KiB。这里测的是共享控制器和 80×24 布局。另用 strace 跑一轮，按线程统计合成文件的 statx 和 newfstatat，不计入计时样本。
+
+下列桌面复验使用完整包和相互独立的临时 KWin。将 `python` 换为含 python-xlib 的解释器，`$lab` 指向自己创建的私有结果目录。后端可换为 `x11` 测试 Xwayland。需要 strace 以及给自己的子进程设延迟的权限。仅延迟指定合成来源，不接触真实网络共享。测量间隔约 2 毫秒，记录输入到 GPUI 输出帧标志的时间，不包含显示器扫描。比较历史包时去掉 `--require-responsive` 可原样记录迟到事件。
+
+```sh
+bash scripts/isolated-kde.sh python -I scripts/measure_menu_io.py "$exe" "$lab/menu" wayland --require-responsive
+bash scripts/isolated-kde.sh python -I scripts/verify_slow_io.py "$exe" "$lab/concurrent" wayland
+bash scripts/isolated-kde.sh python -I scripts/verify_stage_io.py "$exe" "$lab/cleanup" wayland
+python3 -I scripts/verify_storage.py "$exe"
+```
+
+`verify_storage.py` 需要官方 rar、strace 和 Linux 非特权用户命名空间。先从真实 11 卷组重建两卷，核对所有成员摘要，再分别在组内移动和最终发布时注入 ENOSPC。还在抢救中途发送 SIGINT。空间实测只在独立用户和挂载命名空间中填满 24 MiB 的临时 tmpfs，验证预检失败、写出过程实际耗尽、原包和编辑副本的摘要及腾出空间后的重试。无此能力时单列未测，禁止填满宿主文件系统。
+
 ## Windows Phase 1
 
 # Taba 构建与复验手册
