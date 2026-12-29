@@ -23,6 +23,8 @@ try {
     'docs/parity.md'='docs/parity.md'
     'docs/manual.md'='docs/manual.md'
     'docs/linux.md'='docs/linux.md'
+    'docs/recovery.md'='docs/recovery.md'
+    'docs/container-formats.md'='docs/container-formats.md'
     'docs/assets/keyboard-extract.png'='docs/assets/keyboard-extract.png'
   }
   foreach($part in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt','README.md'){

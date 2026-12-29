@@ -126,7 +126,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Missing front end' }
           python -I scripts/verify_transactions.py "$out/taba.exe"
           if ($LASTEXITCODE) { throw 'Archive transaction failed' }
-          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md') {
+          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md','docs/recovery.md','docs/container-formats.md') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
       - name: 保存 Windows 便携包

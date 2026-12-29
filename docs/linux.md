@@ -1,4 +1,4 @@
-# Taba · Linux x86_64 本地构建
+# Taba · Linux x86_64 操作与部署
 
 Linux 完整包由 `scripts/build-linux.sh` 生成。用 `TABA_TEST_PYTHON=target/p2/pty-env/bin/python scripts/verify-linux.sh --phase26 --suite all --out "$(mktemp -d target/验收.XXXXXXXX)"` 复验，需 pyte、python-xlib、Xwayland、ImageMagick、Tesseract（eng、chi_sim）、7z、系统 rar 和回环 SSH。单格加 `--package full --route gui-keys --scenario 9`，未测项不计通过。
 
@@ -14,11 +14,69 @@ RAR 能力由后台探测。检测期间仍可使用其他格式，修复项在�
 
 ## 使用
 
-- 在“选项”菜单或用 F11 切换主题、F12 切换语言。在“选项 → 设置”中可预览，Esc 取消预览。桌面与终端分别保存主题，语言共用。桌面内置 Microsoft Fluent UI System Icons，许可见包内 `third-party/FLUENT-ICONS.txt`。
+- 在“选项”菜单或用 F11 切换主题、F12 切换语言。在“选项 → 设置”中 F11、F12 只预览，Esc 还原。确认时一次保存整个草稿，不同字段合并，同一字段冲突会提示。只读配置下外观可在当前会话切换。桌面与终端分别保存主题，语言共用。桌面内置 Microsoft Fluent UI System Icons，许可见包内 `third-party/FLUENT-ICONS.txt`。
 - Press F12 to switch languages, or open Options → Settings and select English. F11 cycles themes. In a terminal, use `m` to access the menus if your terminal intercepts function keys. CLI messages follow the language preference or the system locale. JSON fields and command names stay the same.
 - 列表用标记列或 Space 多选。右键或顶部“操作”展开命令，终端也可按 `m`。F2 添加，F6 解压，F7 测试，F8 查看任务。Tab 和 Shift+Tab 移动焦点，左右调选项，Esc 返回。密码框不要放入录屏。
 - 前台任务由窗口进程持有；关闭它不会转为后台。后台模式需在启动前选定。命令行用 `--background`，回执的 `data.job_id` 只代表已经接收。保留任务 ID，需要幂等重投时第一次就指定 `--request-id`，重投时保持来源及选项不变。
 - RAR 创建程序不随包提供。由用户按 RARLAB 许可独立安装对应架构的官方 RAR for Linux（https://www.rarlab.com/download.htm），检查 `./taba engines --json`。没有通过探测时不能新建 RAR，不影响 7-Zip 库读取已有档案。不得用改扩展名方式代替创建。RAR 不支持包内删除或更新。正式使用前先用合成样本试读、试解并核对哈希。
+
+## 进入内层与取出文件
+
+1. 打开外包，选中内包按 Enter 或双击。Alt+O 显式按归档试开，F4 在 Taba 中查看文本。只解析容器，不运行安装程序。地址栏用 `»` 分层，Backspace 先退目录，再退回上层的原条目。内层失败可留在外层继续操作。
+2. 按 F3 递归查找，勾选需要的文件，右键选择“解压到”或按 F6。确认范围，核对目标。未勾选时 F6 的默认范围为当前目录。只取光标处的一项需在表单选择“仅当前项”。
+3. 命令行按外到内顺序重复 `--inner`，每层使用相对该层根部的完整路径。`--base` 和 `--entry` 针对最后一层。这种操作在前台进行。最多 8 层，包含最外层，暂不打开分卷内包。打开内层和复合流的暂存共用最多 8 GiB，并受当时可用空间一半和已有预留限制。展开按实际写出量检查，关闭仍被任务引用的层不会释放其数据。
+
+```sh
+./taba list outer.zip --inner packages/drivers.7z --inner payload.zip --json
+./taba extract outer.zip --inner packages/drivers.7z --inner payload.zip \
+  --base drivers --entry device.cat --entry device.inf --dest selected
+```
+
+## 交给编辑器和更新原包
+
+桌面双击或按 Enter 可用已识别的关联应用打开普通文档。Alt+W 可以指定打开方式。允许已知文本、PDF、PNG、JPEG 及匹配的系统应用，例如 KWrite、Okular 和 Gwenview。可执行文件、脚本、快捷方式、伪装类型和未知处理器会被拒绝。在终端明确选择 vim、vi、nvim 或 nano 之一编辑文本，只输入程序名，不拼接参数。没有可用程序时可用 F4、F6。SSH 上编辑和另存都发生在远端。
+
+只签出所选单个文档（最多 512 MiB）。保存后等变化提示，或按 Ctrl+E 检查更新。可更新原包、另存为新文件、稍后处理或放弃。保存多次请核对最后一次修改。如原包已改变，请另存并在刷新后自行合并。关闭应用、离开该目录、重启 Taba 或写回成功都保留明文副本。Ctrl+E 可找回副本并明确放弃。最多保留 64 份，记录位于 `$XDG_STATE_HOME/taba/edits`，默认 `~/.local/state/taba/edits`。请保护这个目录。外部编辑器自己生成的备份文件由使用者管理，不要公开包含路径的 JSON。
+
+```sh
+./taba edit checkout outer.zip --inner inside.zip --entry a/notes.txt --json
+./taba edit list --json
+./taba edit check "$id" --json
+./taba edit apply "$id" --sha256 "$sha256" --json
+./taba edit save "$id" --output saved.txt --json
+./taba edit discard "$id" --sha256 "$sha256" --json
+```
+
+`id` 取自 checkout 的 `data.id`，用可信编辑器修改 `data.file`，核对 check 返回的 `data.sha256` 后再决定 apply、save 或 discard。放弃前请先关闭编辑器，核对摘要和备份。
+
+Alt+I 向当前包内目录追加来源，确认前检查目标、替换清单及所需空间。脚本用 `update`，`--at` 指现有包内目录。遇到文件重名，默认拒绝，明确传 `--replace` 才会替换。`--plan` 只显示计划，下一次命令会重新检查。
+
+```sh
+./taba update outer.zip --inner inside.zip --at a notes.txt assets --plan --json
+./taba update outer.zip --inner inside.zip --at a notes.txt assets --replace --json
+```
+
+写回和追加要求每层均为可安全更新的普通单卷 ZIP 或非固实 7z。RAR、加密、固实、分卷、签名容器、含链接或重名歧义、未知附加元数据和 ZIP64 均有限制。可另存文档或另建包。候选逐层测试并比对清单和文件内容，最后只在原文件系统替换最外包。发生中断、冲突或空间不足时，请先核对原包、编辑副本和程序提示的恢复目录。`.taba-` 开头的暂存目录可能有明文，请在所有相关任务结束后核对并清理。
+
+## 与文件管理器交换文件
+
+- 在桌面把单个归档拖到列表上方的打开区域。磁盘视图中，拖到“添加”可强制建包。拖到磁盘列表会识别单个归档或为其他来源填入建包表单。在可写包内拖到列表则加入当前目录。看高亮提示确认目标。
+- 勾选包内文件或目录后，从勾选行拖到 Dolphin，或在列表按 Ctrl+C 到 Dolphin 粘贴。拖出时按住按钮等准备完成，Esc 可取消。也可在 Dolphin 复制后回到列表按 Ctrl+V 建包或追加。只接收本地文件，按复制处理，不删除来源。在地址、搜索和编辑框中保持文字语义，密码框禁止复制。
+- 桌面文件传输使用可以重复读取的明文暂存。退出前请完成粘贴或另存，退出后剪贴板可能失效。目录位于 `$XDG_RUNTIME_DIR/taba/transfers`，没有该变量时使用 `$XDG_CACHE_HOME/taba/transfers` 或 `~/.cache/taba/transfers`。上限 32 组、合计 8 GiB。最后使用后预留约 20 分钟，运行或再次启动时检查回收。正在占用、发生更改、未完成或无法确认归属的内容可能保留，请先检查并保存有用的数据。
+- TUI 的文件复制限本次会话。从包内标记后 Ctrl+C，导航到同一主机的磁盘目录，按 Ctrl+V 确认提取。终端模拟器拦截按键时改用菜单。不通过 SSH 同步本机剪贴板。
+
+## RAR 修复、重建与抢救
+
+选择 RAR 或 REV，再用工具菜单检查卷组。确认缺卷、坏卷、可用恢复材料、输出和空间。常规修复以及仍有唯一缺卷时可以输出新的单卷文件。可核对的 RAR5 或部分 RAR3 旧式卷组能从数据卷或 REV 进入，支持程度取决于真实引擎和恢复材料。多个结果一并交付到全新目录，不合并已有目录。普通修复、重建和抢救需要分别发起。
+
+```sh
+./taba repair damaged.rar --output checked.rar
+./taba repair set.part01.rev --plan --json
+./taba repair set.part03.rar --group --output recovered
+./taba repair damaged.rar --salvage --output readable --json
+```
+
+Alt+S 或 `--salvage` 只将能核对路径、大小和整文件 CRC 的普通文件交给新目录。查看 `data.salvage` 内逐项结果。部分成功退出码为 4。没有通过核对的内容时不发布目录。缺首卷、目录无法解析或跨卷残片可能无法抢救。加密包可在支持的命令上通过 `--password-stdin` 向内置解码器输入口令，禁止将口令写进命令行。
 
 ## 脚本示例
 

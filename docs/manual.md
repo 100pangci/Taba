@@ -8,7 +8,7 @@
 
 [CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。使用固定提交的 checkout 核对源码包与 DLL 摘要，不保存凭据。actionlint 在运行前核验 SHA-256。Rust 依赖缓存仅在推送时写入。
 
-Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Windows 和 Linux 完整包及各自的 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Windows 和 Linux 完整包及各自的 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。解包后执行 `scripts/verify_transactions.py`，核对嵌套写回、编辑冲突、只读外层、完整内容与 7z 更新。Linux 打包作业在独立 Xvfb 中用完整包操作合成样本，`gpui-evidence` 提供裁去地址栏、遮盖路径并去除元数据的三张截图，保留 30 天。该作业模拟文档替换保存。真实编辑器、KDE、Dolphin、官方编码器、SSH 与故障注入需另行复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
 
 [安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
