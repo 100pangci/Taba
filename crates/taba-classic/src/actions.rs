@@ -359,6 +359,39 @@ fn exact_capacity(bytes: u64) -> String {
     }
     unreachable!()
 }
+/// Preserve the cache path even if a directory contains a separator or
+/// happens to have the same name as an option.
+pub(super) fn localized_options(lang: Language, line: &str) -> String {
+    if lang == Language::Chinese {
+        return line.into();
+    }
+    let (options, path) = line
+        .split_once("  ·  缓存 ")
+        .map_or((line, None), |(a, b)| (a, Some(b)));
+    let mut text = options
+        .split("  ·  ")
+        .map(|part| {
+            if let Some((key, value)) = part.split_once(' ')
+                && matches!(key, "字典上限" | "分卷" | "恢复记录")
+            {
+                let value = if value == "关闭" {
+                    lang.text("hint.disabled")
+                } else {
+                    lang.label(value)
+                };
+                format!("{} {value}", lang.label(key))
+            } else {
+                lang.label(part).to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    if let Some(path) = path {
+        text.push_str(&format!("  ·  {} {path}", lang.text("rar.cache_label")));
+    }
+    text
+}
+
 pub(super) fn options_text(opts: &CreateOptions) -> String {
     let mut s = format!(
         "{}  ·  字典上限 {}  ·  分卷 {}  ·  {}",
@@ -534,20 +567,22 @@ impl Ui {
         }
     }
     pub(super) fn display_preview(&mut self, p: Preview) {
-        let mut d = Dialog::new(
-            Sheet::Preview,
-            format!(
-                "纯文本 · {}   {}{}",
-                p.name,
-                p.encoding,
-                if p.truncated {
-                    "（仅前 256 KiB）"
-                } else {
-                    ""
-                }
-            ),
-            &[Button::Ok, Button::Copy],
-        );
+        let mut d = Dialog::new(Sheet::Preview, "纯文本", &[Button::Ok, Button::Copy]);
+        d.title_message = Some(Message::new(
+            "archive.preview",
+            [
+                ("name", Argument::Raw(p.name.to_string())),
+                ("encoding", Argument::Raw(p.encoding.to_string())),
+                (
+                    "limit",
+                    if p.truncated {
+                        Argument::Text("nav.preview_part")
+                    } else {
+                        Argument::Raw(String::new())
+                    },
+                ),
+            ],
+        ));
         d.lines = wrap(&p.text, if self.terminal { 65 } else { 74 });
         d.copy_text = Some(p.text);
         if d.lines.is_empty() {
@@ -1052,12 +1087,15 @@ impl Ui {
                             "确认覆盖同名文件",
                             &[Button::Close, Button::Overwrite],
                         );
-                        confirm.lines = vec![
-                            archive.path.display().to_string(),
-                            format!("目的地  {}", request.dest.display()),
+                        confirm.lines.push(archive.path.display().to_string());
+                        confirm.message(Message::new(
+                            "archive.destination",
+                            [("path", Argument::Raw(request.dest.display().to_string()))],
+                        ));
+                        confirm.lines.extend([
                             "同名普通文件将被替换，本次任务不再逐个询问。".into(),
-                            "如需保留旧文件，请返回并改选“逐项询问”或“自动改名”。".into(),
-                        ];
+                            "如需保留旧文件，请返回并改选“逐项询问”或“自动改名”。".to_owned(),
+                        ]);
                         self.push(confirm);
                         return Ok(true);
                     }
@@ -1104,13 +1142,15 @@ impl Ui {
                     "再次确认删除",
                     &[Button::Close, Button::Confirm],
                 );
-                confirm.lines = vec![
-                    format!(
-                        "确认移除 {} 个条目？成功后将替换原压缩包。",
-                        req.indices.len()
-                    ),
-                    arc.path.display().to_string(),
-                ];
+                confirm.message(Message::new(
+                    if req.indices.len() == 1 {
+                        "archive.confirm_delete.one"
+                    } else {
+                        "archive.confirm_delete.other"
+                    },
+                    [("count", Argument::Raw(req.indices.len().to_string()))],
+                ));
+                confirm.lines.push(arc.path.display().to_string());
                 self.push(confirm)
             }
             (Sheet::Confirm, Button::Confirm) => {
@@ -1403,15 +1443,29 @@ pub(super) fn delete_plan(
     let n = req.indices.len();
     let width = if terminal { 66 } else { 75 };
     let mut lines = wrap(&arc.path.display().to_string(), width);
-    lines.extend(wrap(
-        &format!(
-            "勾选 {} 项  ·  含目录后代共 {n} 项，磁盘源文件不变。",
-            req.selection.entries.len()
+    let mut messages = vec![(
+        lines.len(),
+        Message::new(
+            "archive.check_delete",
+            [
+                (
+                    "marked",
+                    Argument::Raw(req.selection.entries.len().to_string()),
+                ),
+                ("entries", Argument::Raw(n.to_string())),
+            ],
         ),
-        width,
-    ));
+    )];
+    lines.push(String::new());
     if n > 5 {
-        lines.push(format!("清单共 {n} 项，默认显示前 5 项。"));
+        messages.push((
+            lines.len(),
+            Message::new(
+                "archive.first_five",
+                [("count", Argument::Raw(n.to_string()))],
+            ),
+        ));
+        lines.push(String::new());
     }
     let mut buttons = vec![Button::Close, Button::Confirm];
     let mut hidden = vec![];
@@ -1442,5 +1496,6 @@ pub(super) fn delete_plan(
         &buttons,
     );
     d.lines = lines;
+    d.messages = messages;
     Ok(d)
 }

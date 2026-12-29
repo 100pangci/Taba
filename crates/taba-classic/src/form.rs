@@ -382,6 +382,47 @@ impl Drop for Suggestion {
         self.0.cancel();
     }
 }
+/// Only the key and its parameters go into a live form. In particular a
+/// filename equal to a translated label is still just data.
+pub(crate) enum Argument {
+    Raw(String),
+    Text(&'static str),
+    Count(&'static str, usize),
+}
+
+pub(crate) struct Message {
+    key: &'static str,
+    arguments: Vec<(&'static str, Argument)>,
+}
+
+impl Message {
+    pub(crate) fn new<const N: usize>(
+        key: &'static str,
+        arguments: [(&'static str, Argument); N],
+    ) -> Self {
+        Self {
+            key,
+            arguments: arguments.into(),
+        }
+    }
+    pub(crate) fn render(&self, lang: Language) -> String {
+        let values: Vec<_> = self
+            .arguments
+            .iter()
+            .map(|(name, value)| {
+                let text = match value {
+                    Argument::Raw(s) => std::borrow::Cow::Borrowed(s.as_str()),
+                    Argument::Text(id) => std::borrow::Cow::Borrowed(lang.text(id)),
+                    Argument::Count(id, n) => std::borrow::Cow::Owned(lang.count(id, *n)),
+                };
+                (*name, text)
+            })
+            .collect();
+        let args: Vec<_> = values.iter().map(|(k, s)| (*k, s.as_ref())).collect();
+        lang.format(self.key, &args)
+    }
+}
+
 pub struct Dialog {
     pub(crate) suggestion: Option<Suggestion>,
     pub(crate) repair_stamp: Option<Stamp>,
@@ -390,6 +431,8 @@ pub struct Dialog {
     pub directory: PathBuf,
     pub token: u64,
     pub title: String,
+    pub(crate) title_message: Option<Message>,
+    pub(crate) messages: Vec<(usize, Message)>,
     pub sheet: Sheet,
     pub lines: Vec<String>,
     pub(crate) display_lines: usize,
@@ -412,6 +455,16 @@ pub struct Dialog {
     pub reveal_until: Option<Instant>,
 }
 impl Dialog {
+    pub(crate) fn message(&mut self, message: Message) {
+        self.messages.push((self.lines.len(), message));
+        self.lines.push(String::new());
+    }
+    pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
+        self.messages
+            .iter()
+            .find(|(i, _)| *i == row)
+            .map(|(_, m)| m.render(lang))
+    }
     pub(crate) fn selectable_records(&self) -> bool {
         matches!(self.sheet, Sheet::History)
             || (matches!(self.sheet, Sheet::Tasks) && self.buttons.contains(&Button::Details))
@@ -426,6 +479,8 @@ impl Dialog {
             directory: PathBuf::new(),
             token: 0,
             title: title.into(),
+            title_message: None,
+            messages: Vec::new(),
             sheet,
             lines: Vec::new(),
             display_lines: 0,

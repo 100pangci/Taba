@@ -1140,7 +1140,12 @@ impl Scene {
             w - 6 * u,
             top,
             Role::Title,
-            format!("  {}", localized_title(lang, &d.title)),
+            format!(
+                "  {}",
+                d.title_message
+                    .as_ref()
+                    .map_or_else(|| localized_title(lang, &d.title), |m| m.render(lang))
+            ),
             Target::Popup,
             false,
         );
@@ -1206,6 +1211,8 @@ impl Scene {
                     if selected { ">" } else { " " },
                     history_label(s, units)
                 )
+            } else if matches!(d.sheet, Sheet::Delete { .. }) {
+                d.translated(i, lang).unwrap_or_else(|| s.clone())
             } else if directory || records {
                 let text = if records && lang != Language::Chinese {
                     localized_record(lang, s)
@@ -1258,7 +1265,13 @@ impl Scene {
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
             let mut value = f.render(d.show);
+            let visible_label;
             let field_label = match (&d.sheet, f.id) {
+                (Sheet::Layout, "visible") => {
+                    let column = f.label.strip_prefix("显示 ").unwrap_or(&f.label);
+                    visible_label = lang.format("settings.show", &[("column", lang.label(column))]);
+                    &visible_label
+                }
                 (Sheet::Settings, "rar") => lang.text("settings.engine_short"),
                 (Sheet::Settings, "recovery") => lang.text("settings.recovery_short"),
                 _ => lang.label(&f.label),
@@ -1668,6 +1681,24 @@ fn wrap_label(text: &str, width: usize) -> Vec<String> {
 }
 
 fn localized_title(lang: Language, s: &str) -> String {
+    if let Some(id) = s
+        .strip_prefix("已提交后台任务 #")
+        .and_then(|v| v.strip_suffix("  ·  F8 管理"))
+    {
+        return lang.format("task.submitted", &[("id", id)]);
+    }
+    if let Some(title) = s.strip_prefix("退出前核对 · ") {
+        return lang.format(
+            "task.failed_title",
+            &[("title", &localized_title(lang, title))],
+        );
+    }
+    if let Some(raw) = s
+        .strip_prefix("包头警告 0x")
+        .and_then(|s| s.strip_suffix("，请测试并核对内容。已禁用删除。"))
+    {
+        return lang.format("archive.delete_warning", &[("code", raw)]);
+    }
     if lang == Language::Chinese || lang.label(s) != s {
         return lang.label(s).to_owned();
     }
@@ -1677,6 +1708,9 @@ fn localized_title(lang: Language, s: &str) -> String {
         .join(" · ")
 }
 fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
+    if let Some(translated) = d.translated(i, lang) {
+        return translated;
+    }
     if lang == Language::Chinese {
         return s.to_owned();
     }
@@ -1684,7 +1718,7 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
         Sheet::Preview | Sheet::Directory { .. } | Sheet::History | Sheet::Find => {
             return s.to_owned();
         }
-        Sheet::Progress | Sheet::Details | Sheet::Reading(_) if matches!(i, 1 | 2) => {
+        Sheet::Progress | Sheet::Details | Sheet::Reading(_) => {
             return s.to_owned();
         }
         Sheet::QueuePassword { .. } | Sheet::QueueResolve { .. } if i == 0 => return s.to_owned(),
@@ -1715,7 +1749,7 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
                 return format!("{}{rest}", lang.text("hint.output"));
             }
         }
-        Sheet::Add { sources } => {
+        Sheet::Add { sources } if i < 3 => {
             if i == 0
                 && let Some((_, names)) = s.split_once("   ")
             {
@@ -1729,29 +1763,12 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
                 };
             }
             if i == 2 {
-                return s
-                    .split("  ·  ")
-                    .map(|part| {
-                        if let Some((key, value)) = part.split_once(' ') {
-                            format!(
-                                "{} {}",
-                                lang.label(key),
-                                if value == "关闭" {
-                                    lang.text("hint.disabled")
-                                } else {
-                                    lang.label(value)
-                                }
-                            )
-                        } else {
-                            lang.label(part).to_owned()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("  ·  ");
+                return crate::actions::localized_options(lang, s);
             }
         }
+        Sheet::Advanced if i == 0 => return crate::actions::localized_options(lang, s),
         Sheet::Settings if i == 1 => return s.to_owned(),
-        Sheet::Settings if s.starts_with("RAR ") => {
+        Sheet::Settings | Sheet::Advanced | Sheet::Add { .. } if s.starts_with("RAR ") => {
             return s
                 .split("  ·  ")
                 .map(|s| lang.label(s))
@@ -1781,6 +1798,9 @@ fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
                 .join("  /  ");
         }
         _ => (),
+    }
+    if let Some(code) = extract_warning(s) {
+        return lang.format("archive.extract_warning", &[("code", code)]);
     }
     if let Some((key, rest)) = s.split_once(' ')
         && matches!(key, "目标" | "任务")
@@ -1815,7 +1835,22 @@ fn localized_error(lang: Language, s: &str) -> String {
 
 // These adapters only consume the fixed parts of legacy in-memory summaries.
 // Archive member names, paths, raw engine diagnostics and JSON remain opaque.
+fn extract_warning(s: &str) -> Option<&str> {
+    s.strip_prefix("包头警告 0x")?
+        .strip_suffix("，请核对提取结果。")
+}
 fn localized_report(lang: Language, s: &str) -> String {
+    if let Some(code) = extract_warning(s) {
+        return lang.format("archive.extract_warning", &[("code", code)]);
+    }
+    if let Some((n, path)) = s.split_once(" 个来源 → ")
+        && let Ok(n) = n.parse::<usize>()
+    {
+        return lang.format(
+            "task.create",
+            &[("sources", &lang.count("sources", n)), ("path", path)],
+        );
+    }
     if let Some(summary) = s.strip_prefix("完成 ") {
         let counts: Vec<&str> = summary.split_whitespace().collect();
         if let [done, "跳过", skipped, "改名", renamed, "失败", failed] = counts.as_slice()

@@ -17,12 +17,15 @@ impl Navigation {
         }
     }
     fn object(&self) -> String {
+        self.localized_object(Language::Chinese)
+    }
+    fn localized_object(&self, lang: Language) -> String {
         let p = &self.loc.place;
         let address = p.address(!p.base.is_empty());
         self.loc
             .filter
             .as_ref()
-            .map(|f| format!("{} · 查找“{}”", address, f.query))
+            .map(|f| lang.format("archive.paths", &[("path", &address), ("query", &f.query)]))
             .unwrap_or(address)
     }
 }
@@ -53,8 +56,17 @@ impl Operation {
         }
     }
     pub fn object(&self) -> String {
+        self.localized_object(Language::Chinese)
+    }
+    fn localized_object(&self, lang: Language) -> String {
         match self {
-            Self::Create(p, s, _) => format!("{} 个来源 → {}", s.len(), p.display()),
+            Self::Create(p, s, _) => lang.format(
+                "task.create",
+                &[
+                    ("sources", &lang.count("sources", s.len())),
+                    ("path", &p.display().to_string()),
+                ],
+            ),
             Self::InspectDeletion(a, _) | Self::Delete(a, _) => a.path.display().to_string(),
             Self::PreviewDisk(p) => p.display().to_string(),
             Self::PreviewEntry(_, id) => id.clone(),
@@ -62,48 +74,51 @@ impl Operation {
             Self::Repair(src, dst) => format!("{} → {}", src.display(), dst.display()),
             Self::Test(a) => a.path.display().to_string(),
             Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
-            Self::Batch(plans) => format!("{} 个压缩包", plans.infos().len()),
+            Self::Batch(plans) => lang.count("archives", plans.infos().len()),
         }
     }
-    fn details(&self) -> Vec<String> {
+    fn details(&self, lang: Language) -> Vec<String> {
+        let number = |id: &str, n: usize| lang.format(id, &[("count", &n.to_string())]);
         let mut lines = Vec::new();
         match self {
             Self::Create(_, sources, options) => {
                 lines.push(format!(
                     "{} · {} · {}",
                     options.format.name(),
-                    options.level.label(),
-                    crate::actions::options_text(options)
+                    lang.label(options.level.label()),
+                    crate::actions::localized_options(lang, &crate::actions::options_text(options))
                 ));
-                lines.push(format!("来源共 {} 项", sources.len()));
+                lines.push(number("task.source_count", sources.len()));
                 lines.extend(sources.iter().take(64).map(|s| s.display().to_string()));
                 if sources.len() > 64 {
-                    lines.push("仅列出前 64 项".into());
+                    lines.push(lang.text("batch.limit").into());
                 }
             }
             Self::Extract(_, r) => {
-                lines.push(format!(
-                    "起点 /{}   ·   同名处理 {}",
-                    r.selection.base,
-                    r.conflict.label()
+                lines.push(lang.format(
+                    "task.location",
+                    &[
+                        ("base", &r.selection.base),
+                        ("conflict", lang.label(r.conflict.label())),
+                    ],
                 ));
                 if r.selection.entries.is_empty() {
-                    lines.push("提取起点内全部内容".into());
+                    lines.push(lang.text("task.exact_scope").into());
                 } else {
-                    lines.push(format!("选定 {} 项", r.selection.entries.len()));
+                    lines.push(number("task.selected", r.selection.entries.len()));
                     lines.extend(r.selection.entries.iter().take(64).cloned());
                     if r.selection.entries.len() > 64 {
-                        lines.push("仅列出前 64 项".into());
+                        lines.push(lang.text("batch.limit").into());
                     }
                 }
             }
             Self::InspectDeletion(a, s) => {
                 lines.push(a.path.display().to_string());
-                lines.push(format!("勾选 {} 项，正在核对目录后代", s.entries.len()));
+                lines.push(number("task.inspect", s.entries.len()));
                 lines.extend(s.entries.iter().take(64).cloned());
             }
             Self::Delete(a, r) => {
-                lines.push(format!("移除 {} 个条目", r.indices.len()));
+                lines.push(number("task.erase", r.indices.len()));
                 lines.extend(
                     r.indices
                         .iter()
@@ -111,30 +126,32 @@ impl Operation {
                         .filter_map(|&i| a.entries.get(i as usize).map(|e| e.path.clone())),
                 );
                 if r.indices.len() > 64 {
-                    lines.push("仅列出前 64 项".into());
+                    lines.push(lang.text("batch.limit").into());
                 }
             }
             Self::PreviewEntry(a, _) => lines.push(a.path.display().to_string()),
             Self::Batch(plans) => {
                 let infos = plans.infos();
-                lines.push(format!("共 {} 个批处理计划", infos.len()));
+                lines.push(number("task.plans", infos.len()));
                 lines.extend(infos.iter().take(64).map(|info| {
                     let dest = info
                         .dest
                         .as_ref()
                         .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "（内存测试）".into());
+                        .unwrap_or_else(|| lang.text("task.test_memory").into());
                     format!("{} → {dest}", info.source.display())
                 }));
                 if infos.len() > 64 {
-                    lines.push("仅列出前 64 项".into());
+                    lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::Test(a) => lines.push(format!(
-                "{}  ·  {} 卷  ·  {} 个条目",
-                a.format.name(),
-                a.parts.len(),
-                a.entries.len()
+            Self::Test(a) => lines.push(lang.format(
+                "task.volumes",
+                &[
+                    ("format", a.format.name()),
+                    ("volumes", &lang.count("archive.volumes", a.parts.len())),
+                    ("entries", &lang.count("archive.entries", a.entries.len())),
+                ],
             )),
             _ => (),
         }
@@ -794,17 +811,21 @@ impl Ui {
                     ]
                 };
                 let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &buttons);
-                d.lines = vec![
-                    format!("已有  {}", c.path),
-                    format!("      {}", c.existing),
-                    format!("待写  {}", c.source),
-                    format!("      {}", c.incoming),
-                    if c.type_mismatch {
-                        "文件和目录类型不同，不可覆盖".into()
-                    } else {
-                        "覆盖将替换原有内容".into()
-                    },
-                ];
+                d.message(Message::new(
+                    "task.existing",
+                    [("path", Argument::Raw(c.path.to_string()))],
+                ));
+                d.lines.push(format!("      {}", c.existing));
+                d.message(Message::new(
+                    "task.incoming",
+                    [("path", Argument::Raw(c.source.to_string()))],
+                ));
+                d.lines.push(format!("      {}", c.incoming));
+                d.lines.push(if c.type_mismatch {
+                    "文件和目录类型不同，不可覆盖".into()
+                } else {
+                    "覆盖将替换原有内容".into()
+                });
                 d.fields
                     .push(Field::check("all", "应用到后续同类冲突", false));
                 d.focus_button(Button::Close);
@@ -829,19 +850,23 @@ impl Ui {
     pub(super) fn progress_details(&self) -> Vec<String> {
         let mut v = self.progress_lines();
         if let Some(j) = &self.job {
-            v.extend(j.op.details());
+            v.extend(j.op.details(self.language()));
         }
         v
     }
     pub fn progress_lines(&self) -> Vec<String> {
+        let lang = self.language();
         let (p, label, object) = if let Some(j) = &self.job {
-            (j.control.snapshot(), j.op.label(), j.op.object())
+            (
+                j.control.snapshot(),
+                j.op.label(),
+                j.op.localized_object(lang),
+            )
         } else if let Some(n) = &self.nav {
-            (n.control.snapshot(), n.label(), n.object())
+            (n.control.snapshot(), n.label(), n.localized_object(lang))
         } else {
             return vec![];
         };
-        let lang = self.prefs.language.current();
         let time = p.elapsed.as_secs_f64();
         let rate = p
             .rate

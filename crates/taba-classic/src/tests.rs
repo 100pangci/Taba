@@ -3028,3 +3028,58 @@ fn long_source_is_reflowed_without_changing_the_extraction_scope() {
         assert!(scene.tiles.iter().all(|t| !t.text.starts_with('\u{301}')));
     }
 }
+
+#[test]
+fn translating_live_dialogs_keeps_data_and_requested_archive_actions() {
+    let dir = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(dir.path(), terminal);
+        ui.execute(Cmd::Info);
+        let visible = |ui: &mut Ui| {
+            frame(ui)
+                .tiles
+                .iter()
+                .filter(|t| t.role == Role::Text)
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(visible(&mut ui).contains("原始大小"));
+        let id = ui.dialogs[0].token;
+        ui.prefs.language = Language::English;
+        let info = visible(&mut ui);
+        assert!(
+            info.contains("Uncompressed")
+                && info.contains("Names encrypted")
+                && info.contains("1 volume"),
+            "{info}"
+        );
+        assert_eq!(ui.dialogs[0].token, id);
+        keys(&mut ui, "escape space");
+        ui.execute(Cmd::Delete);
+        settle(&mut ui);
+        assert!(visible(&mut ui).contains("Disk files stay intact"));
+        assert_eq!(ui.dialogs[0].button(), Some(Button::Close));
+        click(&mut ui, Target::Button(Button::Confirm));
+        assert!(visible(&mut ui).contains("Remove 1 entry?"));
+        assert_eq!(ui.dialogs[1].button(), Some(Button::Close));
+        ui.prefs.language = Language::Chinese;
+        assert!(visible(&mut ui).contains("确认移除 1 个条目"));
+        keys(&mut ui, "escape escape");
+        assert_eq!(ui.browser.pos.marked.len(), 1);
+        let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &[Button::Close]);
+        for path in ["删除", "资料  ·  添加/{count}"] {
+            d.message(Message::new(
+                "task.existing",
+                [("path", Argument::Raw(path.into()))],
+            ));
+        }
+        ui.push(d);
+        ui.prefs.language = Language::English;
+        let conflict = visible(&mut ui);
+        assert!(
+            conflict.contains("Existing  删除") && conflict.contains("资料  ·  添加/{count}"),
+            "{conflict}"
+        );
+    }
+}

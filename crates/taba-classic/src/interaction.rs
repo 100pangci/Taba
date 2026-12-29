@@ -543,31 +543,40 @@ impl Ui {
                     .iter()
                     .try_fold(0u64, |n, s| n.checked_add(s.size));
                 let shown = |n: Option<u64>| n.map(size).unwrap_or_else(|| "–".into());
-                let mut info = vec![
-                    arc.path.display().to_string(),
-                    format!(
-                        "{}   {} 条目   {} 卷",
-                        arc.format.name(),
-                        arc.entries.len(),
-                        arc.parts.len()
-                    ),
-                    format!("原始大小 {}   压缩包 {}", shown(raw), shown(packed)),
-                    format!(
-                        "方法  {}",
-                        if methods.is_empty() {
-                            "–".to_owned()
-                        } else {
-                            methods.into_iter().collect::<Vec<_>>().join(" / ")
-                        }
-                    ),
-                    format!(
-                        "加密  {}   文件名加密  {}",
-                        if arc.encrypted() { "是" } else { "否" },
-                        if arc.header_encrypted { "是" } else { "否" }
-                    ),
-                ];
+                use Argument::{Count, Raw, Text};
+                let mut info = Dialog::new(Sheet::Message, "压缩包信息", &[Button::Ok]);
+                info.lines.push(arc.path.display().to_string());
+                info.message(Message::new(
+                    "archive.summary",
+                    [
+                        ("format", Raw(arc.format.name().into())),
+                        ("entries", Count("archive.entries", arc.entries.len())),
+                        ("volumes", Count("archive.volumes", arc.parts.len())),
+                    ],
+                ));
+                info.message(Message::new(
+                    "archive.size",
+                    [("size", Raw(shown(raw))), ("packed", Raw(shown(packed)))],
+                ));
+                let methods = if methods.is_empty() {
+                    "–".to_owned()
+                } else {
+                    methods.into_iter().collect::<Vec<_>>().join(" / ")
+                };
+                info.message(Message::new("archive.methods", [("methods", Raw(methods))]));
+                let yes_no = |yes| Text(if yes { "form.yes" } else { "form.no" });
+                info.message(Message::new(
+                    "archive.encryption",
+                    [
+                        ("data", yes_no(arc.encrypted())),
+                        ("names", yes_no(arc.header_encrypted)),
+                    ],
+                ));
                 if arc.warnings != 0 {
-                    info.push(format!("包头警告 0x{:X}", arc.warnings));
+                    info.message(Message::new(
+                        "archive.warning",
+                        [("code", Raw(format!("{:X}", arc.warnings)))],
+                    ));
                 }
                 let problem = self
                     .browser
@@ -575,13 +584,13 @@ impl Ui {
                     .filter(|current| Arc::ptr_eq(current, &arc))
                     .and(self.browser.view.catalog.unsafe_reason.as_ref());
                 if let Some(reason) = problem {
-                    info.push(reason.clone());
+                    info.lines.push(reason.clone());
                 } else if let Some(reason) = arc.delete_reason() {
-                    info.push(reason.to_owned());
+                    info.lines.push(reason.to_owned());
                 } else {
-                    info.push("可在包内选择条目后请求删除".into());
+                    info.lines.push("可在包内选择条目后请求删除".into());
                 }
-                self.tell("压缩包信息", info);
+                self.push(info);
             }
             Cmd::Extract => {
                 let mut scopes = Vec::new();
