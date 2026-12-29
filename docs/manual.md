@@ -29,6 +29,15 @@ python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 
 额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。
 
+在 Linux x86_64 解压终端包和精简包后，分别运行以下无图形库复验。需要本机 OpenSSH、可用的非特权用户命名空间和没有 setuid 的 bubblewrap。
+
+```sh
+python3 -I scripts/ssh_linux.py "$terminal/taba" --minimal-libs
+python3 -I scripts/ssh_linux.py "$cli/taba" --minimal-libs
+```
+
+每次连接都为 Taba 建立新的临时挂载环境。仅提供程序、同包 7z.so、动态加载器、libc、libm、libgcc_s 和 libstdc++，不提供宿主链接器缓存、显示服务、外部 RAR 或图形库。工作目录只含合成样本和任务状态。回环 SSH 在外部运行，测试密钥留在挂载环境外。校验口令请求重接、64 MiB 建包中途断开和冲突重接，再用 pidfd 等待同一程序的后台进程自行退出并确认套接字清理。
+
 ### 菜单性能和故障注入
 
 `cargo test --locked --release -p taba-classic --no-run` 会输出测试程序位置。将其作为 `python3 -I scripts/menu_metrics.py 测试程序 --require-responsive` 的参数。在本地磁盘依次创建 1、1000、10000 和 100000 个合成文件。每档 20 轮，按最近秩输出 P50 和 P95。首帧包括等待目录枚举。命令计时从激活「添加」到首次构造场景、校验完成，取消计时包含再次激活与立即 Esc。每档还报告最长事件处理、命令阶段最长处理、驻留和进程峰值 KiB。这里测的是共享控制器和 80×24 布局。另用 strace 跑一轮，按线程统计合成文件的 statx 和 newfstatat，不计入计时样本。
