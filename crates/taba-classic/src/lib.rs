@@ -436,6 +436,8 @@ impl InputCounts {
         ]
     }
 }
+type RarReply = (serde_json::Value, Option<rar::ProbeIdentity>);
+
 pub struct Ui {
     pub browser: Browser,
     pub focus: Focus,
@@ -451,7 +453,7 @@ pub struct Ui {
     menu_snapshot: Vec<Cmd>,
     menu_reasons: Vec<Option<String>>,
     menu_context: (u64, u64, usize),
-    menu_files: Vec<(PathBuf, Option<Stamp>)>,
+    menu_repair: Option<RepairContext>,
     pub dialogs: Vec<Dialog>,
     pub message: String,
     pub page: usize,
@@ -474,7 +476,8 @@ pub struct Ui {
     pending_exit: bool,
     return_focus: Focus,
     last_open: Option<PathBuf>,
-    rar_pending: Option<(Control, mpsc::Receiver<serde_json::Value>)>,
+    rar_pending: Option<(Control, mpsc::Receiver<RarReply>)>,
+    rar_identity: Option<rar::ProbeIdentity>,
     rar_checked: Option<Instant>,
     pub(crate) rar_probe: Option<serde_json::Value>,
     pub(crate) queue_jobs: Vec<queue_ui::QueueJob>,
@@ -502,7 +505,7 @@ impl Ui {
             menu_snapshot: Vec::new(),
             menu_reasons: vec![],
             menu_context: (0, 0, 0),
-            menu_files: vec![],
+            menu_repair: None,
             dialogs: vec![],
             message: String::new(),
             page: 12,
@@ -527,6 +530,7 @@ impl Ui {
             last_open: None,
             rar_pending: None,
             rar_checked: None,
+            rar_identity: None,
             rar_probe: None,
             queue_jobs: Vec::new(),
             queue_rows: Vec::new(),

@@ -2798,7 +2798,7 @@ fn rar_menu_remains_interactive_before_reply() {
         ui.spawn_rar(move |_| {
             started.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(10)).unwrap();
-            serde_json::json!({"available":true,"repair":true})
+            (serde_json::json!({"available":true,"repair":true}), None)
         });
         ready.recv_timeout(Duration::from_secs(2)).unwrap();
         let mut times = Vec::new();
@@ -3121,5 +3121,51 @@ fn inline_validation_marks_only_the_invalid_field_in_both_languages() {
                 .iter()
                 .any(|t| t.role == Role::Error && t.text.contains("RAR path"))
         );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn repair_rechecks_source_and_does_not_discard_an_occupied_destination() {
+    let root = sandbox();
+    let source = root.path().join("Archive.part1.rev");
+    let occupied = root.path().join("Archive.part2.rar");
+    fs::write(&occupied, b"old").unwrap();
+    for terminal in [true, false] {
+        fs::write(&source, b"Rar!\x1aRev").unwrap();
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "Archive.part1.rev");
+        ui.reset_rar();
+        ui.rar_probe = Some(serde_json::json!({"reconstruct_one":true}));
+        ui.execute(Cmd::Repair);
+        let start = Instant::now();
+        while ui.dialogs[0].suggestion.is_some() {
+            ui.poll();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        assert!(
+            frame(&mut ui)
+                .tiles
+                .iter()
+                .any(|v| v.text.contains("未确认唯一"))
+        );
+        ui.dialogs[0].set("output", occupied.display().to_string());
+        ui.changed();
+        ui.press(Button::Ok);
+        assert!(!ui.busy());
+        let d = &ui.dialogs[0];
+        assert!(d.error.contains("目标已存在"));
+        assert_eq!(d.get("output"), occupied.display().to_string());
+        assert_eq!(fs::read(&occupied).unwrap(), b"old");
+        let other = root.path().join("Archive.part3.rar");
+        ui.dialogs[0].set("output", other.display().to_string());
+        ui.changed();
+        fs::write(&source, b"externally changed").unwrap();
+        ui.press(Button::Ok);
+        assert!(ui.dialogs[0].error.contains("已变化"));
+        assert_eq!(ui.dialogs[0].get("output"), other.display().to_string());
+        assert!(!other.exists() && !ui.busy());
+        ui.close_dialog();
     }
 }

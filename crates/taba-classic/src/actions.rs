@@ -1257,7 +1257,7 @@ impl Ui {
                     self.reset_rar();
                 }
                 if self.rar_pending.is_none() {
-                    self.spawn_rar(|c| rar::probe_with(c, true));
+                    self.spawn_rar(|c| rar::probe_snapshot(c, true));
                 }
                 self.pop();
                 self.message = "已保存设置".into()
@@ -1307,6 +1307,7 @@ impl Ui {
         if let Some((control, _)) = self.rar_pending.take() {
             control.cancel();
         }
+        self.rar_identity = None;
         self.rar_probe = None;
         self.rar_checked = None;
     }
@@ -1323,15 +1324,13 @@ impl Ui {
                 return;
             }
         }
-        self.spawn_rar(|c| rar::probe_with(c, false));
+        self.spawn_rar(|c| rar::probe_snapshot(c, false));
     }
-    pub(crate) fn spawn_rar(
-        &mut self,
-        probe: impl FnOnce(&Control) -> serde_json::Value + Send + 'static,
-    ) {
+    pub(crate) fn spawn_rar(&mut self, probe: impl FnOnce(&Control) -> RarReply + Send + 'static) {
         let control = Control::default();
         let worker = control.clone();
         let (tx, rx) = mpsc::channel();
+        self.rar_identity = None;
         self.rar_probe = None;
         self.rar_pending = Some((control, rx));
         self.readers.push(std::thread::spawn(move || {
@@ -1342,16 +1341,18 @@ impl Ui {
         let Some((_, rx)) = &self.rar_pending else {
             return;
         };
-        let result = match rx.try_recv() {
+        let (result, identity) = match rx.try_recv() {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                serde_json::json!({"available":false,"message":"RAR 检测线程异常退出"})
-            }
+            Err(mpsc::TryRecvError::Disconnected) => (
+                serde_json::json!({"available":false,"message":"RAR 检测线程异常退出"}),
+                None,
+            ),
         };
         self.rar_pending = None;
         self.rar_checked = Some(Instant::now());
         let text = engine_probe_text(&result);
+        self.rar_identity = identity;
         self.rar_probe = Some(result);
         self.dirty = true;
 

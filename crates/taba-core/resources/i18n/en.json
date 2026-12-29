@@ -995,5 +995,7 @@
   "rar.cache_label": "Cache",
   "rar.solid_label": "Solid",
   "rar.path_invalid": "{source} path unavailable ({path}). {error}. Clear the path or unset TABA_RAR to resume automatic detection.",
-  "rar.path_issue": "{path} ({source}) · {error}. Check the installation or clear the path."
+  "rar.path_issue": "{path} ({source}) · {error}. Check the installation or clear the path.",
+  "repair.checking": "Checking data and recovery volumes…",
+  "repair.no_suggestion": "No unique interior gap. Check the original list and enter the missing name."
 }

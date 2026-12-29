@@ -995,5 +995,7 @@
   "rar.cache_label": "缓存",
   "rar.solid_label": "固实压缩",
   "rar.path_invalid": "{source} 指定路径不可用（{path}）。{error}。清空设置或移除 TABA_RAR 恢复自动探测",
-  "rar.path_issue": "{path} ({source})：{error}，请检查安装或清空路径恢复自动探测"
+  "rar.path_issue": "{path} ({source})：{error}，请检查安装或清空路径恢复自动探测",
+  "repair.checking": "正在核对数据卷和恢复卷…",
+  "repair.no_suggestion": "未确认唯一的中间缺卷，请核对原始清单后填写卷名。"
 }

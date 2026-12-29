@@ -75,18 +75,13 @@ impl Ui {
             .iter()
             .map(|cmd| self.reason(*cmd))
             .collect();
-        self.menu_files.clear();
-        if self.menu_snapshot.contains(&Cmd::Repair) && self.reason(Cmd::Repair).is_none() {
-            for path in self.repair_source().into_iter().chain(
-                self.rar_probe
-                    .as_ref()
-                    .and_then(|v| v["path"].as_str())
-                    .map(PathBuf::from),
-            ) {
-                let before = stamp(&path).ok();
-                self.menu_files.push((path, before));
-            }
-        }
+        self.menu_repair =
+            if self.menu_snapshot.contains(&Cmd::Repair) && self.reason(Cmd::Repair).is_none() {
+                self.repair_source()
+                    .map(|source| RepairContext::capture(source, self))
+            } else {
+                None
+            };
         if self.menu_snapshot.is_empty() {
             self.close_menu();
             return;
@@ -143,10 +138,10 @@ impl Ui {
             self.message = reason;
             self.dirty = true;
         } else if cmd == Cmd::Repair
-            && self
-                .menu_files
-                .iter()
-                .any(|(path, before)| before.is_none() || stamp(path).ok() != *before)
+            && !self
+                .menu_repair
+                .as_ref()
+                .is_some_and(|context| context.current(self.rar_identity.as_ref()))
         {
             self.close_menu();
             self.reset_rar();
@@ -162,7 +157,7 @@ impl Ui {
     }
     pub fn close_menu(&mut self) {
         self.menu_reasons.clear();
-        self.menu_files.clear();
+        self.menu_repair = None;
         self.menu_snapshot.clear();
         if self.menu.take().is_some() {
             self.focus = self.return_focus;
@@ -371,7 +366,7 @@ impl Ui {
                         }
                         .into(),
                     ];
-                    d.repair_stamp = stamp(&source).ok();
+                    d.repair = Some(RepairContext::capture(source.clone(), self));
                     #[cfg(target_os = "linux")]
                     if rev {
                         let control = Control::default();
@@ -936,14 +931,26 @@ impl Ui {
                     }
                 }
                 Sheet::Repair(source) => {
-                    if d.repair_stamp.is_none() || stamp(source).ok() != d.repair_stamp {
-                        return Err(Error::new(Code::Changed, "修复来源已变化，请重新选择"));
+                    if !d
+                        .repair
+                        .as_ref()
+                        .is_some_and(|context| context.current(self.rar_identity.as_ref()))
+                    {
+                        self.reset_rar();
+                        return Err(Error::new(
+                            Code::Changed,
+                            "修复来源或 RAR 引擎已变化，请重新检测",
+                        ));
                     }
                     if d.get("output").trim().is_empty() {
                         return Err(Error::invalid("请填写缺少的数据卷原名"));
                     }
                     let source = source.clone();
                     let target = normal(&resolve_input(&dir, d.get("output")))?;
+                    // Retain the destination for correction. The core repeats
+                    // both checks immediately before processing the request.
+                    d.invalid_field = Some("output");
+                    rar::check_repair_target(&target)?;
                     self.pop();
                     self.run(Operation::Repair(source, target));
                 }

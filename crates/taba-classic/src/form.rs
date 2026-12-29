@@ -423,9 +423,31 @@ impl Message {
     }
 }
 
+pub(crate) struct RepairContext {
+    source: PathBuf,
+    before: Option<Stamp>,
+    engine: Option<rar::ProbeIdentity>,
+}
+
+impl RepairContext {
+    pub(crate) fn capture(source: PathBuf, ui: &Ui) -> Self {
+        Self {
+            before: stamp(&source).ok(),
+            source,
+            engine: ui.rar_identity.clone(),
+        }
+    }
+    pub(crate) fn current(&self, identity: Option<&rar::ProbeIdentity>) -> bool {
+        self.before.is_some()
+            && stamp(&self.source).ok() == self.before
+            && self.engine.as_ref() == identity
+            && self.engine.as_ref().is_none_or(rar::ProbeIdentity::current)
+    }
+}
+
 pub struct Dialog {
     pub(crate) suggestion: Option<Suggestion>,
-    pub(crate) repair_stamp: Option<Stamp>,
+    pub(crate) repair: Option<RepairContext>,
     /// Captured when the form opens. A background navigation cannot change
     /// how relative destination names are resolved at submission.
     pub directory: PathBuf,
@@ -487,7 +509,7 @@ impl Dialog {
             display_lines: 0,
             rar_pending: false,
             suggestion: None,
-            repair_stamp: None,
+            repair: None,
             fields: Vec::new(),
             buttons: buttons.to_vec(),
             focus: 0,

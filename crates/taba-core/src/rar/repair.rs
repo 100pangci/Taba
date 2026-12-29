@@ -1,18 +1,23 @@
 //! 单卷修复与 REV 单缺卷重建。引擎只接触暂存副本，未经独立测试不发布。
 use super::*;
 
-pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
-    let source = normal(source)?;
-    let output = normal(output)?;
+pub fn check_repair_target(output: &Path) -> Result<()> {
     if !output
         .extension()
         .is_some_and(|v| v.eq_ignore_ascii_case("rar"))
     {
         return Err(Error::invalid("修复目标须为新的 .rar 文件"));
     }
-    if existing(&output)?.is_some() {
+    if existing(output)?.is_some() {
         return Err(Error::new(Code::Conflict, "目标已存在，修复不会替换文件").at(output));
     }
+    Ok(())
+}
+
+pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
+    let source = normal(source)?;
+    let output = normal(output)?;
+    check_repair_target(&output)?;
     Stage::reject_source(&source)?;
     #[cfg(target_os = "linux")]
     if source.extension().is_some_and(|v| v == "rev") {

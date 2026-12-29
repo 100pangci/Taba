@@ -661,6 +661,7 @@ impl Ui {
                 Err(mpsc::TryRecvError::Empty) => (),
                 result => {
                     d.suggestion = None;
+                    self.dirty = true;
                     if let Ok(Some(path)) = result
                         && d.get("output").is_empty()
                         && let Some(editor) = d.fields[0].editor()

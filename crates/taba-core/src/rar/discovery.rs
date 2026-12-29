@@ -85,10 +85,38 @@ impl Budget<'_> {
 
 pub(super) struct Engine {
     pub path: PathBuf,
+    requested: PathBuf,
     pub file: File,
     source: &'static str,
     pub features: Features,
     identity: Identity,
+}
+
+/// Kept in the UI process only. A later menu must not bind old capabilities
+/// to whatever executable now lives at the same path.
+#[derive(Clone, PartialEq)]
+pub struct ProbeIdentity {
+    path: PathBuf,
+    requested: PathBuf,
+    source: &'static str,
+    identity: Identity,
+}
+
+impl ProbeIdentity {
+    /// Validate the selected installation and its permissions, without
+    /// executing it. Only used on activation and form submission.
+    pub fn current(&self) -> bool {
+        if !candidates()
+            .iter()
+            .any(|(p, source)| p == &self.requested && *source == self.source)
+        {
+            return false;
+        }
+        let explicit = matches!(self.source, "设置" | "TABA_RAR");
+        trusted(&self.requested, explicit).is_ok_and(|(path, file)| {
+            path == self.path && identity(&file).is_ok_and(|id| id == self.identity)
+        })
+    }
 }
 
 impl Engine {
@@ -614,6 +642,7 @@ fn locate_with(force: bool, control: &Control, state: &mut &'static str) -> Resu
                 let identity = identity(&file)?;
                 return Ok(Engine {
                     path,
+                    requested: p,
                     file,
                     source,
                     features,
@@ -649,15 +678,29 @@ pub fn probe() -> Value {
     probe_with(&Control::default(), true)
 }
 pub fn probe_with(control: &Control, force: bool) -> Value {
+    probe_snapshot(control, force).0
+}
+
+pub fn probe_snapshot(control: &Control, force: bool) -> (Value, Option<ProbeIdentity>) {
     let mut state = "failed";
     match locate_with(force, control, &mut state) {
         Ok(e) => {
             let f = e.features;
-            json!({"state":"available","path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"delete":false})
+            let value = json!({"state":"available","path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"delete":false});
+            (
+                value,
+                Some(ProbeIdentity {
+                    path: e.path,
+                    requested: e.requested,
+                    source: e.source,
+                    identity: e.identity,
+                }),
+            )
         }
-        Err(e) => {
-            json!({"state":state,"available":false,"create":false,"official":false,"error":e.code,"message":e.message})
-        }
+        Err(e) => (
+            json!({"state":state,"available":false,"create":false,"official":false,"error":e.code,"message":e.message}),
+            None,
+        ),
     }
 }
 

@@ -19,8 +19,8 @@ mod runner;
 #[cfg(target_os = "linux")]
 pub use crate::rar_group::recovery_target;
 use discovery::{Engine, locate};
-pub use discovery::{probe, probe_with};
-pub use repair::repair;
+pub use discovery::{ProbeIdentity, probe, probe_snapshot, probe_with};
+pub use repair::{check_repair_target, repair};
 use runner::Process;
 
 /// 引擎的运行环境。当前目录与暂存锚点在两平台上表示不同。

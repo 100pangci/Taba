@@ -1464,6 +1464,16 @@ impl Scene {
                 lines.len(),
                 lang.text("nav.scroll")
             )
+        } else if let Sheet::Repair(source) = &d.sheet
+            && source.extension().is_some_and(|ext| ext == "rev")
+            && d.get("output").is_empty()
+        {
+            lang.text(if d.suggestion.is_some() {
+                "repair.checking"
+            } else {
+                "repair.no_suggestion"
+            })
+            .to_owned()
         } else if matches!(d.sheet, Sheet::Settings)
             && let Some(id) = d.fields.get(d.focus).map(|f| f.id)
             && matches!(id, "rar" | "theme" | "language")

@@ -63,9 +63,9 @@ with tempfile.TemporaryDirectory(prefix='taba-repair-') as tmp:
             assert not failure.exists()
         assert digest(bad) == before
     assert not [p for p in root.iterdir() if p.is_dir() and p.name != '读取'], list(root.iterdir())
-    print(json.dumps({'rar': engine['version'], 'original': digest(original),
-                      'repaired': digest(target), 'source_unchanged': True,
-                      'conflict': 'refused', 'bad_crc_without_record': 'not delivered'}))
+    summary = {'rar': engine['version'], 'original': digest(original),
+               'repaired': digest(target), 'source_unchanged': True,
+               'conflict': 'refused', 'bad_crc_without_record': 'not delivered'}
 
     if sys.platform.startswith('linux'):
         assert engine['reconstruct_one']
@@ -93,5 +93,8 @@ with tempfile.TemporaryDirectory(prefix='taba-repair-') as tmp:
                 assert invoke('test', case / volumes[2].name)['verified']
                 assert invoke('repair', case / rev.name, '--output', target, ok=False)['code'] == 'conflict'
                 assert digest(target) == digest(volumes[1])
+                summary['reconstructed_sha256'] = digest(target)
                 target.unlink()
             assert set(case.iterdir()) == set(before)
+        summary.update(two_missing='refused', original_members_preserved=True, whole_group_verified=True)
+    print(json.dumps(summary))
