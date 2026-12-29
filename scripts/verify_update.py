@@ -317,6 +317,15 @@ def faults():
     edit.write_bytes(os.urandom(2**20))
     before = digest(edit)
     args = ['update', base, edit, '--replace']
+    # An old kernel can lack the descriptor form. Denied access must
+    # never be mistaken for this compatibility case.
+    for inject, error in [('ENOSYS', None), ('EINVAL:when=1+2', None),
+                          ('EACCES', 'permission'), ('EINVAL', 'io')]:
+        prefix = ['strace', '-qq', '-o', os.devnull, '-e', f'inject=faccessat2:error={inject}']
+        run(*args, '--plan', prefix=prefix, error={error} if error else None)
+        assert base.read_bytes() == original and digest(edit) == before
+        assert not list(root.glob('.taba-*'))
+    print('Pinned access fallback and denial without changing the archive or input OK')
     for inject, error in [('write:error=ENOSPC:when=2', 'space'),
                           ('renameat2:error=EACCES:when=1', 'permission'),
                           ('renameat2:error=EACCES:when=2', 'permission')]:

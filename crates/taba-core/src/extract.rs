@@ -310,27 +310,48 @@ pub(crate) fn place_new(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
-/// Keep in-place writers out while allowing ReplaceFileW to detach the
-/// named file. Check identity on the actual handle, then again by name.
+/// Pin the original without becoming a writer. On Windows deny in-place
+/// writes while allowing ReplaceFileW to detach the named file.
 pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
     #[cfg(target_os = "linux")]
     let file = {
+        use std::os::fd::AsRawFd;
         if before.readonly {
             return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
-        // rename 只检查目录写权限；另以读写方式打开原件，确认模式位和 ACL 允许更新。
-        let file = linux::open(to, libc::O_RDWR | libc::O_NONBLOCK)?;
+        let file = linux::open(to, libc::O_RDONLY | libc::O_NONBLOCK)?;
         if file.metadata()?.permissions().readonly() {
             return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
-        // A read lease on a displaced file must exclude every writable
-        // descriptor, including our own. Pin a read-only view after confirming
-        // write permission, without following a replacement name.
-        let read = linux::open(to, libc::O_RDONLY | libc::O_NONBLOCK)?;
-        if file_identity(&file, to)? != file_identity(&read, to)? {
-            return Err(Error::conflict(to));
+        // Opening for write, even momentarily, can break the read lease
+        // of a different Taba process publishing this same inode. Check
+        // effective access on the pinned file before taking the lock.
+        // SAFETY: file owns a live fd and the empty path is NUL-terminated.
+        if unsafe {
+            libc::faccessat(
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                libc::W_OK,
+                libc::AT_EMPTY_PATH | libc::AT_EACCESS,
+            )
+        } != 0
+        {
+            let err = std::io::Error::last_os_error();
+            if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+                return Err(Error::io(err, to));
+            }
+            // Older kernels without AT_EMPTY_PATH still support access
+            // through the same pinned descriptor, never a second pathname.
+            let fd = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                .expect("numeric descriptor");
+            // SAFETY: both the descriptor and pathname remain live.
+            if unsafe { libc::faccessat(libc::AT_FDCWD, fd.as_ptr(), libc::W_OK, libc::AT_EACCESS) }
+                != 0
+            {
+                return Err(Error::io(std::io::Error::last_os_error(), to));
+            }
         }
-        read
+        file
     };
     #[cfg(not(target_os = "linux"))]
     let file = {
@@ -429,6 +450,15 @@ pub(crate) fn replace(
     }
     #[cfg(target_os = "linux")]
     {
+        // Only the elected writer probes actual write access. Rename
+        // checks the parent, not the permissions on the original itself.
+        // Close the writable handle before checking for other writers.
+        {
+            let probe = linux::open(to, libc::O_RDWR | libc::O_NONBLOCK)?;
+            if file_identity(&probe, to)? != before.id {
+                return Err(Error::conflict(to));
+            }
+        }
         let old = linux::Swap {
             before,
             saved,

@@ -1,5 +1,6 @@
 """Verify durable edits across fresh Taba processes. Real Vim, no user startup files."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import signal
 import stat
 import subprocess as sp
+from threading import Barrier
 import time
 import tempfile
 import zipfile
@@ -15,7 +17,11 @@ import zipfile
 parser = argparse.ArgumentParser()
 parser.add_argument('exe', type=Path)
 parser.add_argument('--faults', action='store_true')
+parser.add_argument('--concurrent', type=int, default=0, metavar='ROUNDS',
+                    help='race four independent processes on each of ZIP and 7z, verify with system 7z')
 options = parser.parse_args()
+if not __debug__ or options.concurrent < 0:
+    parser.error('assertions and non-negative rounds required')
 exe = options.exe.resolve(strict=True)
 
 
@@ -40,6 +46,59 @@ def text_zip(data):
         z.writestr('a/doc.txt', data)
         z.writestr('b/doc.txt', b'do not change')
     return b.getvalue()
+
+
+def concurrent_apply(kind, rounds):
+    # Each process edits its own checkout of the very same source version.
+    # An unsuccessful writer must keep a pending copy that can still be exported.
+    source = root / ('simultaneous.' + kind)
+    payload = root / 'draft.txt'
+    sibling = root / 'unchanged.bin'
+    sibling.write_bytes(os.urandom(60_000))
+    payload.write_bytes(b'initial')
+    call('create', source, payload, sibling)
+    gate = Barrier(4)
+
+    def submit(copy):
+        gate.wait(timeout=10)
+        result = sp.run([exe, 'edit', 'apply', copy['id'], '--sha256', copy['sha256'], '--json'],
+                        env=env, cwd=root, input=b'', capture_output=True, timeout=60)
+        reply = json.loads(result.stdout)
+        assert not result.stderr and reply['command'] == 'edit' and reply['schema_version'] == 1
+        if result.returncode:
+            code = reply['error']['code']
+            assert code in ('conflict', 'changed'), code
+            return False
+        assert reply['status'] == 'ok' and not reply['data']['changed']
+        return True
+
+    with ThreadPoolExecutor(gate.parties) as pool:
+        for n in range(rounds):
+            values = [f'{n:06}{i}'.encode() for i in range(gate.parties)]
+            copies = []
+            for data in values:
+                copy = call('edit', 'checkout', source, '--entry', payload.name)
+                Path(copy['file']).write_bytes(data)
+                state = call('edit', 'check', copy['id'])
+                assert state['changed'] and state['sha256'] == hashlib.sha256(data).hexdigest()
+                copies.append(state)
+            published = list(pool.map(submit, copies))
+            assert sum(published) == 1, (kind, n, published)
+            with tempfile.TemporaryDirectory(dir=root) as temp:
+                sp.run(['7z', 'x', '-y', '-o' + temp, source], env=env, cwd=root, input=b'',
+                       capture_output=True, timeout=60, check=True)
+                assert {p.name: p.read_bytes() for p in Path(temp).iterdir()} == {
+                    payload.name: values[published.index(True)], sibling.name: sibling.read_bytes()}
+                for i, state in enumerate(copies):
+                    current = call('edit', 'check', state['id'])
+                    assert current['changed'] != published[i] and current['sha256'] == state['sha256']
+                    if not published[i]:
+                        exported = Path(temp) / f'export-{i}.txt'
+                        call('edit', 'save', state['id'], '--output', exported)
+                        assert exported.read_bytes() == values[i]
+                    call('edit', 'discard', state['id'], '--sha256', state['sha256'])
+            assert not list(root.glob('.taba-*'))
+    print('verified concurrent publication, independent readback and pending exports', kind, rounds)
 
 
 def vim(path, replace):
@@ -331,6 +390,9 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     call('create', nested, plain)
     edit(plain, False)
     edit(nested, True)
+    if options.concurrent:
+        for fmt in ('zip', '7z'):
+            concurrent_apply(fmt, options.concurrent)
     retry_after_rollback(plain)
     if options.faults:
         for delay in ('unlinkat', 'renameat2'):

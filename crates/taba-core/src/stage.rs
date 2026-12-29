@@ -819,6 +819,30 @@ mod linux_tests {
     }
 
     #[test]
+    fn competing_preflight_and_replacement_cannot_break_the_publishers_read_lease() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shared");
+        fs::write(&path, b"original").unwrap();
+        let before = stamp(&path).unwrap();
+        // Pause a publisher after the exclusive lock and its idle-writer check.
+        let owner = open_snapshot(&path, &before).unwrap();
+        owner.try_lock().unwrap();
+        let readers = FileLease::readers_only(&path, &before).unwrap();
+        let probe = extract::read_for_replacement(&path, &before).unwrap();
+        drop(probe);
+        readers.check().unwrap();
+        let err = save_sidecar(&path, Some(&before), b"contender").unwrap_err();
+        assert_eq!(err.code, Code::Conflict);
+        readers.check().unwrap();
+        assert_eq!(stamp(&path).unwrap(), before);
+        drop(readers);
+        drop(owner);
+        save_sidecar(&path, Some(&before), b"verified").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"verified");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn read_only_original_is_not_replaced_in_a_writable_directory() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("只读.txt");
