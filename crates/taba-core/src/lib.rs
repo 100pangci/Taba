@@ -1,12 +1,13 @@
 //! File and archive services, independent of presentation and input devices.
+mod compound;
 mod engine;
 mod model;
 mod paths;
 mod rar_group;
 mod stage;
 mod task;
-pub use engine::{backend_path, engine_support, list, seven_probe, test};
 pub use engine::{EngineSupport, FormatSupport};
+pub use engine::{backend_path, engine_support, list, seven_probe, test};
 pub use model::*;
 pub use paths::*;
 use stage::Stage;

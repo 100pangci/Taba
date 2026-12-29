@@ -704,9 +704,10 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
         CHECK(arc->GetProperty(i, kpidMethod, &method));
         row.path = path.str();
         row.method = method.str();
-        if (!row.path)
+        // 单流 handler 可以没有名称。目录容器仍由 Rust 回调拒绝空路径。
+        if (!row.path && path.vt != VT_EMPTY)
             return job.fail(11);
-        row.path_len = SysStringLen(path.bstrVal);
+        row.path_len = row.path ? SysStringLen(path.bstrVal) : 0;
         auto number = [&](PROPID id, U other = 0) -> U {
             Value v;
             if (arc->GetProperty(i, id, &v) != S_OK)

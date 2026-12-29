@@ -62,6 +62,7 @@ impl FormatSupport {
             Format::Seven => self.seven,
             Format::Rar => self.rar,
             Format::Rar5 => self.rar5,
+            Format::Tar | Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd => false,
         }
     }
     pub fn any(&self) -> bool {
@@ -85,7 +86,12 @@ impl EngineSupport {
     /// Reading is possible unless the engine answered and named the format
     /// as missing. An engine without any handler is treated as unknown.
     pub fn can_read(&self, format: Format) -> bool {
-        !self.installed || !self.read.any() || self.read.of(format)
+        matches!(
+            format,
+            Format::Tar | Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+        ) || !self.installed
+            || !self.read.any()
+            || self.read.of(format)
     }
     /// Creating is possible unless the engine answered and named the format
     /// as missing.
@@ -183,9 +189,9 @@ pub(crate) struct Run<'a> {
 #[derive(Default)]
 pub(crate) struct Index {
     budget: IndexBudget,
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
     headers: bool,
-    warnings: u64,
+    pub(crate) warnings: u64,
     metadata_lock: bool,
 }
 impl Run<'_> {
@@ -222,6 +228,24 @@ impl Run<'_> {
         }
     }
 }
+fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
+    let base = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| validate_component(name).is_ok())
+        .unwrap_or("内容");
+    for (index, entry) in entries.iter_mut().enumerate() {
+        if entry.path.is_empty() {
+            let name = if index == 0 {
+                base.to_owned()
+            } else {
+                format!("{base}-{}", index + 1)
+            };
+            entry.path.clone_from(&name);
+            entry.raw_path = name;
+        }
+    }
+}
 pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive> {
     let path = normal(path)?;
     if existing(&path)?.is_none() {
@@ -238,7 +262,8 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         })
         .collect::<Result<Vec<_>>>()?;
     c.stage("读取索引", None)?;
-    let mut signature = [0u8; 8];
+    // TAR's ustar marker is at byte 257, unlike the other short signatures.
+    let mut signature = [0u8; 512];
     let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
     let read = source.read(&mut signature)?;
     let format = match Format::detect(&signature[..read]) {
@@ -249,9 +274,7 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
             );
         }
         None => {
-            return Err(
-                Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path),
-            );
+            return Err(Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path));
         }
     };
     // The engine file can be replaced by the user. Ask it before the call so
@@ -266,7 +289,7 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         )
         .at(&path));
     }
-    let index = Run {
+    let mut index = Run {
         mode: Mode::List,
         format,
         parts: &parts,
@@ -279,7 +302,14 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         settings: None,
     }
     .execute(c)?;
+    if matches!(
+        format,
+        Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+    ) {
+        fill_single_stream_names(&mut index.entries, &path);
+    }
     let arc = Archive {
+        backing: None,
         path,
         format,
         parts,
@@ -290,7 +320,7 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         metadata_lock: index.metadata_lock,
     };
     arc.check_source()?;
-    Ok(arc)
+    crate::compound::open(arc, c)
 }
 pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()> {
     archive.check_source()?;
@@ -298,8 +328,8 @@ pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()
     Run {
         mode: Mode::Test,
         format: archive.format,
-        parts: &archive.parts,
-        stamps: &archive.stamps,
+        parts: archive.sdk_parts().0,
+        stamps: archive.sdk_parts().1,
         test_entries: &archive.entries,
         items: &[],
         password,
@@ -388,6 +418,7 @@ mod win {
     }
     struct Context<'a> {
         c: &'a Control,
+        single_stream: bool,
         data: Mutex<Index>,
         items: &'a [FileItem],
         test_entries: &'a [Entry],
@@ -467,11 +498,15 @@ mod win {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
             let r = unsafe { &*raw };
-            if r.path_len == 0 || r.path_len > 32767 {
+            if (r.path_len == 0 && !ctx.single_stream) || r.path_len > 32767 {
                 return 1;
             }
-            let Ok(name) = String::from_utf16(unsafe {
-                std::slice::from_raw_parts(r.path, r.path_len as usize)
+            let Ok(name) = (if r.path_len == 0 {
+                Ok(String::new())
+            } else {
+                String::from_utf16(unsafe {
+                    std::slice::from_raw_parts(r.path, r.path_len as usize)
+                })
             }) else {
                 return 1;
             };
@@ -587,6 +622,10 @@ mod win {
             .collect::<Vec<_>>();
         let ctx = Context {
             c,
+            single_stream: matches!(
+                job.format,
+                Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+            ),
             data: Mutex::default(),
             items: job.items,
             test_entries: job.test_entries,
@@ -617,6 +656,11 @@ mod win {
                 Format::Seven => 7,
                 Format::Rar => 3,
                 Format::Rar5 => 0xcc,
+                Format::Tar => 0xee,
+                Format::Gzip => 0xef,
+                Format::Bzip2 => 2,
+                Format::Xz => 0x0c,
+                Format::Zstd => 0x0e,
             },
             part_count: if native { 1 } else { sources.len() as u32 },
             volume_count: if native { sources.len() as u32 } else { 0 },
@@ -748,6 +792,7 @@ mod unix {
     }
     struct Context<'a> {
         c: &'a Control,
+        single_stream: bool,
         data: Mutex<Index>,
         items: &'a [FileItem],
         test_entries: &'a [Entry],
@@ -835,12 +880,14 @@ mod unix {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
             let r = unsafe { &*raw };
-            if r.path_len == 0 || r.path_len > 32767 {
+            if (r.path_len == 0 && !ctx.single_stream) || r.path_len > 32767 {
                 return 1;
             }
-            let Some(name) =
+            let Some(name) = (if r.path_len == 0 {
+                Some(String::new())
+            } else {
                 utf32(unsafe { std::slice::from_raw_parts(r.path, r.path_len as usize) })
-            else {
+            }) else {
                 return 1;
             };
             if name.contains('\0') {
@@ -953,6 +1000,10 @@ mod unix {
             .collect::<Vec<_>>();
         let ctx = Context {
             c,
+            single_stream: matches!(
+                job.format,
+                Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+            ),
             data: Mutex::default(),
             items: job.items,
             test_entries: job.test_entries,
@@ -983,6 +1034,11 @@ mod unix {
                 Format::Seven => 7,
                 Format::Rar => 3,
                 Format::Rar5 => 0xcc,
+                Format::Tar => 0xee,
+                Format::Gzip => 0xef,
+                Format::Bzip2 => 2,
+                Format::Xz => 0x0c,
+                Format::Zstd => 0x0e,
             },
             part_count: if native { 1 } else { sources.len() as u32 },
             volume_count: if native { sources.len() as u32 } else { 0 },

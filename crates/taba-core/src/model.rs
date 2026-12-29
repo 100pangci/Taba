@@ -177,6 +177,11 @@ pub enum Format {
     Seven,
     Rar,
     Rar5,
+    Tar,
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
 }
 impl Format {
     /// The name written to settings files and reports.
@@ -186,6 +191,11 @@ impl Format {
             Self::Seven => "7z",
             Self::Rar => "rar",
             Self::Rar5 => "rar5",
+            Self::Tar => "tar",
+            Self::Gzip => "gzip",
+            Self::Bzip2 => "bzip2",
+            Self::Xz => "xz",
+            Self::Zstd => "zstd",
         }
     }
     /// Read a format name. Older releases and hand-written command lines use
@@ -196,6 +206,11 @@ impl Format {
             "7z" | "7zip" | "seven" => Some(Self::Seven),
             "rar" | "rar4" => Some(Self::Rar),
             "rar5" | "r5" => Some(Self::Rar5),
+            "tar" => Some(Self::Tar),
+            "gz" | "gzip" | "tgz" => Some(Self::Gzip),
+            "bz2" | "bzip2" => Some(Self::Bzip2),
+            "xz" => Some(Self::Xz),
+            "zst" | "zstd" => Some(Self::Zstd),
             _ => None,
         }
     }
@@ -208,6 +223,10 @@ impl Format {
         const ZIP_ENTRY: &[u8] = b"PK\x03\x04";
         const ZIP_EMPTY: &[u8] = b"PK\x05\x06";
         const ZIP_SPAN: &[u8] = b"PK\x07\x08";
+        const GZIP: &[u8] = b"\x1f\x8b";
+        const BZIP2: &[u8] = b"BZh";
+        const XZ: &[u8] = b"\xfd7zXZ\0";
+        const ZSTD: &[u8] = b"\x28\xb5\x2f\xfd";
         if head.starts_with(RAR5) {
             Some(Self::Rar5)
         } else if head.starts_with(RAR) {
@@ -219,6 +238,16 @@ impl Format {
             || head.starts_with(ZIP_SPAN)
         {
             Some(Self::Zip)
+        } else if head.starts_with(GZIP) {
+            Some(Self::Gzip)
+        } else if head.starts_with(BZIP2) {
+            Some(Self::Bzip2)
+        } else if head.starts_with(XZ) {
+            Some(Self::Xz)
+        } else if head.starts_with(ZSTD) {
+            Some(Self::Zstd)
+        } else if head.len() >= 262 && &head[257..262] == b"ustar" {
+            Some(Self::Tar)
         } else {
             None
         }
@@ -267,13 +296,23 @@ impl Format {
             Self::Seven => "7z",
             Self::Rar => "RAR",
             Self::Rar5 => "RAR5",
+            Self::Tar => "TAR",
+            Self::Gzip => "GZip",
+            Self::Bzip2 => "BZip2",
+            Self::Xz => "XZ",
+            Self::Zstd => "Zstandard",
         }
     }
     pub fn extension(self) -> &'static str {
         match self {
             Self::Zip => "zip",
             Self::Seven => "7z",
-            _ => "rar",
+            Self::Rar | Self::Rar5 => "rar",
+            Self::Tar => "tar",
+            Self::Gzip => "gz",
+            Self::Bzip2 => "bz2",
+            Self::Xz => "xz",
+            Self::Zstd => "zst",
         }
     }
     pub fn writable(self) -> bool {
@@ -284,6 +323,11 @@ impl Format {
             "zip" => Some(Self::Zip),
             "rar" => Some(Self::Rar),
             "7z" => Some(Self::Seven),
+            "tar" => Some(Self::Tar),
+            "gz" | "tgz" => Some(Self::Gzip),
+            "bz2" | "tbz2" => Some(Self::Bzip2),
+            "xz" | "txz" => Some(Self::Xz),
+            "zst" | "tzst" => Some(Self::Zstd),
             ext if ext.len() >= 3
                 && ext.bytes().all(|b| b.is_ascii_digit())
                 && p.file_stem()?
@@ -423,6 +467,8 @@ impl IndexBudget {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Archive {
+    #[serde(skip)]
+    pub(crate) backing: Option<std::sync::Arc<crate::compound::Backing>>,
     pub path: PathBuf,
     pub format: Format,
     pub parts: Vec<PathBuf>,
@@ -439,6 +485,7 @@ impl Archive {
         self.header_encrypted || self.entries.iter().any(|v| v.encrypted)
     }
     pub fn check_source(&self) -> Result<()> {
+        self.check_backing()?;
         for (path, before) in self.parts.iter().zip(&self.stamps) {
             if &crate::stamp(path)? != before {
                 return Err(Error::new(Code::Changed, "压缩包已被修改，请刷新后重试").at(path));

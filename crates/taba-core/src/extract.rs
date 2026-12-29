@@ -576,8 +576,8 @@ pub(crate) fn unpack(
     Run {
         mode: Mode::Extract,
         format: archive.format,
-        parts: &archive.parts,
-        stamps: &archive.stamps,
+        parts: archive.sdk_parts().0,
+        stamps: archive.sdk_parts().1,
         test_entries: &[],
         items: &items,
         password,

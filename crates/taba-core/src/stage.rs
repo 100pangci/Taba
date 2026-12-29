@@ -55,7 +55,7 @@ impl Stage {
         }
         Ok(())
     }
-    fn open(base: &Path) -> Result<Self> {
+    pub(crate) fn open(base: &Path) -> Result<Self> {
         let _parent = DirGuard::take(base, false)?;
         #[cfg(target_os = "linux")]
         let base_anchor = _parent.anchor();
