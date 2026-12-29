@@ -12,6 +12,7 @@ import sys
 import tempfile
 import termios
 import time
+import zipfile
 
 
 def terminal(exe, root, env, args, key):
@@ -76,6 +77,17 @@ def main():
         archive.write_bytes(fixture.read_bytes())
         listed = run('list', archive, '--json')
         assert listed.returncode == 0 and not listed.stderr and json.loads(listed.stdout)['data']
+        # 使用独立 ZIP 写入器。浅层阳性对照可防止把样本损坏误判为深度限制。
+        for depth in (4, 600):
+            deep = Path(root) / '层级.zip'
+            with zipfile.ZipFile(deep, 'w') as z:
+                z.writestr('a/' * depth + 'ok.txt', 'hello')
+            result = run('list', deep, '--json')
+            doc = json.loads(result.stdout)
+            if depth == 4:
+                assert not result.returncode and len(doc['data']['entries']) == 1
+            else:
+                assert result.returncode and doc['error']['code'] == 'limit'
         for name in ['list', 'tui', '--gui', '-x', '中文 目录', os.fsdecode(b'raw-\xff')]:
             (Path(root) / name).mkdir()
             terminal(exe, root, env, ['--', name], b'q')
