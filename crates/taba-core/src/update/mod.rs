@@ -12,7 +12,7 @@ use std::{
 };
 mod verify;
 #[cfg(target_os = "linux")]
-pub(crate) use verify::preserve_mode;
+pub(crate) use verify::{check_permissions, preserve_mode};
 mod zip;
 
 #[derive(Clone, Debug)]
@@ -336,7 +336,7 @@ impl UpdatePlan {
         replace: bool,
         c: &Control,
         check: impl Fn() -> Result<()>,
-        mut committed: impl FnMut(&Stamp, [u8; 32]),
+        mut record: impl FnMut(&Stamp, Option<[u8; 32]>),
     ) -> Result<Report> {
         if !replace && let Some(t) = self.targets.iter().find(|t| t.replace_index.is_some()) {
             return Err(Error::conflict(&t.path));
@@ -382,7 +382,19 @@ impl UpdatePlan {
             _guard.verify(dir)?;
             c.commit()?;
             let backup = tmp.path().join("restore.archive");
-            tmp.swap(&candidate, source, &self.stamp, &backup, self.digest)?;
+            let swap = ArchiveSwap::new(self.digest);
+            if let Err(error) = tmp.swap(
+                &candidate,
+                source,
+                &self.stamp,
+                &backup,
+                Prior::Archive(&swap),
+            ) {
+                if let Some(restored) = swap.restored.take() {
+                    record(&restored, None);
+                }
+                return Err(error);
+            }
             drop(original);
             let report = Report {
                 completed: self.targets.iter().map(|t| t.path.clone()).collect(),
@@ -399,7 +411,7 @@ impl UpdatePlan {
                 {
                     return Err(changed(source));
                 }
-                committed(&published.stamps[0], wanted);
+                record(&published.stamps[0], Some(wanted));
                 Ok(())
             })();
             if let Err(mut e) = confirmed {

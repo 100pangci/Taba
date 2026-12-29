@@ -28,10 +28,18 @@ pub(super) fn permissions(file: &File, path: &Path) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn preserve_mode(a: &Archive, candidate: &File) -> Result<()> {
-    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
     let original = open_snapshot(&a.path, &a.stamps[0])?;
-    permissions(&original, &a.path)?;
-    permissions(candidate, &a.path)?;
+    check_permissions(&original, candidate, &a.path)?;
+    candidate.set_permissions(original.metadata()?.permissions())?;
+    candidate.sync_all()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_permissions(original: &File, candidate: &File, path: &Path) -> Result<()> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    permissions(original, path)?;
+    permissions(candidate, path)?;
     let m = original.metadata()?;
     let after = candidate.metadata()?;
     let label = |file: &File| -> Result<Option<Vec<u8>>> {
@@ -49,17 +57,15 @@ pub(crate) fn preserve_mode(a: &Archive, candidate: &File) -> Result<()> {
             let e = std::io::Error::last_os_error();
             return match e.raw_os_error() {
                 Some(libc::ENODATA | libc::ENOTSUP) => Ok(None),
-                _ => Err(Error::io(e, &a.path)),
+                _ => Err(Error::io(e, path)),
             };
         }
         buf.truncate(n as usize);
         Ok(Some(buf))
     };
-    if m.gid() != after.gid() || label(&original)? != label(candidate)? {
-        return Err(Error::msg(Code::ReadOnly, "update.permissions").at(&a.path));
+    if m.gid() != after.gid() || label(original)? != label(candidate)? {
+        return Err(Error::msg(Code::ReadOnly, "update.permissions").at(path));
     }
-    candidate.set_permissions(m.permissions())?;
-    candidate.sync_all()?;
     Ok(())
 }
 

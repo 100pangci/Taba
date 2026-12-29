@@ -453,13 +453,24 @@ impl Snapshot {
             return Err(changed());
         }
         let mut published = None;
-        let mut report = plan.commit_checked(
+        let mut restored = None;
+        let result = plan.commit_checked(
             &a,
             true,
             c,
             || self.validate(c),
-            |s, h| published = Some((s.clone(), h)),
-        )?;
+            |s, h| match h {
+                Some(digest) => published = Some((s.clone(), digest)),
+                None => restored = Some(s.clone()),
+            },
+        );
+        if let Some(stamp) = restored {
+            // Keep the edit pending. Record only the proven rollback stamp,
+            // never a new version sampled after an arbitrary conflict.
+            copy.record.original = stamp;
+            save(&copy.folder.join(MANIFEST), &copy.record, &copy.revision)?;
+        }
+        let mut report = result?;
         let rebase = (|| -> Result<()> {
             let (version, digest) = published.ok_or_else(changed)?;
             let updated = list_chain(source, &place.chain, None, c)?;
@@ -538,7 +549,7 @@ impl Snapshot {
             // A process which still has the old document open for writing
             // must be able to finish. A read lease also covers in-place saves.
             let doc = isolated.copy.path();
-            let reader = DiscardLease::take(&doc, &self.version, libc::F_RDLCK)?;
+            let reader = FileLease::readers_only(&doc, &self.version)?;
             isolated.verify_discard(lock_id, c)?;
             guard.verify(other)?;
             reader.check()?;
@@ -575,47 +586,5 @@ pub(crate) fn isolate_private<T>(
             linux::publish_tree(&other, folder, guard, &parent).map_err(|_| bad().at(&other))?;
             Err(error)
         }
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) struct DiscardLease(fs::File, i32);
-
-#[cfg(target_os = "linux")]
-impl DiscardLease {
-    pub(crate) fn idle(path: &Path, expected: &Stamp) -> Result<Self> {
-        Self::take(path, expected, libc::F_WRLCK)
-    }
-    fn take(path: &Path, expected: &Stamp, kind: i32) -> Result<Self> {
-        use std::os::fd::AsRawFd;
-        let file = open_snapshot(path, expected)?;
-        let fd = file.as_raw_fd();
-        // Use a normally ignored notification on this single descriptor.
-        // Never modify process-wide signal handlers. Check lease breaks via
-        // F_GETLEASE instead. A writable open descriptor prevents acquisition.
-        // SAFETY: both commands take an integer argument and fd is live.
-        if unsafe {
-            libc::fcntl(fd, linux_raw_sys::general::F_SETSIG as i32, libc::SIGURG) != 0
-                || libc::fcntl(fd, libc::F_SETLEASE, kind) != 0
-        } {
-            return Err(Error::msg(Code::Conflict, "edit.writer"));
-        }
-        Ok(Self(file, kind))
-    }
-    pub(crate) fn check(&self) -> Result<()> {
-        use std::os::fd::AsRawFd;
-        // SAFETY: F_GETLEASE has no argument and the wrapper owns this fd.
-        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) } != self.1 {
-            return Err(Error::msg(Code::Conflict, "edit.writer"));
-        }
-        Ok(())
-    }
-}
-#[cfg(target_os = "linux")]
-impl Drop for DiscardLease {
-    fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: remove the lease while we still own its descriptor.
-        unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
     }
 }

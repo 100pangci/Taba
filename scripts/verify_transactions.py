@@ -72,6 +72,12 @@ def edits():
     for action in ('apply', 'discard'):
         run('edit', action, first['id'], '--sha256', first['sha256'], error='changed')
     assert archive.read_bytes() == before
+    if sys.platform == 'linux':
+        owner = archive.stat().st_ino
+        with archive.open('r+b'):
+            run('edit', 'apply', first['id'], '--sha256', current['sha256'], error='conflict')
+        assert archive.stat().st_ino == owner and archive.read_bytes() == before
+        assert run('edit', 'check', first['id'])['sha256'] == current['sha256']
     updated = run('edit', 'apply', first['id'], '--sha256', current['sha256'])
     assert not updated['changed']
     files[entry] = b'saved'

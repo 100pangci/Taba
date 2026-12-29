@@ -92,6 +92,49 @@ def edit(archive, layer):
         assert not Path(data['file']).parent.exists()
 
 
+def retry_after_rollback(archive):
+    original = archive.read_bytes()
+    state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
+    document = Path(state['file'])
+    document.write_bytes(b'retry this save')
+    current = call('edit', 'check', state['id'])
+    args = ('edit', 'apply', current['id'], '--sha256', current['sha256'])
+    identity = archive.stat().st_ino
+    with archive.open('r+b'):
+        call(*args, error={'changed', 'conflict'})
+    assert archive.stat().st_ino == identity and archive.read_bytes() == original
+    assert current['sha256'] == call('edit', 'check', state['id'])['sha256']
+    assert document.read_bytes() == b'retry this save'
+    if options.faults:
+        log = root / 'rollback'
+        process = sp.run(['strace', '-qq', '-o', log, '-e', 'trace=renameat2',
+                          '-e', 'inject=renameat2:error=EACCES:when=2', exe, *args, '--json'],
+                         env=env, cwd=root, input=b'', capture_output=True, timeout=15)
+        assert process.returncode and not process.stderr and b'(INJECTED)' in log.read_bytes()
+        assert json.loads(process.stdout)['error']['code'] == 'permission'
+        assert archive.stat().st_ino == identity and archive.read_bytes() == original
+        assert call('edit', 'check', state['id'])['sha256'] == current['sha256']
+    applied = call(*args)
+    assert not applied['changed']
+    with zipfile.ZipFile(archive) as inner:
+        assert inner.testzip() is None and inner.namelist().count('a/doc.txt') == 1
+        assert inner.read('a/doc.txt') == b'retry this save'
+    call('edit', 'discard', applied['id'], '--sha256', applied['sha256'])
+    # A different process changing only ctime has no rollback proof.
+    state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
+    Path(state['file']).write_bytes(b'not approved yet')
+    latest = call('edit', 'check', state['id'])
+    version = archive.stat()
+    before = archive.read_bytes()
+    time.sleep(.01)
+    os.utime(archive, ns=(version.st_atime_ns, version.st_mtime_ns))
+    assert archive.stat().st_ctime_ns != version.st_ctime_ns
+    call('edit', 'apply', state['id'], '--sha256', latest['sha256'], error={'changed'})
+    assert archive.read_bytes() == before and Path(state['file']).read_bytes() == b'not approved yet'
+    call('edit', 'discard', state['id'], '--sha256', latest['sha256'])
+    print('Retry after verified rollback only, external metadata-only change rejected OK')
+
+
 def discard_race(archive, delayed):
     state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
     document = Path(state['file'])
@@ -222,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     call('create', nested, plain)
     edit(plain, False)
     edit(nested, True)
+    retry_after_rollback(plain)
     if options.faults:
         for delay in ('unlinkat', 'renameat2'):
             discard_race(plain, delay)

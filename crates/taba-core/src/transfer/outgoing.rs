@@ -155,7 +155,7 @@ fn reap(folder: &Path, record: &Record, age: Duration, c: &Control) -> Result<bo
         // Do not even move the directory out from under an active consumer.
         // Check before deleting any member of a multi-file offer.
         if !*dir {
-            edit::DiscardLease::idle(path, expected)?.check()?;
+            FileLease::idle(path, expected)?.check()?;
         }
     }
     let clean = |isolated: &Path| -> Result<()> {
@@ -171,7 +171,7 @@ fn reap(folder: &Path, record: &Record, age: Duration, c: &Control) -> Result<bo
             let idle = if dir {
                 None
             } else {
-                Some(edit::DiscardLease::idle(&p, &expected)?)
+                Some(FileLease::idle(&p, &expected)?)
             };
             #[cfg(target_os = "linux")]
             if let Some(lease) = &idle {

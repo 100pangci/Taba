@@ -567,12 +567,59 @@ pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result
                     e
                 }
             })?;
-            tmp.swap(&new, &target, before, &saved, digest)?;
+            tmp.swap(&new, &target, before, &saved, Prior::File(digest))?;
         } else {
             tmp.publish(&new, &target)?;
         }
         Ok(())
     })
+}
+
+/// Protect the last link to a file before discarding an edit, transfer or
+/// displaced archive. An advisory flock alone cannot detect an open writer.
+#[cfg(target_os = "linux")]
+pub(crate) struct FileLease(fs::File, i32);
+
+#[cfg(target_os = "linux")]
+impl FileLease {
+    pub(crate) fn idle(path: &Path, expected: &Stamp) -> Result<Self> {
+        Self::take(path, expected, libc::F_WRLCK)
+    }
+    pub(crate) fn readers_only(path: &Path, expected: &Stamp) -> Result<Self> {
+        Self::take(path, expected, libc::F_RDLCK)
+    }
+    fn take(path: &Path, expected: &Stamp, kind: i32) -> Result<Self> {
+        use std::os::fd::AsRawFd;
+        let file = open_snapshot(path, expected)?;
+        let fd = file.as_raw_fd();
+        // Use a normally ignored notification on this single descriptor.
+        // Never modify process-wide signal handlers. Check lease breaks via
+        // F_GETLEASE instead. A writable open descriptor prevents acquisition.
+        // SAFETY: both commands take an integer argument and fd is live.
+        if unsafe {
+            libc::fcntl(fd, linux_raw_sys::general::F_SETSIG as i32, libc::SIGURG) != 0
+                || libc::fcntl(fd, libc::F_SETLEASE, kind) != 0
+        } {
+            return Err(Error::msg(Code::Conflict, "edit.writer"));
+        }
+        Ok(Self(file, kind))
+    }
+    pub(crate) fn check(&self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: F_GETLEASE has no argument and the wrapper owns this fd.
+        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) } != self.1 {
+            return Err(Error::msg(Code::Conflict, "edit.writer"));
+        }
+        Ok(())
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for FileLease {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: remove the lease while we still own its descriptor.
+        unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+    }
 }
 
 // 所有目录逐层以 O_NOFOLLOW 打开。创建、提交与清理只使用目录描述符和单个文件名。
@@ -803,11 +850,41 @@ pub(crate) mod linux {
         pub before: &'a Stamp,
         pub saved: &'a Path,
         pub rolled_back: &'a mut Option<Stamp>,
-        pub digest: [u8; 32],
+        pub prior: Prior<'a>,
         pub lease: &'a File,
     }
 
     impl Swap<'_> {
+        // Both renames change ctime. Compare the rest of the version and
+        // inspect the contents using the handle locked before EXCHANGE.
+        fn checked_original(
+            &self,
+            path: &Path,
+            prior: &Metadata,
+            candidate: &File,
+        ) -> Result<Stamp> {
+            use std::os::unix::fs::MetadataExt;
+            let current = stamp(path)?;
+            let mut version = current.clone();
+            version.changed = self.before.changed;
+            let meta = self.lease.metadata()?;
+            if version != *self.before
+                || meta.nlink() != 1
+                || meta.uid() != prior.uid()
+                || meta.gid() != prior.gid()
+                || meta.mode() != prior.mode()
+                || crate::extract::hash_open(self.lease, &Control::default())?
+                    != self.prior.digest()
+                || stamp(path)? != current
+            {
+                return Err(Error::conflict(path));
+            }
+            if matches!(self.prior, Prior::Archive(_)) {
+                update::check_permissions(self.lease, candidate, path)?;
+            }
+            Ok(current)
+        }
+
         fn exchange(
             self,
             a: &DirGuard,
@@ -842,28 +919,34 @@ pub(crate) mod linux {
                 displaced = self.saved;
                 target_dir.sync_all()?;
 
-                // An uncooperative writer can save in place, restoring mtime
-                // between the last stat and EXCHANGE. Both renames change ctime,
-                // so check the bytes on the locked original handle, not by name.
-                let backup = stamp(displaced)?;
-                let mut version = backup.clone();
-                version.changed = expected.changed;
-                let meta = self.lease.metadata()?;
-                if version != *expected
-                    || meta.nlink() != 1
-                    || meta.uid() != prior.uid()
-                    || meta.gid() != prior.gid()
-                    || meta.mode() != prior.mode()
-                    || crate::extract::hash_open(self.lease, &Control::default())? != self.digest
-                    || stamp(displaced)? != backup
-                {
-                    return Err(Error::conflict(to));
-                }
+                // An open writer could finish a save *after* our last hash.
+                // Take the read lease on the displaced inode, not the new path.
+                let readers = if matches!(self.prior, Prior::Archive(_)) {
+                    let backup = stamp(displaced)?;
+                    Some(
+                        FileLease::readers_only(displaced, &backup)
+                            .map_err(|_| Error::conflict(to))?,
+                    )
+                } else {
+                    None
+                };
+                let backup = self
+                    .checked_original(displaced, &prior, origin)
+                    .map_err(|e| {
+                        if matches!(e.code, Code::ReadOnly | Code::Conflict) {
+                            Error::conflict(to)
+                        } else {
+                            e.at(to)
+                        }
+                    })?;
                 b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
                 let mut current = stamp(to)?;
                 current.changed = staged.changed;
                 if current != staged {
                     return Err(Error::conflict(to));
+                }
+                if let Some(ref readers) = readers {
+                    readers.check().map_err(|_| Error::conflict(to))?;
                 }
                 Ok(backup)
             })();
@@ -890,6 +973,12 @@ pub(crate) mod linux {
                     let returned = stamp(from)?;
                     if returned.id == staged.id {
                         *self.rolled_back = Some(returned);
+                        if let Prior::Archive(swap) = self.prior {
+                            // Preserve the original error if proof fails. A
+                            // retry always reopens and rechecks this stamp.
+                            let proof = self.checked_original(to, &prior, origin);
+                            swap.restored.set(proof.ok());
+                        }
                     }
                 }
             }

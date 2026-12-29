@@ -196,8 +196,8 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         verify_retained(&cloned, &updated, &keep, tmp.path(), c)?;
         c.begin("stage.original", None)?;
         a.check_source()?;
-        // Re-hash the original on a handle that denies in-place changes and
-        // hold it through the same-volume swap; do not re-open an unlocked path.
+        // Keep the verified object open through publication. On Linux the
+        // exchange rechecks bytes and writers on the displaced inode.
         let original = read_for_replacement(source, stamps)?;
         if hash_open(&original, c)? != digest {
             return Err(Error::msg(Code::Changed, "modify.checksum").at(source));
@@ -206,7 +206,13 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
         _guard.verify(dir)?;
         c.commit()?;
         let saved = tmp.path().join(format!("restore.{suffix}"));
-        tmp.swap(&new, source, stamps, &saved, digest)?;
+        tmp.swap(
+            &new,
+            source,
+            stamps,
+            &saved,
+            Prior::Archive(&ArchiveSwap::new(digest)),
+        )?;
         drop(original);
         Ok(Report {
             completed: req

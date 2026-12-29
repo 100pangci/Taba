@@ -335,9 +335,9 @@ impl Stage {
         to: &Path,
         before: &Stamp,
         saved: &Path,
-        digest: [u8; 32],
+        prior: Prior<'_>,
     ) -> Result<()> {
-        let apply = || self.swap_inner(from, to, before, saved, digest);
+        let apply = || self.swap_inner(from, to, before, saved, prior);
         #[cfg(target_os = "linux")]
         {
             crate::queue::journal::deliver(from, to, apply)
@@ -353,7 +353,7 @@ impl Stage {
         to: &Path,
         before: &Stamp,
         saved: &Path,
-        digest: [u8; 32],
+        prior: Prior<'_>,
     ) -> Result<()> {
         self.leaf(saved)?;
         if existing(saved)?.is_some() {
@@ -372,7 +372,7 @@ impl Stage {
             to,
             before,
             saved,
-            digest,
+            prior,
             #[cfg(target_os = "linux")]
             &verified,
             #[cfg(target_os = "linux")]
@@ -570,7 +570,7 @@ mod tests {
                 &dest,
                 &before,
                 &backup,
-                crate::extract::hash(&dest, &Control::default())?,
+                Prior::File(crate::extract::hash(&dest, &Control::default())?),
             )?;
             Ok(Report::default())
         })
@@ -598,7 +598,7 @@ mod tests {
                 &dest,
                 &before,
                 &stage.path().join("saved"),
-                digest,
+                Prior::File(digest),
             )?;
             other.write_all(b"late change")?;
             other.sync_all()?;

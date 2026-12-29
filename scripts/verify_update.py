@@ -158,12 +158,12 @@ def final_window(base, original, edit, args):
     external = archive([('data', b'new')])
     assert len(external) == len(original) and external != original
     before = digest(edit)
-    for case in ('write', 'replace', 'chmod', 'open-descriptor', 'both'):
+    for case in ('metadata', 'write', 'replace', 'chmod', 'open-descriptor', 'both'):
         prior = base.stat()
         expected_ino = prior.st_ino
         swap_first = case in ('open-descriptor', 'both')
         when = 2 if swap_first else 1
-        with base.open('r+b') as other:
+        with base.open('rb' if case == 'metadata' else 'r+b') as other:
             with sp.Popen(['strace', '-qq', '-o', os.devnull, '-e',
                            f'inject=renameat2:delay_enter=1300ms:when={when}',
                            exe, *args, '--json'], cwd=root, env=env, stdin=sp.DEVNULL,
@@ -184,6 +184,8 @@ def final_window(base, original, edit, args):
                     replacement.write_bytes(external)
                     expected_ino = replacement.stat().st_ino
                     replacement.replace(base)
+                elif case == 'metadata':
+                    os.setxattr(other.fileno(), 'user.important', b'keep')
                 elif case == 'chmod':
                     os.fchmod(other.fileno(), 0o400)
                 else:
@@ -210,13 +212,40 @@ def final_window(base, original, edit, args):
                     stage.rename(root / 'preserved')
                 else:
                     assert base.stat().st_ino == expected_ino and not list(root.glob('.taba-*'))
-                    if case == 'chmod':
+                    if case == 'metadata':
+                        assert base.read_bytes() == original
+                        assert os.getxattr(base, 'user.important') == b'keep'
+                        os.removexattr(base, 'user.important')
+                    elif case == 'chmod':
                         assert base.read_bytes() == original and stat.S_IMODE(base.stat().st_mode) == 0o400
                         base.chmod(stat.S_IMODE(prior.st_mode))
                     else:
                         assert base.read_bytes() == external, 'late external edit was overwritten'
         base.write_bytes(original)
         print('final exchange:', case, 'external bytes and edit retained')
+
+
+def late_writer(base, original, edit, args):
+    before = digest(edit)
+    inode = base.stat().st_ino
+    with base.open('r+b') as outside:
+        run(*args, error={'conflict', 'changed'})
+        assert base.read_bytes() == original and base.stat().st_ino == inode
+        outside.seek(0, os.SEEK_END)
+        outside.write(b'late')
+        outside.flush()
+        assert base.read_bytes() == original + b'late'
+    assert digest(edit) == before and not list(root.glob('.taba-*'))
+    base.write_bytes(original)
+    # Readers must retain valid access to the old version without preventing a save.
+    with base.open('rb') as reader:
+        run(*args)
+        assert reader.read() == original and base.stat().st_ino != inode
+    assert not list(root.glob('.taba-*'))
+    with zipfile.ZipFile(base) as z:
+        assert z.read('data') == edit.read_bytes()
+    base.write_bytes(original)
+    print('Open writer retained by original name, open reader keeps previous data OK')
 
 
 def faults():
@@ -236,6 +265,7 @@ def faults():
         assert digest(edit) == before and not list(root.glob('.taba-*'))
     print('ENOSPC while staging and EACCES at rename, input and archive unchanged OK')
     final_window(base, original, edit, args)
+    late_writer(base, original, edit, args)
     edit.write_bytes(os.urandom(4*2**20))
     before = digest(edit)
     for sig in [signal.SIGINT, signal.SIGKILL]:

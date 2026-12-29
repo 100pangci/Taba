@@ -323,7 +323,14 @@ pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
         if file.metadata()?.permissions().readonly() {
             return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
-        file
+        // A read lease on an exchanged archive must exclude every writable
+        // descriptor, including our own. Pin a read-only view after confirming
+        // write permission, without following a replacement name.
+        let read = linux::open(to, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        if file_identity(&file, to)? != file_identity(&read, to)? {
+            return Err(Error::conflict(to));
+        }
+        read
     };
     #[cfg(not(target_os = "linux"))]
     let file = {
@@ -344,12 +351,42 @@ pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
     }
     Ok(file)
 }
+/// A verified rollback can change ctime even when it returns the exact
+/// original. Only the exchange that proved this may authorize a retry.
+pub(crate) struct ArchiveSwap {
+    digest: [u8; 32],
+    pub restored: std::cell::Cell<Option<Stamp>>,
+}
+
+impl ArchiveSwap {
+    pub(crate) fn new(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            restored: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Prior<'a> {
+    File([u8; 32]),
+    Archive(&'a ArchiveSwap),
+}
+
+impl Prior<'_> {
+    pub(crate) fn digest(self) -> [u8; 32] {
+        match self {
+            Self::File(digest) => digest,
+            Self::Archive(swap) => swap.digest,
+        }
+    }
+}
 pub(crate) fn replace(
     from: &Path,
     to: &Path,
     before: &Stamp,
     saved: &Path,
-    digest: [u8; 32],
+    prior: Prior<'_>,
     #[cfg(target_os = "linux")] verified: &File,
     #[cfg(target_os = "linux")] rolled_back: &mut Option<Stamp>,
 ) -> Result<Stamp> {
@@ -364,7 +401,7 @@ pub(crate) fn replace(
         use crate::paths::win_path as wide;
         use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
-        if hash_open(&lease, &Control::default())? != digest || stamp(to)? != *before {
+        if hash_open(&lease, &Control::default())? != prior.digest() || stamp(to)? != *before {
             return Err(Error::conflict(to));
         }
         if unsafe {
@@ -396,7 +433,7 @@ pub(crate) fn replace(
             before,
             saved,
             rolled_back,
-            digest,
+            prior,
             lease: &lease,
         };
         linux::publish(from, to, verified, Some(old), None)?.ok_or_else(|| Error::conflict(to))
@@ -784,7 +821,7 @@ pub fn extract(
                         let temp = stage.path().join(d.id.unwrap().to_string());
                         if let Some(old) = &d.old {
                             let digest = source_digest(&d.out, old, c)?;
-                            stage.swap(&temp, &d.out, old, &backup, digest)?;
+                            stage.swap(&temp, &d.out, old, &backup, Prior::File(digest))?;
                         } else {
                             stage.publish_to(&temp, &d.out, Some(&_parents))?;
                         }
