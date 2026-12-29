@@ -28,7 +28,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     if live:
         scenario='141'
         if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
-    if scenario=='recovery':
+    if scenario=='icon-theme':
+        for i in range(55):
+            if i%7==0:(work/f'folder{i:02d}').mkdir()
+            else:(work/(f'note{i:02d}.'+('txt' if i%3==1 else 'tabafallback'))).write_bytes(b'test')
+    elif scenario=='recovery':
         import runpy
         verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](work, out)
     elif scenario=='202':
@@ -253,6 +257,9 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         config=root/'cfg/taba/settings.json'
         config.parent.mkdir(exist_ok=True,parents=True)
         config.write_text(json.dumps({'language':'zh-CN','theme':'light'}))
+        if scenario=='icon-theme':
+            icon_config = root/'cfg/kdeglobals'
+            icon_config.write_text('[Icons]\nTheme=breeze\n')
         if scenario=='101':
             # KDE 的 KIO 需要独立会话总线，避免借用现有桌面的选择器进程。
             bus=sp.Popen(['dbus-daemon','--session','--nofork','--print-address=1'],stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
@@ -1271,6 +1278,61 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if choice==4:checks.append('four_layouts')
             if mouse:click(793,422)
             else:key('Escape')
+        elif scenario=='icon-theme':
+            import hashlib, re
+            def pixels():
+                time.sleep(.22)
+                return hashlib.sha256(window.get_image(20,184,68,373,X.ZPixmap,0xffffffff).data).hexdigest()
+            def icon_state():
+                lines=trace.read_text(errors='replace').splitlines()
+                last=next(line for line in reversed(lines) if line.startswith('TABA_UI layout '))
+                return {k:int(v) for k,v in re.findall(r'(top|cursor|cached|pending|loaded|system)=(\d+)',last)}
+            def stable_icons():
+                for _ in range(90):
+                    state=icon_state()
+                    if state['pending']==0 and 0<state['loaded']<state['cached']<=128:return state
+                    time.sleep(.05)
+                raise RuntimeError('Cache did not settle with a hit and a miss')
+            def change(theme):
+                tmp=icon_config.with_suffix('.next')
+                tmp.write_text('[Icons]\nTheme='+theme+'\n')
+                tmp.replace(icon_config)
+            key('Page_Down','space')
+            wait_frame('marked=1')
+            base=stable_icons()
+            assert base['top']>0
+            initial=pixels()
+            capture('before')
+            for theme in ['Papirus','breeze-dark','Papirus']:
+                change(theme)
+            for _ in range(24):
+                if pixels()!=initial and icon_state()['pending']==0:break
+            else:raise RuntimeError('Same icon pixels after atomic theme replacement')
+            after=stable_icons()
+            assert after['system'] == base['system'] + 1
+            def invalidations(state):
+                return sum(f"cached=0 pending=3 loaded=0 system={state['system']} " in line
+                           for line in trace.read_text(errors='replace').splitlines())
+            assert invalidations(after) >= 1
+            before_app = invalidations(after)
+            assert all(after[k]==base[k] for k in ('top','cursor'))
+            wait_frame('marked=1','dark=false')
+            capture('after')
+            key('F11')
+            wait_frame('marked=1','dark=true')
+            assert stable_icons()['system']==after['system']
+            assert invalidations(after)>before_app
+            icon_config.unlink()
+            for _ in range(60):
+                if icon_state()['system']>after['system']:break
+                time.sleep(.05)
+            else:raise RuntimeError('Missing theme was not detected')
+            final=stable_icons()
+            assert invalidations(final)>=1
+            wait_frame('marked=1','dark=true')
+            assert all(final[k]==base[k] for k in ('top','cursor'))
+            capture('fallback')
+            checks=dict(before=base,after=after,missing=final,changed_pixels=True)
         elif scenario=='appearance':
             import zipfile,hashlib
             if not mixed:raise RuntimeError('外观测试需要 mixed 输入')

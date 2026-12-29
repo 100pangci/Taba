@@ -487,7 +487,8 @@ impl Render for Desktop {
             self.title = title;
         }
         self.scene = Scene::build(&mut self.ui, w, h);
-        self.file_icons.prepare(&self.scene, self.theme, self.scale);
+        self.file_icons
+            .prepare(&self.scene, self.theme, self.scale, window);
         if std::env::var_os("TABA_UI_PROBE").is_some() {
             let (cached, pending, loaded) = self.file_icons.stats();
             let mut menu = String::new();
@@ -518,11 +519,12 @@ impl Render for Desktop {
             }
             // Use only stable identifiers and counts. Never log text, paths or input.
             eprintln!(
-                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} buttons={buttons} entries={menu}",
+                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} system={} buttons={buttons} entries={menu}",
                 window.scale_factor(),
                 self.ui.browser.count(),
                 self.ui.browser.pos.cursor,
-                self.ui.browser.pos.top
+                self.ui.browser.pos.top,
+                self.file_icons.system_revision()
             );
         }
         if !self.ui.is_loading()

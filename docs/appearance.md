@@ -26,7 +26,7 @@ Cmd::Extract => include_str!("../resources/fluent/ic_fluent_arrow_download_16_re
 
 如需新 SVG，按 `crates/taba-desktop/resources/fluent/manifest.json` 固定的 [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons/tree/acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331) 提交取原始文件。在清单的 `files` 中用仓库相对路径作键，分别填写上游大小写准确的 `path` 和文件原始字节的 `sha256`。核对 `third-party/FLUENT-ICONS.txt`。只提交被引用的 SVG，不提交生成的位图、图集或整套图标库。
 
-文件类型图标在独立线程按目录标记或受限扩展名查询。Linux 读取系统 MIME 映射与系统图标目录中的主题，Windows 使用虚拟文件属性。缓存以类型、主题和物理尺寸为键，最多保留 128 项，包括未命中项。绘制时从当前行重新取键，未命中或待加载时直接使用内置图标。不得为图标查找传递包内路径、运行文件或解压内容。
+文件类型图标在独立线程按目录标记或受限扩展名查询。Linux 读取系统 MIME 映射与系统图标目录中的主题，Windows 使用虚拟文件属性。Linux 图标线程约每 240 毫秒检查一次私有 XDG 或 KDE 配置目录下的 `kdeglobals` 文件身份和修改时间，连续两次观察稳定后只重读发生变化的文件。系统图标主题、应用明暗和缩放分别参与缓存失效。系统主题变化时无需重启，旧图片和未命中记录一并释放。缓存以代次、类型、主题和物理尺寸为键，最多保留 128 项，包括未命中项。绘制时从当前行重新取键，未命中或待加载时直接使用内置图标。不得为图标查找传递包内路径、运行文件或解压内容。
 
 ## 新增主题
 
