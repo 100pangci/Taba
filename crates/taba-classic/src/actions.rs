@@ -4,9 +4,9 @@ use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 const FORMATS: [Format; 3] = [Format::Zip, Format::Seven, Format::Rar];
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 const FORMATS: [Format; 2] = [Format::Zip, Format::Seven];
 pub(super) fn levels(format: Format) -> &'static [Level] {
     if format == Format::Rar {
@@ -999,7 +999,7 @@ impl Ui {
             | (Sheet::ConfirmOverwrite, Button::Overwrite) => {
                 let op = self.form_operation()?;
                 // 设置页的缓存可能已过期。提交前重新检查，失败时保留表单。
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 if let Operation::Create(_, _, options) = &op
                     && options.format == Format::Rar
                 {
@@ -1217,7 +1217,7 @@ impl Ui {
         self.message = format!("已提交后台任务 #{id}  ·  F8 管理");
     }
     pub(crate) fn rar_status(&mut self) -> String {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if self.rar_probe.is_none() {
                 self.rar_probe = Some(taba_core::rar::probe());
@@ -1225,13 +1225,13 @@ impl Ui {
             let value = self.rar_probe.as_ref().unwrap();
             engine_probe_text(value)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
-            "RAR 建包仅支持在 Linux 上使用已安装的 rar 引擎。".into()
+            "RAR 建包仅支持在 Linux / Windows 上使用已安装的 rar 引擎。".into()
         }
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn engine_probe_text(value: &serde_json::Value) -> String {
     if let Some(s) = value.as_str() {
         return format!("RAR 引擎：{s}");

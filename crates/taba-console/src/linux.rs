@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::{Duration, Instant};
 #[derive(Args)]
 pub struct Jobs {
@@ -43,12 +43,6 @@ pub struct Batch {
     dry_run: bool,
     #[command(flatten)]
     common: Common,
-}
-pub(super) fn extra(v: Value) -> Response {
-    Response {
-        data: Payload::Extra(v),
-        partial: false,
-    }
 }
 pub(super) fn accept(plans: Vec<queue::Plan>, common: &Common) -> Result<Response> {
     let secret = password(common.password_stdin)?;

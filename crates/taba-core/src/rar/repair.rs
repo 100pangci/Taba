@@ -36,6 +36,9 @@ pub fn repair(source: &Path, output: &Path, c: &Control) -> Result<Report> {
         ));
     }
     let engine = locate(false)?;
+    if !engine.features.repair {
+        return Err(Error::new(Code::Unsupported, "RAR 工具未声明修复能力"));
+    }
     Stage::write(dir, |stage| {
         c.stage("复制待修复归档", Some(before.size))?;
         let copy = stage.path().join("source.rar");

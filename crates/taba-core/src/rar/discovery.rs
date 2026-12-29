@@ -52,6 +52,7 @@ pub(super) struct Features {
     pub volumes: bool,
     pub headers: bool,
     pub password: bool,
+    pub repair: bool,
 }
 
 static CACHE: Mutex<Option<(Identity, Features)>> = Mutex::new(None);
@@ -68,11 +69,9 @@ impl Engine {
     /// 引擎程序在探测之后被替换时立即停止，不再执行。
     pub(super) fn unchanged(&self) -> Result<()> {
         if identity(&self.file)? != self.identity {
-            return Err(Error::new(
-                Code::Changed,
-                "RAR 程序在探测之后发生变化，已停止执行",
-            )
-            .at(&self.path));
+            return Err(
+                Error::new(Code::Changed, "RAR 程序在探测之后发生变化，已停止执行").at(&self.path),
+            );
         }
         Ok(())
     }
@@ -117,7 +116,12 @@ fn system_dirs() -> Vec<PathBuf> {
 /// Windows 上自动探测只接受受管理员管理的安装目录。
 #[cfg(windows)]
 fn trusted_root(path: &Path) -> bool {
-    for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"] {
+    for key in [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "SystemRoot",
+    ] {
         let Some(base) = env::var_os(key) else {
             continue;
         };
@@ -222,9 +226,7 @@ fn trusted(path: &Path, _explicit: bool) -> Result<(PathBuf, File)> {
 fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::*;
-    let reject = |message: &str| {
-        Error::new(Code::UnsafePath, message).at(path)
-    };
+    let reject = |message: &str| Error::new(Code::UnsafePath, message).at(path);
     if !path.is_absolute() {
         return Err(reject("需要 RAR 程序的系统绝对路径"));
     }
@@ -237,7 +239,7 @@ fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
             "自动探测只接受受管理员管理的安装目录，请在设置中选择同一程序的绝对路径",
         ));
     }
-    let (_, stamp) = crate::stamped_metadata(path).map_err(|e| Error::io(e, path))?;
+    let (_, stamp) = crate::stamped_metadata(path)?;
     let file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -325,15 +327,17 @@ fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
     }
     let mut child = cmd.spawn().map_err(|e| Error::io(e, program))?;
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    for stream in [child.stdout.take(), child.stderr.take()].into_iter().flatten() {
-        let tx = tx.clone();
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let mut stream = stream;
-            let _ = stream.read_to_end(&mut buf);
-            let _ = tx.send(buf);
-        });
+    fn collect<T: Read + Send + 'static>(stream: Option<T>, tx: std::sync::mpsc::Sender<Vec<u8>>) {
+        if let Some(mut stream) = stream {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stream.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            });
+        }
     }
+    collect(child.stdout.take(), tx.clone());
+    collect(child.stderr.take(), tx.clone());
     drop(tx);
     let start = Instant::now();
     let mut data = Vec::new();
@@ -398,6 +402,7 @@ fn parse(help: &str) -> Result<Features> {
         recovery: has("rr"),
         headers: has("hp"),
         password: has("p"),
+        repair: has("r"),
         volumes: help.lines().any(|l| l.trim_start().starts_with("v<")),
     })
 }
@@ -412,6 +417,7 @@ fn inspect(file: &File, program: &Path, force: bool) -> Result<Features> {
         return Ok(f.clone());
     }
     *cache = None;
+    #[allow(unused_mut)]
     let mut builder = tempfile::Builder::new();
     #[cfg(target_os = "linux")]
     {
@@ -457,7 +463,6 @@ pub(super) fn program_path(file: &File, path: &Path) -> PathBuf {
         path.to_owned()
     }
 }
-
 
 pub(super) fn locate(force: bool) -> Result<Engine> {
     let mut problem = None;
@@ -512,7 +517,7 @@ pub fn probe() -> Value {
     match locate(true) {
         Ok(e) => {
             let f = e.features;
-            json!({"path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"delete":false})
+            json!({"path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"delete":false})
         }
         Err(e) => {
             json!({"available":false,"create":false,"official":false,"error":e.code,"message":e.message})

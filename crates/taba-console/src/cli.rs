@@ -51,7 +51,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     #[command(about = "检查本机归档引擎", after_help = "示例：taba engines --json")]
     Engines {
         #[arg(long)]
@@ -189,7 +189,7 @@ fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Payload {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     Extra(serde_json::Value),
     Help {
         text: String,
@@ -225,6 +225,13 @@ fn written(r: Report) -> Response {
         data: Payload::Write(r),
     }
 }
+#[cfg(any(windows, target_os = "linux"))]
+fn extra(v: serde_json::Value) -> Response {
+    Response {
+        data: Payload::Extra(v),
+        partial: false,
+    }
+}
 impl Document<'_> {
     fn write_json(&self, w: &mut impl Write) -> io::Result<()> {
         serde_json::to_writer(&mut *w, self).map_err(io::Error::other)?;
@@ -235,7 +242,7 @@ impl Document<'_> {
             writeln!(w, "{}", safe_text(&e.to_string()))?;
         }
         match &self.data {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             Some(Payload::Extra(v)) => writeln!(w, "{v:#}")?,
             Some(Payload::Help { text }) => writeln!(w, "{text}")?,
             Some(Payload::List(a)) => {
@@ -357,7 +364,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
     match cmd {
         #[cfg(feature = "tui")]
         Command::Tui { .. } => unreachable!(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         Command::Engines { .. } => Ok(extra(
             serde_json::json!({"rar":rar::probe(),"seven_zip":seven_probe()}),
         )),

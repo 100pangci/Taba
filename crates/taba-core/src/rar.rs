@@ -17,8 +17,8 @@ mod inputs;
 mod repair;
 mod runner;
 pub use discovery::probe;
-pub use repair::repair;
 use discovery::{Engine, locate};
+pub use repair::repair;
 use runner::Process;
 
 /// 引擎的运行环境。当前目录与暂存锚点在两平台上表示不同。
@@ -93,9 +93,7 @@ fn stage_dir(stage: &Stage) -> Result<PathBuf> {
     {
         let meta = fs::symlink_metadata(stage.path()).map_err(|e| Error::io(e, stage.path()))?;
         if !meta.is_dir() || reparse(&meta) {
-            return Err(
-                Error::new(Code::Changed, "暂存目录发生变化，已停止交付").at(stage.path()),
-            );
+            return Err(Error::new(Code::Changed, "暂存目录发生变化，已停止交付").at(stage.path()));
         }
         Ok(stage.path().to_path_buf())
     }
@@ -279,7 +277,9 @@ impl Engine {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+            use windows_sys::Win32::System::Threading::{
+                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+            };
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
             cmd.env("USERPROFILE", &roots.stage);
             cmd.env("TEMP", &roots.stage);
@@ -504,6 +504,7 @@ fn compress(
     Ok(parts)
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn selected_path() -> Result<PathBuf> {
     Ok(locate(false)?.path)
 }
@@ -519,7 +520,7 @@ pub struct Verification {
     pub format: Format,
 }
 
-/// 用官方 RAR 引擎测试归档。分卷组只测试首卷，引擎会自行读取后续卷。
+/// 用官方 RAR 引擎测试归档。首卷连同后续卷按原名复制进暂存，引擎只接触暂存副本。
 pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verification> {
     let engine = locate(false)?;
     let parts = crate::volumes(path, c)?;
@@ -527,15 +528,57 @@ pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verifi
         .first()
         .cloned()
         .ok_or_else(|| Error::new(Code::NotFound, "找不到可测试的归档").at(path))?;
-    let stage = Stage::scratch(&crate::nearest(first.parent().unwrap_or(path))?, |work| {
+    let dir = first
+        .parent()
+        .ok_or_else(|| Error::invalid("缺少压缩包所在目录"))?;
+    let size = parts.iter().try_fold(65536u64, |s, p| {
+        fs::metadata(p)
+            .map(|m| s.saturating_add(m.len()))
+            .map_err(|e| Error::io(e, p))
+    })?;
+    check_space(dir, size)?;
+    let _guard = DirGuard::take(dir, false)?;
+    let details = Stage::scratch(dir, |work| {
+        // 引擎在暂存副本上运行，不直接打开用户目录里的分卷。
+        c.stage("复制待测卷组", Some(size))?;
+        let mut buffer = vec![0u8; 256 * 1024];
+        let mut names = Vec::with_capacity(parts.len());
+        for part in &parts {
+            c.check()?;
+            let before = stamp(part)?;
+            let copy = work.path().join(part.file_name().unwrap());
+            let mut source = File::open(part).map_err(|e| Error::io(e, part))?;
+            if file_identity(&source, part)? != before.id || !source.metadata()?.is_file() {
+                return Err(Error::new(Code::Changed, "待测卷已变化").at(part));
+            }
+            let mut dest = work.create(&copy)?;
+            let mut done = 0u64;
+            loop {
+                c.check()?;
+                let n = source.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                dest.write_all(&buffer[..n])?;
+                done = done.saturating_add(n as u64);
+                c.update(|p| p.done += n as u64)?;
+            }
+            dest.sync_all()?;
+            drop(dest);
+            if done == 0 || stamp(part)? != before {
+                return Err(Error::new(Code::Changed, "复制后卷组不符").at(part));
+            }
+            names.push(copy.file_name().unwrap().to_owned());
+        }
+        let name = names[0].clone();
         let roots = Roots::at(work)?;
+        let secret = password.map(|p| Secret::new(p.to_owned()));
         let mut cmd = engine.command("t", &roots);
         cmd.arg("-idq");
         if password.is_some() {
             cmd.arg("-p");
         }
-        cmd.arg("--").arg(first.file_name().unwrap());
-        let secret = password.map(|p| Secret::new(p.to_owned()));
+        cmd.arg("--").arg(&name);
         engine.run(cmd, secret.as_ref(), work, c, false)?;
 
         let roots = Roots::at(work)?;
@@ -544,12 +587,12 @@ pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verifi
         if password.is_some() {
             cmd.arg("-p");
         }
-        cmd.arg("--").arg(first.file_name().unwrap());
+        cmd.arg("--").arg(&name);
         let info = engine.run(cmd, secret.as_ref(), work, c, false)?;
         let flags = details(&String::from_utf8_lossy(&info))?;
         Ok(flags)
     })?;
-    let format = if stage.contains("RAR 5") {
+    let format = if details.contains("RAR 5") {
         Format::Rar5
     } else {
         Format::Rar

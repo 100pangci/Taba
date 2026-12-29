@@ -1,8 +1,9 @@
 //! RAR 引擎子进程。两平台只在启动、暂停与终止上不同，
 //! 其余行为（口令管道、退出码含义、进度采样）保持一致。
 use super::*;
+use std::process::{Child, Command, ExitStatus};
+#[cfg(target_os = "linux")]
 use std::{
-    process::{Child, Command, ExitStatus},
     thread,
     time::{Duration, Instant},
 };
@@ -19,7 +20,18 @@ impl Process {
     pub fn spawn(mut cmd: Command, path: &Path) -> Result<Self> {
         let child = cmd.spawn().map_err(|e| Error::io(e, path))?;
         #[cfg(windows)]
-        let job = Job::attach(&child);
+        let job = match Job::attach(&child) {
+            Some(job) => Some(job),
+            None => {
+                let mut child = child;
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::new(
+                    Code::Unsupported,
+                    "无法将 RAR 引擎纳入受控作业，已阻止启动",
+                ));
+            }
+        };
         Ok(Self {
             child: Some(child),
             #[cfg(windows)]
@@ -36,9 +48,7 @@ impl Process {
         let Some(child) = self.child.as_mut() else {
             return Ok(None);
         };
-        child
-            .try_wait()
-            .map_err(|e| Error::io(e, "RAR 引擎"))
+        child.try_wait().map_err(|e| Error::io(e, "RAR 引擎"))
     }
     /// 暂停引擎。返回 false 表示进程已经结束，无法再暂停。
     pub fn suspend(&self, c: &Control) -> Result<bool> {
@@ -119,43 +129,19 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
 
-    /// ntdll 的未公开入口只用于挂起与恢复引擎进程。
-    fn entry(handle: HANDLE, name: &[u8]) -> Option<unsafe extern "system" fn(HANDLE) -> i32> {
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-        let mut module: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
-        let module = unsafe { GetModuleHandleW(module.as_ptr()) };
-        if module.is_null() {
-            return None;
-        }
-        let proc = unsafe { GetProcAddress(module, name.as_ptr()) }?;
-        Some(unsafe { std::mem::transmute(proc) })
+    /// Windows 上暂停能力尚未验证。拒绝报告已暂停，避免任务状态与引擎状态分离。
+    pub(super) fn suspend(_child: &Child, _c: &Control) -> Result<bool> {
+        Err(Error::new(
+            Code::Unsupported,
+            "当前 Windows RAR 引擎暂停功能不可用，请等待任务完成",
+        ))
     }
-    pub(super) fn suspend(child: &Child, c: &Control) -> Result<bool> {
-        c.sample(|_| {})?;
-        let handle = child.as_raw_handle() as HANDLE;
-        let Some(f) = entry(handle, b"NtSuspendProcess\0") else {
-            return Err(Error::new(
-                Code::Unsupported,
-                "当前系统无法暂停 RAR 引擎，请等待任务完成",
-            ));
-        };
-        if unsafe { f(handle) } < 0 {
-            return Err(Error::new(Code::Io, "暂停 RAR 引擎失败"));
-        }
-        Ok(true)
-    }
-    pub(super) fn resume(child: &Child) -> Result<()> {
-        let handle = child.as_raw_handle() as HANDLE;
-        let Some(f) = entry(handle, b"NtResumeProcess\0") else {
-            return Err(Error::new(Code::Unsupported, "当前系统无法恢复 RAR 引擎"));
-        };
-        if unsafe { f(handle) } < 0 {
-            return Err(Error::new(Code::Io, "恢复 RAR 引擎失败"));
-        }
-        Ok(())
+    pub(super) fn resume(_child: &Child) -> Result<()> {
+        Err(Error::new(
+            Code::Unsupported,
+            "当前 Windows RAR 引擎恢复功能不可用",
+        ))
     }
 }
 
@@ -167,7 +153,7 @@ impl Job {
     /// 尽力把引擎放进作业对象。父进程被强杀时引擎随之结束。
     fn attach(child: &Child) -> Option<Self> {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
         use windows_sys::Win32::System::JobObjects::*;
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());

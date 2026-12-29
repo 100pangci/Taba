@@ -187,7 +187,7 @@ impl Tree {
             {
                 return Err(changed());
             }
-            let mut dst = File::options().write(true).open(&target)?;
+            let dst = File::options().write(true).open(&target)?;
             dst.set_modified(meta.modified()?)?;
         }
         Ok(tree)
