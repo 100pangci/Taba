@@ -4,7 +4,7 @@ use crate::{stage::remove_verified, *};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -102,13 +102,21 @@ fn valid_id(name: &str) -> bool {
         && name.starts_with("doc-")
         && name[4..].bytes().all(|b| b.is_ascii_alphanumeric())
 }
-fn save(path: &Path, record: &Record, before: Option<&Stamp>) -> Result<Stamp> {
+fn encoded(record: &Record) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec(record).map_err(|_| bad())?;
     if bytes.len() as u64 > MAX_RECORD {
         return Err(limit());
     }
-    save_sidecar(path, before, &bytes)?;
+    Ok(bytes)
+}
+fn save(path: &Path, record: &Record, before: &Stamp) -> Result<Stamp> {
+    save_sidecar(path, Some(before), &encoded(record)?)?;
     stamp(path)
+}
+fn document_name(member: &Member) -> String {
+    // Checkout and inventory validate candidate extensions before use.
+    let ext = Path::new(&member.path).extension().unwrap_or_default();
+    format!("document.{}", ext.to_string_lossy())
 }
 
 impl Store {
@@ -206,8 +214,24 @@ impl Store {
         Ok(copy)
     }
 
-    /// Write a manifest before handing off the document. A killed process can
-    /// leave an incomplete record, which inventory reports for manual recovery.
+    fn admit(&self, len: u64, c: &Control) -> Result<()> {
+        let existing = self.inventory(c)?;
+        if existing.copies.len() + existing.damaged.len() >= MAX_COPIES {
+            return Err(limit());
+        }
+        let mut used = len;
+        for copy in existing.copies {
+            c.check()?;
+            used = used.saturating_add(copy.file_stamp()?.size);
+        }
+        if used > 8 * 1024 * 1024 * 1024 {
+            return Err(limit());
+        }
+        Ok(())
+    }
+
+    /// Publish the document and manifest together. Never expose a partially
+    /// initialized copy to other Taba windows or the recovery inventory.
     pub fn checkout(
         &self,
         a: &Archive,
@@ -232,19 +256,7 @@ impl Store {
             Err(_) => true,
         };
         let _guard = self.check()?;
-        let _lease = lock_sidecar(&self.root.join("collection"), c)?;
-        let existing = self.inventory(c)?;
-        if existing.copies.len() + existing.damaged.len() >= MAX_COPIES {
-            return Err(limit());
-        }
-        let mut used = len;
-        for copy in existing.copies {
-            c.check()?;
-            used = used.saturating_add(copy.file_stamp()?.size);
-        }
-        if used > 8 * 1024 * 1024 * 1024 {
-            return Err(limit());
-        }
+        self.admit(len, c)?;
         check_space(&self.root, len.saturating_mul(2).saturating_add(MAX_RECORD))?;
         let tmp = Stage::open(&self.root)?;
         tmp.reserve(Some(len))?;
@@ -256,20 +268,18 @@ impl Store {
         a.check_source_with(c)?;
         c.check()?;
         let _again = self.check()?;
-        let folder = tempfile::Builder::new()
-            .prefix("doc-")
-            .rand_bytes(16)
-            .tempdir_in(&self.root)?;
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o700))?;
-        }
-        let folder = folder.keep();
-        let guard = private(&folder, false)?;
+        let id = tmp
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".taba-"))
+            .ok_or_else(bad)?;
+        let folder = self.root.join(format!("doc-{id}"));
+        let target = delivery::Target::new(&folder, MAX_RECORD)?;
+        let mut tree = target.start(&tmp)?;
         let record = Record {
             version: 1,
-            directory: stamp(&folder)?.id,
+            directory: tree.directory_id(),
             source: a.path.clone(),
             original: a.stamps[0].clone(),
             archive_hash,
@@ -282,14 +292,25 @@ impl Store {
             read_only,
         };
         c.check()?;
-        let manifest = folder.join(MANIFEST);
-        let revision = save(&manifest, &record, None)?;
+        let manifest = tmp.path().join(MANIFEST);
+        tmp.create(&manifest)?.write_all(&encoded(&record)?)?;
+        tree.put(&manifest, MANIFEST)?;
+        tree.put(&material, &document_name(&record.member))?;
+        // Serialize only the quota check and atomic handoff. Large archive
+        // hashes, unpacking and document validation do not hold this lock.
+        let lease = lock_sidecar(&self.root.join("collection"), c)?;
+        self.admit(len, c)?;
+        tree.publish_copy(c, || {
+            self.check()?;
+            a.check_source_with(c)
+        })?;
+        drop(lease);
+        let revision = stamp(&folder.join(MANIFEST))?;
         let copy = Copy {
             folder,
             record,
             revision,
         };
-        tmp.publish_to(&material, &copy.path(), Some(&guard))?;
         let snapshot = copy.snapshot(c)?;
         if snapshot.digest != baseline {
             return Err(bad());
@@ -309,10 +330,7 @@ impl Copy {
         &self.folder
     }
     pub fn path(&self) -> PathBuf {
-        let ext = Path::new(&self.record.member.path)
-            .extension()
-            .unwrap_or_default();
-        self.folder.join("document").with_extension(ext)
+        self.folder.join(document_name(&self.record.member))
     }
     pub fn location(&self) -> Place {
         Place {
@@ -454,11 +472,7 @@ impl Snapshot {
             copy.record.original = version;
             copy.record.archive_hash = digest;
             copy.record.baseline = self.digest;
-            copy.revision = save(
-                &copy.folder.join(MANIFEST),
-                &copy.record,
-                Some(&copy.revision),
-            )?;
+            copy.revision = save(&copy.folder.join(MANIFEST), &copy.record, &copy.revision)?;
             Ok(())
         })();
         if let Err(e) = rebase {

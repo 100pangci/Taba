@@ -70,6 +70,9 @@ pub(crate) struct Tree<'a> {
     published: bool,
 }
 impl Tree<'_> {
+    pub(crate) fn directory_id(&self) -> u128 {
+        self.root_id
+    }
     fn check_root(&self) -> Result<()> {
         self.stage.checked_dir()?;
         if stamp(&self.root)?.id != self.root_id {
@@ -146,10 +149,23 @@ impl Tree<'_> {
         }
         Ok(())
     }
-    pub(crate) fn publish(
+    pub(crate) fn publish(self, c: &Control, before: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.finish(c, before, Control::commit)
+    }
+    /// A complete private copy may survive cancellation. The caller must
+    /// still be able to cancel subsequent work such as handler discovery.
+    pub(crate) fn publish_copy(
+        self,
+        c: &Control,
+        before: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.finish(c, before, Control::check)
+    }
+    fn finish(
         mut self,
         c: &Control,
         before: impl FnOnce() -> Result<()>,
+        finalize: fn(&Control) -> Result<()>,
     ) -> Result<()> {
         self.verify(c)?;
         before()?;
@@ -158,7 +174,7 @@ impl Tree<'_> {
             return Err(Error::conflict(to));
         }
         self.check_root()?;
-        c.commit()?;
+        finalize(c)?;
         #[cfg(target_os = "linux")]
         linux::publish_tree(&self.root, to, &self.guard, &self.target.parent)?;
         #[cfg(not(target_os = "linux"))]

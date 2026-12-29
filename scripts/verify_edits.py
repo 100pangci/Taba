@@ -161,6 +161,21 @@ def readonly_preflight():
     print('unknown ZIP extra on leaf and ancestor, multiple links and signed package read-only at checkout OK')
 
 
+def failed_checkout(archive):
+    before = call('edit', 'list')
+    trace = root / 'early-write'
+    for i in (1, 2, 3):
+        p = sp.run(['strace', '-qq', '-o', trace, '-e', 'trace=renameat2',
+                    '-e', f'inject=renameat2:error=ENOSPC:when={i}', exe,
+                    'edit', 'checkout', archive, '--entry', 'a/doc.txt', '--json'],
+                   env=env, cwd=root, input=b'', capture_output=True, timeout=10)
+        assert b'(INJECTED)' in trace.read_bytes()
+        assert p.returncode and not p.stderr and json.loads(p.stdout)['error']['code'] == 'space'
+        assert before == call('edit', 'list')
+        assert not list((root / 'taba' / 'edits').glob('.taba-*'))
+    print('failed checkout at each rename leaves no partial document or damaged manifest')
+
+
 def interrupted_discard(archive):
     state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
     document = Path(state['file'])
@@ -211,6 +226,7 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
         for delay in ('unlinkat', 'renameat2'):
             discard_race(plain, delay)
         interrupted_discard(plain)
+        failed_checkout(plain)
     print('Vim in-place and replacement, same size and timestamp, ZIP and ZIP → ZIP, rebase and concurrent refusal OK')
     readonly_preflight()
     old = call('edit', 'checkout', plain, '--entry', 'a/doc.txt')
