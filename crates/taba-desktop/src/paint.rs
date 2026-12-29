@@ -41,12 +41,25 @@ fn checkbox(p: &taba_classic::Palette, checked: bool, partial: bool, emphasized:
         })
 }
 impl Desktop {
-    fn tile(&self, t: &Tile) -> AnyElement {
+    fn tile(&self, t: &Tile, active: bool) -> AnyElement {
         use Role::*;
         let a = t.area;
-        let role = t.role;
+        let role = match t.role {
+            Selected if !active => Marked,
+            Cursor if !active => Row,
+            other => other,
+        };
         let p = taba_classic::Palette::get(self.dark);
-        let (fg, bg) = p.colors(role);
+        let (fg, mut bg) = p.colors(role);
+        if let Target::Row(i) | Target::Mark(i) = t.target
+            && matches!(role, Row | Folder)
+            && self.hover_row == Some(i)
+            && active
+            && self.ui.menu.is_none()
+            && self.ui.dialogs.is_empty()
+        {
+            bg = p.hover;
+        }
         let mut node = div()
             .absolute()
             .left(px(a.x as f32))
@@ -106,6 +119,15 @@ impl Desktop {
                     &self.icons.menu
                 };
                 let label = label.trim_start_matches(['›', '·', ' ']);
+                let tip = format!("{label}  {hint}");
+                let show_hint =
+                    matches!(self.ui.menu, Some(taba_classic::Menu::Main(_))) || role == Off;
+                // A thin rule groups selection tools without inserting a hit target.
+                if matches!(cmd, Cmd::Select | Cmd::Find)
+                    && self.ui.menu == Some(taba_classic::Menu::Context)
+                {
+                    node = node.border_t_1().border_color(rgb(p.divider));
+                }
                 return node
                     .cursor_pointer()
                     .px(px(9.))
@@ -117,7 +139,13 @@ impl Desktop {
                             .opacity(if role == Off { 0.5 } else { 1. }),
                     )
                     .child(div().min_w_0().flex_1().truncate().child(label.to_owned()))
-                    .child(div().text_size(px(12.)).truncate().child(hint.to_owned()))
+                    .when(show_hint, |v| {
+                        v.child(div().text_size(px(12.)).truncate().child(hint.to_owned()))
+                    })
+                    .id(SharedString::from(format!("menu-{}", cmd.id())))
+                    .tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                    })
                     .into_any_element();
             }
             Decoration::Mark {
@@ -289,22 +317,40 @@ impl Desktop {
         if role == Divider {
             node = node.cursor(CursorStyle::ResizeLeftRight)
         }
-        if matches!(t.target, Target::Row(_) | Target::Mark(_)) && role == Role::Row {
-            node = node.hover(|s| s.bg(rgb(p.hover)))
-        }
         if let Decoration::Tool(i, disabled) = t.decoration {
-            node = node
+            let reason = self.ui.reason(i).unwrap_or_default();
+            let tip = format!(
+                "{}  {}  {}",
+                i.localized(self.language),
+                i.displayed_keys(false),
+                self.language.label(&reason)
+            );
+            return node
                 .flex_col()
                 .gap(px(2.))
                 .justify_center()
                 .items_center()
-                .border_r_1()
-                .border_color(rgb(p.divider))
+                .when(matches!(i, Cmd::Test | Cmd::Delete | Cmd::Info), |node| {
+                    node.border_r_1().border_color(rgb(p.divider))
+                })
                 .child(
                     img(self.icons.tools[&i].clone())
                         .size(px(32.))
                         .opacity(if disabled { 0.47 } else { 1. }),
-                );
+                )
+                .child(div().min_w_0().truncate().child(t.text.clone()))
+                .id(i.id())
+                .tooltip(move |w, c| {
+                    gpui_component::tooltip::Tooltip::new(tip.trim_end().to_owned()).build(w, c)
+                })
+                .into_any_element();
+        }
+        if role == Divider {
+            node = node
+                .bg(rgb(p.header))
+                .justify_center()
+                .px_0()
+                .child(div().w(px(1.)).h(px(17.)).bg(rgb(p.border)));
         }
         node.child(div().min_w_0().truncate().child(t.text.clone()))
             .into_any_element()
@@ -321,7 +367,7 @@ impl Render for Desktop {
                 _ => "other",
             };
             eprintln!(
-                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?}",
+                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?} dark={} language={:?} marked={} menu={:?} item={}",
                 window.is_window_active(),
                 self.ui.is_loading(),
                 self.ui.busy(),
@@ -335,7 +381,12 @@ impl Render for Desktop {
                     .and_then(|d| d.fields.iter().find_map(|f| match &f.value {
                         taba_classic::Value::Option(_, i) if f.id == "layout" => Some(*i),
                         _ => None,
-                    }))
+                    })),
+                self.dark,
+                self.language,
+                self.ui.browser.pos.marked.len(),
+                self.ui.menu,
+                self.ui.menu_item
             );
         }
         let size = window.viewport_size();
@@ -435,6 +486,11 @@ impl Render for Desktop {
                     )
                 }
             }))
-            .children(self.scene.tiles.iter().map(|tile| self.tile(tile)))
+            .children(
+                self.scene
+                    .tiles
+                    .iter()
+                    .map(|tile| self.tile(tile, window.is_window_active())),
+            )
     }
 }

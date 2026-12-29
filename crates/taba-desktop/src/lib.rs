@@ -14,6 +14,7 @@ struct Desktop {
     scene: Scene,
     scale: f32,
     dark: bool,
+    hover_row: Option<usize>,
     language: taba_classic::Language,
     focus: FocusHandle,
     icons: icons::Icons,
@@ -34,6 +35,7 @@ impl Desktop {
             scene,
             scale: window.scale_factor(),
             dark: false,
+            hover_row: None,
             language: taba_classic::Language::System,
             focus,
             file_icons: file_icons::FileIcons::new(cx),
@@ -104,7 +106,9 @@ impl Desktop {
                     this.pull(cx);
                 }
                 this.ui.focus_lost();
+                this.hover_row = None;
             }
+            cx.notify();
         })
         .detach();
         let weak = cx.weak_entity();
@@ -340,10 +344,21 @@ impl Desktop {
         if e != Pointer::Move {
             self.pull(cx);
         }
+        let (x, y) = (f32::from(position.x) as i32, f32::from(position.y) as i32);
+        let row = match (e, self.scene.hit(x, y)) {
+            (Pointer::Move, taba_classic::Target::Row(i) | taba_classic::Target::Mark(i)) => {
+                Some(i)
+            }
+            _ => None,
+        };
+        if row != self.hover_row {
+            self.hover_row = row;
+            cx.notify();
+        }
         self.ui.pointer(
             &self.scene,
-            f32::from(position.x) as i32,
-            f32::from(position.y) as i32,
+            x,
+            y,
             e,
             Mods {
                 ctrl: m.control,
@@ -383,7 +398,7 @@ pub fn run(target: Option<PathBuf>) {
                 WindowOptions {
                     focus: !measure,
                     window_bounds: Some(WindowBounds::Windowed(rect)),
-                    window_min_size: Some(size(px(780.), px(500.))),
+                    window_min_size: Some(size(px(540.), px(480.))),
                     ..Default::default()
                 },
                 cx,

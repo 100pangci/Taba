@@ -74,7 +74,14 @@ fn harness(cx: &mut TestAppContext, width: f32, height: f32) -> Harness<'_> {
     )
     .unwrap();
     fs::create_dir(dir.join("输出")).unwrap();
-    let ui = Ui::new(&dir, false, Preferences::default());
+    let ui = Ui::new(
+        &dir,
+        false,
+        Preferences {
+            language: taba_classic::Language::Chinese,
+            ..Preferences::default()
+        },
+    );
     cx.update(gpui_kit::init);
     let mut view = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
