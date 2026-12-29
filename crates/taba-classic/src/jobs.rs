@@ -33,6 +33,7 @@ impl Navigation {
     }
 }
 pub(super) enum Operation {
+    Document(Box<edits::Action>),
     Enqueue(Box<Operation>),
     Create(PathBuf, Vec<PathBuf>, CreateOptions),
     InspectDeletion(Arc<Archive>, Selection),
@@ -52,6 +53,7 @@ impl Operation {
     }
     fn label_id(&self) -> &'static str {
         match self {
+            Self::Document(action) => action.label(),
             Self::Enqueue(op) => op.label_id(),
             Self::Salvage(..) => "salvage.title",
             Self::Repair(..) => "form.repair",
@@ -70,6 +72,7 @@ impl Operation {
     }
     fn localized_object(&self, lang: Language) -> String {
         match self {
+            Self::Document(action) => action.object(),
             Self::Enqueue(op) => op.localized_object(lang),
             Self::Create(p, s, _) => lang.format(
                 "task.create",
@@ -179,6 +182,9 @@ impl Operation {
         binding: &Binding,
     ) -> Result<Outcome> {
         match self {
+            Self::Document(action) => {
+                Ok(Outcome::Document(Box::new(action.run(pass, c, binding)?)))
+            }
             #[cfg(target_os = "linux")]
             Self::Enqueue(op) => {
                 let (plans, secret) = match op.as_ref() {
@@ -278,6 +284,7 @@ impl Operation {
     }
 }
 enum Outcome {
+    Document(Box<edits::Event>),
     #[cfg(target_os = "linux")]
     Submitted(serde_json::Value),
     Plan(Box<Dialog>),
@@ -721,6 +728,12 @@ impl Ui {
                 .collect::<Vec<_>>()
         };
         match res {
+            Ok(Outcome::Document(event)) => {
+                j.control.finish(phase);
+                self.record(&j.control, j.op.label(), &history(&lines));
+                self.document_event(*event);
+                return;
+            }
             #[cfg(target_os = "linux")]
             Ok(Outcome::Submitted(value)) => {
                 j.control.finish(phase);
@@ -909,6 +922,7 @@ impl Ui {
     }
     pub fn poll(&mut self) -> bool {
         self.poll_saves();
+        self.poll_edits();
         if let Some(d) = self.dialogs.last_mut()
             && let Some((row, rx)) = &d.backend_lookup
             && let Ok((found, path)) = rx.try_recv()

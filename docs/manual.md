@@ -196,3 +196,9 @@ taba edit discard ID --sha256 HASH
 ```
 
 ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。
+
+桌面在文件列表按 Enter 或双击可用默认程序打开已识别的文档。Alt+W 选择处理程序，F4 仍为内置预览。Linux 当前支持 KWrite、Kate、GNOME Text Editor 等受支持的系统程序，执行参数不解释关联里的命令行。TUI 在 VISUAL 或 EDITOR 已设置时要求确认终端编辑器。无此设置时 Enter 预览，Alt+W 可填 vim、nvim、vi 或 nano。不要填写 shell 命令。Taba 会交还终端并在编辑器退出后恢复。
+
+保存稳定后可选择写回、另存、稍后或放弃。Ctrl+E 手动检查、重新打开或定位未决编辑，重启后仍可用。写回使用相同的逐层验证。磁盘源或编辑副本再次改变时先保留两边内容，重新检查，必要时另存。只有明确二次确认才清理副本。要导入已有磁盘文件或目录，在目标层使用 Alt+I，确认前核对清单和替换数。
+
+用带 pyte 和 python-xlib 的 Python 运行 `scripts/verify_edit_ui.py 程序 输出目录 keyboard`（或 mouse）验证 Vim 和重启。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_editor_gui.py 程序 输出目录 wayland`（或 x11）验证 KWrite。Wayland 路线使用独立 KWin，只有合成器的虚拟显示器使用隔离 Xwayland 输入设备，两个被测应用均没有 DISPLAY。

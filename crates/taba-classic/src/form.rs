@@ -117,6 +117,12 @@ impl Editor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    SaveCopy,
+    WriteBack,
+    Later,
+    Discard,
+    Reopen,
+    Reveal,
     Rescue,
     SavePreset,
     Advanced,
@@ -168,6 +174,12 @@ impl Button {
     }
     pub fn label_id(self) -> &'static str {
         match self {
+            Self::SaveCopy => "edit.save",
+            Self::WriteBack => "edit.write",
+            Self::Later => "edit.later",
+            Self::Discard => "edit.discard",
+            Self::Reopen => "cmd.OpenWith",
+            Self::Reveal => "cmd.Locate",
             Self::Rescue => "cmd.Salvage",
             Self::SavePreset => "button.save",
             Self::Advanced => "button.advanced",
@@ -326,6 +338,7 @@ impl Field {
     }
 }
 pub enum Sheet {
+    Document(DocumentDialog),
     Salvage(PathBuf),
     Repair(PathBuf),
     Message,

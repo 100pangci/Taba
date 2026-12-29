@@ -7,6 +7,9 @@ type Image = Arc<RenderImage>;
 fn menu(cmd: Cmd) -> &'static str {
     match cmd {
         Cmd::OpenArchive => include_str!("../resources/fluent/ic_fluent_open_16_regular.svg"),
+        Cmd::OpenWith => include_str!("../resources/fluent/ic_fluent_edit_16_regular.svg"),
+        Cmd::Append => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),
+        Cmd::Edits => include_str!("../resources/fluent/ic_fluent_history_16_regular.svg"),
         Cmd::Open => include_str!("../resources/fluent/ic_fluent_folder_open_16_regular.svg"),
         Cmd::Enter => include_str!("../resources/fluent/ic_fluent_open_16_regular.svg"),
         Cmd::Up => include_str!("../resources/fluent/ic_fluent_arrow_up_16_regular.svg"),

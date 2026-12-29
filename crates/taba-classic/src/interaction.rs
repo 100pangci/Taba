@@ -122,6 +122,7 @@ impl Ui {
                 | Cmd::Delete
                 | Cmd::Info
                 | Cmd::Enter
+                | Cmd::OpenWith
                 | Cmd::OpenArchive
                 | Cmd::Preview
                 | Cmd::Locate
@@ -179,6 +180,14 @@ impl Ui {
             self.travel(place.into(), None);
         } else if b.archive().is_none() && (r.dir || explicit || r.archive_candidate()) {
             self.travel(Place::disk(self.current_dir().join(&r.id)).into(), None);
+        } else if self.can_launch()
+            && edit::candidate(&r.id)
+            && (!self.terminal
+                || ["EDITOR", "VISUAL"]
+                    .iter()
+                    .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())))
+        {
+            self.open_document(false);
         } else {
             self.execute(Cmd::Preview);
         }
@@ -240,6 +249,9 @@ impl Ui {
                 self.push(d);
             }
             Enter | OpenArchive => self.open_row(cmd == OpenArchive),
+            OpenWith => self.open_document(true),
+            Edits => self.show_edits(),
+            Append => self.append_prompt(),
             Up | Unfilter => {
                 if let Some((loc, at)) = b.up() {
                     self.travel(loc, at)
@@ -828,7 +840,7 @@ impl Ui {
             }
             return Success(());
         }
-        if self.business(b)? {
+        if self.document_button(b)? || self.business(b)? {
             return Success(());
         }
         let language = self.language();

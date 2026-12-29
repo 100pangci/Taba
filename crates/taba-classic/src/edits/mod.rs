@@ -1,0 +1,554 @@
+//! Shared document commands. All filesystem, association, digest and codec
+//! work runs on the existing cancellable job runner or the edit monitor.
+use crate::*;
+mod watch;
+use watch::{Monitor, Notice, Request};
+
+#[derive(Default)]
+pub(super) struct Session {
+    monitor: Option<Monitor>,
+    pending: std::collections::VecDeque<Arc<edit::Snapshot>>,
+    notice: Option<Message>,
+    terminal: Option<edit::Launch>,
+}
+
+#[derive(Clone)]
+pub enum Origin {
+    Disk(PathBuf),
+    Member(Arc<Archive>, String),
+    Saved(Arc<edit::Copy>),
+}
+impl Origin {
+    fn label(&self) -> String {
+        match self {
+            Self::Disk(p) => p.display().to_string(),
+            Self::Member(a, path) => {
+                format!("{} » \\{}", a.logical_name(), path.replace('/', "\\"))
+            }
+            Self::Saved(copy) => copy.logical_name(),
+        }
+    }
+}
+pub enum DocumentDialog {
+    With(Origin),
+    Pending(Vec<Arc<edit::Copy>>),
+    Check(Arc<edit::Snapshot>),
+    Export(Arc<edit::Snapshot>),
+    Discard(Arc<edit::Snapshot>),
+    Append(Arc<Archive>, String),
+    Confirm(Arc<Archive>, Arc<UpdatePlan>),
+}
+
+pub(super) enum Action {
+    Open(Origin, edit::Editor),
+    Pending,
+    Check(Arc<edit::Copy>),
+    Write(Arc<edit::Snapshot>),
+    Export(Arc<edit::Snapshot>, PathBuf),
+    Discard(Arc<edit::Snapshot>),
+    Plan(Arc<Archive>, String, Vec<PathBuf>),
+    Commit(Arc<Archive>, Arc<UpdatePlan>),
+}
+pub(super) enum Event {
+    Launched(Option<Arc<edit::Copy>>, Option<edit::Launch>),
+    Dialog(Box<Dialog>),
+    Updated(Arc<edit::Copy>),
+    Discarded(String),
+    MemberChanges(PathBuf),
+    Exported,
+}
+impl Action {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Open(..) => "cmd.OpenWith",
+            Self::Pending | Self::Check(_) => "cmd.Edits",
+            Self::Write(_) => "edit.write",
+            Self::Export(..) => "edit.save",
+            Self::Discard(_) => "edit.discard",
+            Self::Plan(..) | Self::Commit(..) => "cmd.Append",
+        }
+    }
+    pub(super) fn object(&self) -> String {
+        match self {
+            Self::Open(origin, _) => origin.label(),
+            Self::Pending => String::new(),
+            Self::Check(copy) => copy.logical_name(),
+            Self::Write(snapshot) | Self::Discard(snapshot) | Self::Export(snapshot, _) => {
+                snapshot.copy.logical_name()
+            }
+            Self::Plan(a, ..) | Self::Commit(a, _) => a.logical_name(),
+        }
+    }
+    pub(super) fn run(
+        &self,
+        password: Option<&str>,
+        c: &Control,
+        binding: &Binding,
+    ) -> Result<Event> {
+        match self {
+            Self::Open(origin, editor) => {
+                let copy = match origin {
+                    Origin::Disk(_) => None,
+                    Origin::Member(a, path) => Some(Arc::new(
+                        edit::Store::system()?.checkout(a, path, password, c)?,
+                    )),
+                    Origin::Saved(item) => {
+                        item.file_stamp()?;
+                        Some(item.clone())
+                    }
+                };
+                let path = match origin {
+                    Origin::Disk(p) => p.clone(),
+                    _ => copy
+                        .as_ref()
+                        .ok_or_else(|| Error::option("edit.invalid"))?
+                        .path(),
+                };
+                let launch = edit::Launch::prepare(&path, editor, c)?;
+                binding.verify(c)?;
+                c.check()?;
+                let terminal = if launch.terminal() {
+                    Some(launch)
+                } else {
+                    launch.desktop()?;
+                    None
+                };
+                Ok(Event::Launched(copy, terminal))
+            }
+            Self::Pending => {
+                let saved = edit::Store::existing()?
+                    .map(|store| store.inventory(c))
+                    .transpose()?
+                    .unwrap_or_default();
+                let mut d = if saved.copies.is_empty() {
+                    let mut d = Dialog::named(Sheet::Message, "cmd.Edits", &[Button::Ok]);
+                    d.message(Message::text("edit.none"));
+                    d
+                } else {
+                    let choices = saved
+                        .copies
+                        .iter()
+                        .map(edit::Copy::logical_name)
+                        .collect::<Vec<_>>();
+                    let items = saved.copies.into_iter().map(Arc::new).collect();
+                    let mut d = Dialog::named(
+                        Sheet::Document(DocumentDialog::Pending(items)),
+                        "cmd.Edits",
+                        &[Button::Ok, Button::Reopen, Button::Reveal, Button::Close],
+                    );
+                    d.message(Message::text("edit.retain"));
+                    d.fields
+                        .push(Field::choice("member", "edit.document", choices, 0));
+                    d.focus_button(Button::Ok);
+                    d
+                };
+                if !saved.damaged.is_empty() {
+                    d.message(Message::text("edit.invalid"));
+                    d.lines
+                        .extend(saved.damaged.into_iter().map(|p| p.display().to_string()));
+                }
+                Ok(Event::Dialog(Box::new(d)))
+            }
+            Self::Check(copy) => Ok(Event::Dialog(Box::new(review(Arc::new(copy.snapshot(c)?))))),
+            Self::Write(snapshot) => Ok(Event::Updated(Arc::new(snapshot.apply(c)?))),
+            Self::Export(snapshot, target) => {
+                snapshot.export(target, c)?;
+                Ok(Event::Exported)
+            }
+            Self::Discard(snapshot) => {
+                snapshot.discard(c)?;
+                Ok(Event::Discarded(snapshot.copy.id().into()))
+            }
+            Self::Plan(a, base, paths) => {
+                let plan = Arc::new(UpdatePlan::append(a, base, paths, c)?);
+                let mut d = Dialog::named(
+                    Sheet::Document(DocumentDialog::Confirm(a.clone(), plan.clone())),
+                    "cmd.Append",
+                    &[Button::Close, Button::Apply],
+                );
+                d.lines.push(a.logical_name());
+                d.message(Message::new(
+                    "update.scope",
+                    [
+                        ("count", Argument::Raw(plan.targets().len().to_string())),
+                        ("replace", Argument::Raw(plan.replacements().to_string())),
+                    ],
+                ));
+                d.message(Message::new(
+                    "update.required",
+                    [("size", Argument::Raw(size(plan.required())))],
+                ));
+                for item in plan.targets() {
+                    c.check()?;
+                    d.message(Message::new(
+                        "display.status",
+                        [
+                            (
+                                "action",
+                                Argument::Text(if item.replace_index.is_some() {
+                                    "form.replace"
+                                } else {
+                                    "cmd.Add"
+                                }),
+                            ),
+                            ("phase", Argument::Raw(item.path.clone())),
+                        ],
+                    ));
+                }
+                Ok(Event::Dialog(Box::new(d)))
+            }
+            Self::Commit(a, plan) => {
+                plan.commit(a, true, c)?;
+                Ok(Event::MemberChanges(a.path.clone()))
+            }
+        }
+    }
+}
+
+fn review(snapshot: Arc<edit::Snapshot>) -> Dialog {
+    let mut buttons = vec![Button::Later, Button::SaveCopy, Button::Discard];
+    if snapshot.modified() && snapshot.copy.writable() {
+        buttons.insert(0, Button::WriteBack);
+    }
+    let mut d = Dialog::named(
+        Sheet::Document(DocumentDialog::Check(snapshot.clone())),
+        if snapshot.modified() {
+            "edit.detected"
+        } else {
+            "edit.same"
+        },
+        &buttons,
+    );
+    d.lines.push(snapshot.copy.logical_name());
+    if !snapshot.copy.writable() {
+        d.message(Message::text("edit.readonly"));
+    }
+    d.message(Message::text("edit.retain"));
+    d.focus_button(Button::Later);
+    d
+}
+
+impl Ui {
+    // A shell must opt into process launch and recovery. Embedded views
+    // without an edit session can still provide the built-in viewer.
+    pub(super) fn can_launch(&self) -> bool {
+        self.edits.monitor.is_some() && !self.browser.view.catalog.private_stage
+    }
+    pub fn resume_edits(&mut self) {
+        self.edits.monitor.get_or_insert_with(Monitor::start);
+    }
+    fn track(&mut self, copy: Arc<edit::Copy>) {
+        self.resume_edits();
+        self.edits.pending.retain(|it| it.copy.id() != copy.id());
+        if let Some(m) = &self.edits.monitor {
+            let _ = m.tx.send(Request::Track(copy));
+        }
+    }
+    pub(super) fn poll_edits(&mut self) {
+        if let Some(m) = &self.edits.monitor {
+            while let Ok(event) = m.rx.try_recv() {
+                match event {
+                    Notice::Recovered(count, false) => {
+                        self.edits.notice = Some(Message::new(
+                            "edit.recovered",
+                            [("count", Argument::Raw(count.to_string()))],
+                        ))
+                    }
+                    Notice::Recovered(_, true) => {
+                        self.edits.notice = Some(Message::text("edit.invalid"))
+                    }
+                    Notice::Problem(e) => self.edits.notice = Some(Message::error(e)),
+                    Notice::Updated(state) => {
+                        let id = state.copy.id();
+                        self.edits.pending.retain(|it| it.copy.id() != id);
+                        self.edits.pending.push_back(state);
+                    }
+                }
+            }
+        }
+        if self.busy()
+            || self.is_loading()
+            || self.edits.terminal.is_some()
+            || self.pending_exit
+            || self.menu.is_some()
+            || self.focus != Focus::List
+            || self.capture.is_some()
+        {
+            return;
+        }
+        if let Some(d) = self.dialogs.last_mut() {
+            if let Sheet::Document(DocumentDialog::Check(old)) = &d.sheet
+                && let Some(i) = self
+                    .edits
+                    .pending
+                    .iter()
+                    .position(|state| state.copy.id() == old.copy.id())
+                && let Some(new) = self.edits.pending.remove(i)
+            {
+                // Preserve the single prompt. Its controls now refer to the
+                // latest stable version, so clear any earlier pointer capture.
+                let token = d.token;
+                *d = review(new);
+                d.token = token;
+                self.invalidate_input();
+                self.dirty = true;
+            }
+            return;
+        }
+        if let Some(state) = self.edits.pending.pop_front() {
+            self.push(review(state));
+        } else if let Some(message) = self.edits.notice.take() {
+            self.message = message.render(self.language());
+            self.dirty = true;
+        }
+    }
+    pub fn take_terminal_editor(&mut self) -> Option<edit::Launch> {
+        self.edits.terminal.take()
+    }
+    pub fn editor_returned(&mut self, result: Result<()>) {
+        self.invalidate_input();
+        if let Err(e) = result {
+            self.fail(e);
+        }
+        self.dirty = true;
+    }
+    fn document_action(&mut self, action: Action, binding: Binding) {
+        self.start_bound(
+            Operation::Document(Box::new(action)),
+            Control::default(),
+            None,
+            binding,
+        )
+    }
+    pub(super) fn document_event(&mut self, event: Event) {
+        let mut refresh = None;
+        let notice = match event {
+            Event::Dialog(d) => {
+                self.push(*d);
+                return;
+            }
+            Event::Launched(copy, editor) => {
+                self.edits.terminal = editor;
+                if let Some(copy) = copy {
+                    self.track(copy);
+                    "edit.launched"
+                } else {
+                    "edit.local"
+                }
+            }
+            Event::Updated(copy) => {
+                refresh = Some(copy.location().source);
+                self.track(copy);
+                "edit.success"
+            }
+            Event::Exported => "edit.exported",
+            Event::Discarded(id) => {
+                if let Some(m) = &self.edits.monitor {
+                    let _ = m.tx.send(Request::Forget(id.clone()));
+                }
+                self.edits.pending.retain(|item| item.copy.id() != id);
+                "edit.removed"
+            }
+            Event::MemberChanges(path) => {
+                refresh = Some(path);
+                "update.success"
+            }
+        };
+        if refresh.as_ref().is_some_and(|path| {
+            let current = &self.browser.place().source;
+            path == current || self.browser.archive().is_none() && path.parent() == Some(current)
+        }) {
+            self.load(
+                self.browser.view.location.clone(),
+                Travel::Refresh,
+                None,
+                None,
+                true,
+            );
+            self.edits.notice = Some(Message::text(notice));
+        } else {
+            self.message = self.language().text(notice).into();
+        }
+        self.dirty = true;
+    }
+    pub(super) fn open_document(&mut self, explicit: bool) {
+        let b = &self.browser;
+        let Some(r) = b.row() else {
+            return;
+        };
+        if self.busy() {
+            self.message = self.language().text("error.busy").into();
+            return;
+        }
+        let source = match b.archive() {
+            Some(a) => Origin::Member(a.clone(), r.id.clone()),
+            None => Origin::Disk(b.place().source.join(&r.id)),
+        };
+        let binding = Binding {
+            source: b.snapshot(true),
+            engine: None,
+        };
+        if explicit || self.terminal || r.encrypted {
+            self.choose_application(source, binding);
+        } else {
+            self.document_action(Action::Open(source, edit::Editor::Default), binding);
+        }
+    }
+    fn choose_application(&mut self, source: Origin, binding: Binding) {
+        let title = source.label();
+        let saved = !matches!(source, Origin::Disk(_));
+        let mut d = Dialog::named(
+            Sheet::Document(DocumentDialog::With(source)),
+            "cmd.OpenWith",
+            &[Button::Ok, Button::Close],
+        );
+        d.binding = binding;
+        d.lines.push(title);
+        if saved {
+            d.message(Message::text("edit.retain"));
+        }
+        d.message(Message::text(if self.terminal {
+            "edit.term_hint"
+        } else {
+            "edit.desktop_hint"
+        }));
+        let app = if self.terminal {
+            std::env::var("VISUAL")
+                .or_else(|_| std::env::var("EDITOR"))
+                .unwrap_or_else(|_| "vim".into())
+        } else {
+            String::new()
+        };
+        d.fields.push(Field::text("program", "edit.app", app));
+        self.push(d);
+    }
+    pub(super) fn show_edits(&mut self) {
+        self.document_action(Action::Pending, Binding::default())
+    }
+    pub(super) fn append_prompt(&mut self) {
+        let Some(a) = self.browser.archive().cloned() else {
+            return;
+        };
+        let mut d = Dialog::named(
+            Sheet::Document(DocumentDialog::Append(a, self.browser.place().base.clone())),
+            "cmd.Append",
+            &[Button::Ok, Button::Close],
+        );
+        d.lines.push(self.browser.address());
+        d.message(Message::text("update.prompt"));
+        d.fields.push(Field::text("path", "update.input", ""));
+        d.fields.push(Field::link("browse", Button::Browse));
+        if !self.terminal {
+            d.fields.push(Field::link("file", Button::ChooseFile));
+        }
+        self.push(d)
+    }
+    pub(super) fn plan_append(&mut self, a: Arc<Archive>, base: String, paths: Vec<PathBuf>) {
+        self.document_action(Action::Plan(a, base, paths), Binding::default());
+    }
+    pub(super) fn document_button(&mut self, b: Button) -> Result<bool> {
+        let Some(d) = self.dialogs.last() else {
+            return Ok(false);
+        };
+        let Sheet::Document(sheet) = &d.sheet else {
+            return Ok(false);
+        };
+        use DocumentDialog::*;
+        let action = match (sheet, b) {
+            (With(source), Button::Ok) => {
+                let program = d.get("program").trim();
+                let editor = if self.terminal {
+                    edit::Editor::Terminal(program.into())
+                } else if program.is_empty() {
+                    edit::Editor::Default
+                } else {
+                    edit::Editor::Desktop(program.into())
+                };
+                Action::Open(source.clone(), editor)
+            }
+            (Append(arc, base), Button::Ok) => {
+                if d.get("path").trim().is_empty() {
+                    return Err(Error::option("create.source"));
+                }
+                let path = resolve_input(&d.directory, d.get("path"));
+                let arc = arc.clone();
+                let base = base.clone();
+                self.pop();
+                self.plan_append(arc, base, vec![path]);
+                return Ok(true);
+            }
+            (Confirm(a, plan), Button::Apply) => Action::Commit(a.clone(), plan.clone()),
+            (Pending(entries), Button::Ok | Button::Reopen | Button::Reveal) => {
+                let item = entries[d.index("member")].clone();
+                if b == Button::Reopen {
+                    self.pop();
+                    self.choose_application(Origin::Saved(item), Binding::default());
+                    return Ok(true);
+                }
+                if b == Button::Reveal {
+                    self.pop();
+                    self.load(
+                        item.location().into(),
+                        Travel::Visit,
+                        Some(item.member().path.clone()),
+                        None,
+                        true,
+                    );
+                    return Ok(true);
+                }
+                Action::Check(item)
+            }
+            (Check(_), Button::Later) => {
+                self.pop();
+                return Ok(true);
+            }
+            (Check(state), Button::WriteBack) if state.copy.writable() && state.modified() => {
+                Action::Write(state.clone())
+            }
+            (Check(state), Button::SaveCopy) => {
+                let mut d = Dialog::named(
+                    Sheet::Document(Export(state.clone())),
+                    "edit.save",
+                    &[Button::Ok, Button::Close],
+                );
+                d.lines.push(state.copy.logical_name());
+                let name = leaf(&state.copy.member().path);
+                let path = self.current_dir().join(name);
+                d.fields.push(Field::text(
+                    "path",
+                    "form.saveas",
+                    path.display().to_string(),
+                ));
+                self.push(d);
+                return Ok(true);
+            }
+            (Check(state), Button::Discard) => {
+                let mut d = Dialog::named(
+                    Sheet::Document(Discard(state.clone())),
+                    "edit.discard",
+                    &[Button::Close, Button::Discard],
+                );
+                d.lines.push(state.copy.logical_name());
+                d.message(Message::text("edit.discard_note"));
+                self.push(d);
+                return Ok(true);
+            }
+            (Export(state), Button::Ok) => {
+                if d.get("path").trim().is_empty() {
+                    return Err(Error::option("edit.location"));
+                }
+                Action::Export(state.clone(), resolve_input(&d.directory, d.get("path")))
+            }
+            (Discard(state), Button::Discard) => Action::Discard(state.clone()),
+            _ => return Ok(false),
+        };
+        let nested = matches!(sheet, Export(_) | Discard(_));
+        let binding = d.binding.clone();
+        self.pop();
+        if nested {
+            self.pop();
+        }
+        self.document_action(action, binding);
+        Ok(true)
+    }
+}

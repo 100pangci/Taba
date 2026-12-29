@@ -33,6 +33,7 @@ commands! {
     Refresh,0,"F5",["f5"];
     Exit,0,"",[];
     OpenArchive,0,"Alt+O",["alt-o"];
+    OpenWith,0,"Alt+W",["alt-w"];
     Add,1,"Alt+A / F2",["alt-a","f2"];
     Extract,1,"Alt+E / F6",["alt-e","f6"];
     Test,1,"Alt+T / F7",["alt-t","f7"];
@@ -42,6 +43,7 @@ commands! {
     Info,1,"Alt+Enter",["alt-enter"];
     Locate,1,"",[];
     Actions,1,"Shift+F10",["shift-f10","menu"];
+    Append,1,"Alt+I",["alt-i"];
     Repair,2,"",[];
     Tasks,2,"F8",["f8"];
     Select,2,"Space",["space"];
@@ -53,6 +55,7 @@ commands! {
     Filter,2,"",[];
     Unfilter,2,"",[];
     Salvage,2,"Alt+S",["alt-s"];
+    Edits,2,"Ctrl+E",["ctrl-e"];
     Settings,3,"",[];
     Layout,3,"",[];
     Reset,3,"",[];
@@ -185,14 +188,19 @@ impl Ui {
                 Clear,
                 Invert,
                 OpenArchive,
+                OpenWith,
+                Append,
             ]
             .into_iter()
             .filter(|&cmd| self.reason(cmd).is_none())
             .collect(),
-            Menu::Blank => [Up, Refresh, Open, Find, Layout, Tasks, Settings, Help]
-                .into_iter()
-                .filter(|&cmd| self.reason(cmd).is_none())
-                .collect(),
+            Menu::Blank => [
+                Up, Refresh, Open, Find, Layout, Tasks, Settings, Help, Append,
+            ]
+            .into_iter()
+            .filter(|&cmd| cmd != Append || self.reason(cmd).is_none())
+            .filter(|&cmd| self.reason(cmd).is_none())
+            .collect(),
             Menu::More if !self.terminal && self.visible_tools < TOOLBAR.len() => {
                 TOOLBAR[self.visible_tools..].to_vec()
             }
@@ -289,7 +297,16 @@ impl Ui {
         if self.job.is_some()
             && matches!(
                 cmd,
-                Add | Extract | Delete | Test | Repair | Salvage | Preview | Info
+                Add | Extract
+                    | Delete
+                    | Test
+                    | Repair
+                    | Salvage
+                    | Preview
+                    | Info
+                    | OpenWith
+                    | Edits
+                    | Append
             )
         {
             return Some(self.language().text("error.busy").into());
@@ -323,6 +340,16 @@ impl Ui {
             History if !b.has_history() => Some("error.history"),
             Back if b.back.is_empty() => Some("error.back"),
             Next if b.forward.is_empty() => Some("error.forward"),
+            OpenWith
+                if b.view.catalog.private_stage
+                    || b.row()
+                        .is_none_or(|r| r.dir || r.link || !edit::candidate(&r.id)) =>
+            {
+                Some("edit.unsafe")
+            }
+            Append if !archive => Some("error.archive"),
+            Append if b.view.catalog.unsafe_reason.is_some() => Some("extract.ambiguity"),
+            Append => b.view.catalog.update_block,
             Add if archive => Some("error.add"),
             Add if empty && !marked => Some("error.source"),
             Info if !archive && b.pos.marked.len() > 1 => Some("error.single"),

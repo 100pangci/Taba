@@ -11,6 +11,8 @@ pub use appearance::ThemeChoice;
 pub use palette::Palette;
 mod batch;
 mod command;
+mod edits;
+pub use edits::DocumentDialog;
 mod queue_ui;
 mod request;
 pub use request::Review;
@@ -436,6 +438,7 @@ pub struct Ui {
     pub horizontal: usize,
     pub prefs: Preferences,
     saves: settings::Saves,
+    edits: edits::Session,
     pub native: Option<PlatformRequest>,
     pub clipboard: Option<String>,
     pub capture: Option<Capture>,
@@ -496,6 +499,7 @@ impl Ui {
             horizontal: 0,
             prefs,
             saves: settings::Saves::default(),
+            edits: edits::Session::default(),
             native: None,
             clipboard: None,
             capture: None,

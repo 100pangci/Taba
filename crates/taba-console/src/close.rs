@@ -50,10 +50,14 @@ mod platform {
     }
 }
 
+#[cfg(all(unix, feature = "tui"))]
+pub use platform::EditorSignals;
 #[cfg(unix)]
 mod platform {
     use super::*;
 
+    #[cfg(feature = "tui")]
+    const SIGINT: i32 = 2;
     const SIGHUP: i32 = 1;
     const SIGTERM: i32 = 15;
     const SIG_ERR: usize = usize::MAX;
@@ -66,6 +70,30 @@ mod platform {
     // The handler is deliberately async-signal-safe: one lock-free store.
     // The TUI loop notices it within one poll interval and unwinds through
     // Restore, which writes the terminal teardown sequences and restores raw mode.
+    // A cooked TTY sends SIGINT to the whole foreground process group.
+    // The child gets the default disposition at exec. Its parent must live
+    // long enough to reclaim raw mode and report unsaved documents.
+    #[cfg(feature = "tui")]
+    pub struct EditorSignals(usize);
+    #[cfg(feature = "tui")]
+    impl EditorSignals {
+        pub fn new() -> io::Result<Self> {
+            unsafe extern "C" fn during_editor(_: i32) {}
+            let old = unsafe { signal(SIGINT, during_editor as *const () as usize) };
+            if old == SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(old))
+        }
+    }
+    #[cfg(feature = "tui")]
+    impl Drop for EditorSignals {
+        fn drop(&mut self) {
+            unsafe {
+                signal(SIGINT, self.0);
+            }
+        }
+    }
     unsafe extern "C" fn notify(_signal: i32) {
         super::LOST.store(true, Ordering::Release);
     }

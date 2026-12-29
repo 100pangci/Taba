@@ -161,7 +161,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
             for &cmd in COMMANDS {
                 let mut ui = if matches!(
                     cmd,
-                    Delete | Extract | Test | Info | Locate | Unfilter | Preview
+                    Delete | Extract | Test | Info | Locate | Unfilter | Preview | Append
                 ) {
                     x64(dir, terminal)
                 } else {
@@ -211,6 +211,9 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Open {
                     ui.prefs.last = ui.last_open.clone();
                 }
+                if cmd == OpenWith {
+                    focus(&mut ui, "说明.txt");
+                }
                 if cmd == OpenArchive {
                     focus(&mut ui, "打印机驱动.zip");
                 }
@@ -226,6 +229,22 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    OpenWith => fields(&ui, &["program"]),
+                    Edits => {
+                        settle(&mut ui);
+                        assert!(matches!(
+                            ui.dialogs.last().map(|d| &d.sheet),
+                            Some(Sheet::Document(DocumentDialog::Pending(_)) | Sheet::Message)
+                        ));
+                    }
+                    Append => fields(
+                        &ui,
+                        if terminal {
+                            &["path", "browse"]
+                        } else {
+                            &["path", "browse", "file"]
+                        },
+                    ),
                     Repair | Salvage => fields(&ui, &["output"]),
                     Open => fields(
                         &ui,

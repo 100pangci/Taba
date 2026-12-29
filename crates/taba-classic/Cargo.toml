@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 taba-core.workspace = true
+notify = "9"
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true

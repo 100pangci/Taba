@@ -6,18 +6,66 @@ mod windows;
 // 终端挂断时 Crossterm 可能在 EPOLLHUP 后持续读到 EOF，无法返回主循环。
 // 单次 CLI 会话只有一个输入线程；让界面线程始终能看到信号并恢复终端。
 #[cfg(not(windows))]
-fn input_events() -> std::sync::mpsc::Receiver<io::Result<event::Event>> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+struct Pause(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(not(windows))]
+struct InputEvents {
+    events: std::sync::mpsc::Receiver<io::Result<event::Event>>,
+    pause: std::sync::mpsc::Sender<Pause>,
+}
+#[cfg(not(windows))]
+impl InputEvents {
+    // Acknowledge between event polls. Dropping the resume sender wakes the
+    // same reader once the terminal has been restored.
+    fn suspend(&self) -> io::Result<std::sync::mpsc::Sender<()>> {
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        self.pause
+            .send(Pause(tx, wait))
+            .map_err(|_| io::Error::other("input closed"))?;
+        let start = std::time::Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(()) => return Ok(resume),
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if start.elapsed() < Duration::from_secs(2) =>
+                {
+                    // A full bounded event channel must not deadlock handoff.
+                    while self.events.try_recv().is_ok() {}
+                }
+                Err(_) => return Err(io::Error::other("terminal handoff failed")),
+            }
+        }
+    }
+}
+#[cfg(not(windows))]
+fn input_events() -> InputEvents {
+    use std::sync::mpsc;
+    let (tx, events) = mpsc::sync_channel(64);
+    let (pause, request) = mpsc::channel::<Pause>();
     std::thread::spawn(move || {
         loop {
-            let next = event::read();
+            match request.try_recv() {
+                Ok(Pause(ack, resume)) => {
+                    if ack.send(()).is_ok() {
+                        let _ = resume.recv();
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+            let next = match event::poll(Duration::from_millis(40)) {
+                Ok(true) => event::read(),
+                Ok(false) => continue,
+                Err(e) => Err(e),
+            };
             let stop = next.is_err();
             if tx.send(next).is_err() || stop {
                 break;
             }
         }
     });
-    rx
+    InputEvents { events, pause }
 }
 #[cfg(windows)]
 fn native_event(wait: Duration) -> io::Result<Option<event::Event>> {
@@ -88,8 +136,8 @@ impl Restore {
         Ok(())
     }
 }
-impl Drop for Restore {
-    fn drop(&mut self) {
+impl Restore {
+    fn leave(&self) {
         let _ = execute!(
             stdout(),
             DisableMouseCapture,
@@ -107,10 +155,15 @@ impl Drop for Restore {
         }
     }
 }
+impl Drop for Restore {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
 pub fn run(path: &Path) -> io::Result<()> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let result = std::panic::catch_unwind(|| with_restore(|| session(path)));
+    let result = std::panic::catch_unwind(|| with_restore(|restore| session(path, restore)));
     std::panic::set_hook(previous);
     result.unwrap_or_else(|_| {
         Err(io::Error::other(
@@ -118,17 +171,18 @@ pub fn run(path: &Path) -> io::Result<()> {
         ))
     })
 }
-fn with_restore(run: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+fn with_restore(run: impl FnOnce(&Restore) -> io::Result<()>) -> io::Result<()> {
     let restore = Restore::new();
     restore.begin()?;
-    run()
+    run(&restore)
 }
-fn session(path: &Path) -> io::Result<()> {
+fn session(path: &Path, restore: &Restore) -> io::Result<()> {
     #[cfg(any(windows, unix))]
     let _close = crate::close::Guard::install()?;
     let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
     term.clear()?;
     let mut ui = Ui::new(path, true, Preferences::load());
+    ui.resume_edits();
     #[cfg(windows)]
     let mut reader = windows::Reader::new();
     #[cfg(not(windows))]
@@ -156,6 +210,26 @@ fn session(path: &Path) -> io::Result<()> {
             reader.configure(mouse);
         }
         let changed = ui.poll();
+        if let Some(launch) = ui.take_terminal_editor() {
+            #[cfg(not(windows))]
+            let resume = reader.suspend()?;
+            #[cfg(unix)]
+            let _interrupt = crate::close::EditorSignals::new()?;
+            restore.leave();
+            let result = launch.run_terminal();
+            restore.begin()?;
+            if !ui.mouse {
+                execute!(stdout(), DisableMouseCapture)?;
+            }
+            #[cfg(windows)]
+            reader.configure(ui.mouse);
+            term.clear()?;
+            #[cfg(not(windows))]
+            drop(resume);
+            ui.editor_returned(result);
+            redraw = true;
+            continue;
+        }
         if redraw || changed {
             term.draw(|f| {
                 let area = f.area();
@@ -174,7 +248,7 @@ fn session(path: &Path) -> io::Result<()> {
         #[cfg(windows)]
         let next = reader.next(wait)?;
         #[cfg(not(windows))]
-        let next = match reader.recv_timeout(wait) {
+        let next = match reader.events.recv_timeout(wait) {
             Ok(result) => Some(result?),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
             Err(_) => return Err(io::Error::other("终端输入已关闭")),
@@ -204,7 +278,7 @@ fn console_scope_restores_on_panic_and_error() {
         ]
     };
     let before = modes();
-    let err = with_restore(|| {
+    let err = with_restore(|_| {
         assert_ne!(modes(), before);
         Err(io::Error::other("injected error"))
     });
@@ -214,7 +288,7 @@ fn console_scope_restores_on_panic_and_error() {
     set_hook(Box::new(|_| {}));
     let mut reached = false;
     let err = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_restore(|| {
+        with_restore(|_| {
             let _reader = windows::Reader::new();
             reached = modes() != before;
             panic!("injected panic");
@@ -233,7 +307,7 @@ fn console_scope_restores_on_panic_and_error() {
     use std::panic::{catch_unwind, set_hook, take_hook};
     let raw = || terminal::is_raw_mode_enabled().unwrap();
     assert!(!raw());
-    let err = with_restore(|| {
+    let err = with_restore(|_| {
         assert!(raw());
         Err(io::Error::other("injected error"))
     });
@@ -243,7 +317,7 @@ fn console_scope_restores_on_panic_and_error() {
     set_hook(Box::new(|_| {}));
     let mut reached = false;
     let err = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_restore(|| {
+        with_restore(|_| {
             reached = raw();
             panic!("injected panic");
         })

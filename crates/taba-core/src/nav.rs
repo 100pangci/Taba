@@ -205,6 +205,9 @@ pub struct Catalog {
     pub archive: Option<Arc<Archive>>,
     pub rows: Vec<Row>,
     pub unsafe_reason: Option<Error>,
+    /// Recovered staging trees are inspected internally. Never hand their
+    /// recovery instructions or unidentified payloads to the desktop on Enter.
+    pub private_stage: bool,
     pub staging_notice: Option<Error>,
     children: HashMap<String, Vec<usize>>,
     disk_identities: Vec<Option<DiskIdentity>>,
@@ -230,6 +233,7 @@ impl Catalog {
         if path.is_dir() {
             c.begin("stage.dir", None)?;
             if Stage::marked(&path) {
+                cat.private_stage = true;
                 cat.staging_notice = Some(Error::msg(Code::Changed, "nav.notice"));
             }
             for f in fs::read_dir(&path).map_err(|e| Error::io(e, &path))? {

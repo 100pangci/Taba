@@ -1,0 +1,72 @@
+"""Drive GPUI and the actual KDE text editor, using only disposable profiles."""
+import importlib.util
+import io
+from pathlib import Path
+import sys
+import time
+import zipfile
+
+spec = importlib.util.spec_from_file_location('desktop_linux', Path(__file__).with_name('desktop_linux.py'))
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+
+
+def document():
+    with zipfile.ZipFile(outer) as wrapper:
+        assert wrapper.testzip() is None and wrapper.read('other') == b'sentinel'
+        with zipfile.ZipFile(io.BytesIO(wrapper.read('inner.zip'))) as inner:
+            assert inner.testzip() is None
+            return inner.read('doc.txt')
+
+
+with lab.Desktop(*sys.argv[1:4]) as t:
+    print('desktop', t.backend, flush=True)
+    outer = t.work / 'outer.zip'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as inner:
+        inner.writestr('doc.txt', b'Hello\n')
+    with zipfile.ZipFile(outer, 'w') as wrapper:
+        wrapper.writestr('inner.zip', buf.getvalue())
+        wrapper.writestr('other', b'sentinel')
+    t.launch()
+    print(t.latest('layout'), flush=True)
+    for item in range(2):
+        boundary = t.trace.stat().st_size
+        t.key('Home', 'Down', 'Return')
+        t.frame('depth=0', 'loading=false', offset=boundary)
+        time.sleep(.6)
+        print(t.latest('layout'), flush=True)
+    t.key('Home', 'Down', 'Return')
+    store = t.home / 'state/taba/edits'
+    path = lab.wait(lambda: next(store.glob('doc-*/document.txt'), None), 'private checkout')
+    assert path.read_bytes() == document() == b'Hello\n'
+    time.sleep(1.8)
+    print(t.latest(), flush=True)
+    if not t.wayland:
+        editor = lab.wait(lambda: next((w for w in t.windows() if w.get_wm_class() and
+                          'kwrite' in w.get_wm_class()[0].lower()), None), 'KWrite')
+        t.activate(editor)
+    t.key('Control_L+Home', 'Delete', 'a', 'Control_L+s')
+    lab.wait(lambda: path.read_bytes() == b'aello\n', 'first KWrite save')
+    t.frame('depth=1')
+    print(t.latest('layout'))
+    t.key('Control_L+Home', 'Delete', 'b', 'Control_L+s')
+    lab.wait(lambda: path.read_bytes() == b'bello\n', 'second KWrite save')
+    time.sleep(1.1)
+    t.key('Control_L+q')
+    time.sleep(.7)
+    if not t.wayland:
+        t.activate(t.win)
+    t.frame('active=true', 'depth=1')
+    t.frame('WriteBack@', kind='layout')
+    print(t.latest('layout'))
+    if not t.wayland:
+        g = t.win.get_geometry()
+        t.capture('editor-review', f'680x62+{g.x+160}+{g.y+347}')
+    assert document() == b'Hello\n'
+    t.key('Left', 'Return')
+    lab.wait(lambda: document() == b'bello\n', 'verified nested write')
+    t.frame('depth=0', 'loading=false', 'busy=false')
+    print(t.latest('layout'))
+    t.quit()
+    print('KWrite repeated save + nested write and independent ZIP checks passed')

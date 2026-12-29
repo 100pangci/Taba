@@ -388,7 +388,8 @@ pub fn run(target: Option<PathBuf>) {
         .unwrap_or_else(|| PathBuf::from("."));
     // Begin the read-only initial listing while GPUI brings up the device.
     // The reader never touches GPUI and delivers its result through Ui::poll.
-    let ui = Ui::new(&path, false, prefs);
+    let mut ui = Ui::new(&path, false, prefs);
+    ui.resume_edits();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
