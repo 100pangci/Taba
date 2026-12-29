@@ -1737,7 +1737,7 @@ fn localized_title(lang: Language, s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" · ")
 }
-fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
+pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
     if let Some(translated) = d.translated(i, lang) {
         return translated;
     }

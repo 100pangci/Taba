@@ -1653,6 +1653,10 @@ fn zip_header_warning(cx: &mut TestAppContext, mouse: bool) {
             .lines
             .concat()
             .contains("包头警告 0x2")
+            && v.scene
+                .tiles
+                .iter()
+                .any(|t| t.role == taba_classic::Role::Text && t.text.contains("包头警告 0x2"))
     }));
     h.accept(mouse);
     h.command(mouse, Cmd::Test, "f7");
@@ -2061,6 +2065,13 @@ fn changed_target_and_cancelled_conflict(cx: &mut TestAppContext, mouse: bool) {
                 .lines
                 .join("")
                 .contains("打印机.cat")
+                && v.scene
+                    .tiles
+                    .iter()
+                    .filter(|t| t.role == taba_classic::Role::Text)
+                    .map(|t| t.text.as_str())
+                    .collect::<String>()
+                    .contains("打印机.cat")
         }));
         if attempt == 0 {
             h.action(mouse, Button::Skip, "tab enter");

@@ -1510,6 +1510,9 @@ pub(super) fn delete_plan(
         &buttons,
     );
     d.lines = lines;
+    for (row, message) in &messages {
+        d.lines[*row] = message.render(Language::Chinese);
+    }
     d.messages = messages;
     Ok(d)
 }

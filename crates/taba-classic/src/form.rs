@@ -382,8 +382,8 @@ impl Drop for Suggestion {
         self.0.cancel();
     }
 }
-/// Only the key and its parameters go into a live form. In particular a
-/// filename equal to a translated label is still just data.
+/// Keep the key and parameters for each dynamic line. A filename equal
+/// to a translated label is still just data.
 pub(crate) enum Argument {
     Raw(String),
     Text(&'static str),
@@ -479,8 +479,11 @@ pub struct Dialog {
 }
 impl Dialog {
     pub(crate) fn message(&mut self, message: Message) {
+        // Preserve the full, unwrapped base text for non-rendering consumers.
+        // The scene re-renders the parameters when the user changes language.
+        let base = message.render(Language::Chinese);
         self.messages.push((self.lines.len(), message));
-        self.lines.push(String::new());
+        self.lines.push(base);
     }
     pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
         self.messages

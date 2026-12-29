@@ -825,6 +825,7 @@ impl Ui {
         if self.business(b)? {
             return Success(());
         }
+        let language = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return Success(());
         };
@@ -1057,7 +1058,14 @@ impl Ui {
                 self.push(details)
             }
             Copy => {
-                self.clipboard = Some(d.copy_text.clone().unwrap_or_else(|| d.lines.join("\n")));
+                self.clipboard = Some(d.copy_text.clone().unwrap_or_else(|| {
+                    d.lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| localized_line(language, d, i, s))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }));
                 self.message = if self.terminal {
                     "已复制到 Taba 内部缓冲区，编辑时 Ctrl+V 粘贴"
                 } else {
