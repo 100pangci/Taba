@@ -1134,5 +1134,22 @@
   "nested.single": "Choose a single regular file with a unique path.",
   "nested.delete": "Direct deletion inside a nested archive is unavailable.",
   "cmd.OpenArchive": "Open as archive",
-  "cli.inner": "Open a nested member by full relative path. Repeat from outermost to innermost."
+  "cli.inner": "Open a nested member by full relative path. Repeat from outermost to innermost.",
+  "update.zip": "This ZIP layout or extra data cannot be preserved. Save a copy instead.",
+  "update.empty": "The selected directories already exist. There are no new files.",
+  "update.changed": "The archive, its directory or an input changed. Update stopped.",
+  "update.permissions": "Cannot preserve the permissions, links or extended attributes. Save a copy.",
+  "update.format": "Only ordinary single-volume ZIP or non-solid 7z can be updated. Save a copy.",
+  "update.solid": "Solid archives are read-only. Save the edited copy.",
+  "update.build": "Building the updated archive",
+  "update.verify": "Archive inventory, metadata or content verification failed.",
+  "update.metadata": "The update would change existing metadata. Save a copy.",
+  "cli.update": "Add files to a ZIP or non-solid 7z. Publish once after verification.",
+  "cli.at": "Existing directory inside the archive, relative to its root",
+  "cli.replace": "Allow replacing files at the same paths. By default any conflict stops the update.",
+  "cli.update_plan": "Show targets, replacements and required space without writing.",
+  "update.required": "Estimated temporary space required  {size}",
+  "update.protected": "Signed packages, installers and archives with unsupported metadata are read-only.",
+  "update.encrypted": "The encryption settings cannot be preserved. Save the edited copy.",
+  "update.split": "Split archives are read-only. Save the edited copy."
 }

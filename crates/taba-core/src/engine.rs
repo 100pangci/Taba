@@ -145,7 +145,7 @@ pub fn backend_path() -> PathBuf {
     // 只加载随程序部署的库，不向上搜索可能由其他用户写入的目录。
     dir.join(BACKEND_FILE)
 }
-#[derive(Default)]
+#[derive(Default, Clone, Debug)]
 pub(crate) struct FileItem {
     pub disk: PathBuf,
     pub path: String,
@@ -166,6 +166,7 @@ pub(crate) enum Mode {
     Retain,
     SalvageList,
     SalvageExtract,
+    Update,
 }
 pub(crate) struct Run<'a> {
     pub mode: Mode,
@@ -186,6 +187,8 @@ pub(crate) struct Index {
     headers: bool,
     pub(crate) warnings: u64,
     metadata_lock: bool,
+    comments: bool,
+    solid: bool,
 }
 #[cfg(any(windows, target_os = "linux"))]
 fn backend_error(code: i32, index: u32, missing: Error) -> Error {
@@ -222,7 +225,7 @@ impl Run<'_> {
         }
         // The engine file can be replaced by the user. A writer the engine
         // does not have must not start compressing.
-        if self.mode == Mode::Create
+        if matches!(self.mode, Mode::Create | Mode::Update)
             && matches!(self.format, Format::Zip | Format::Seven)
             && !engine_support().can_create(self.format)
         {
@@ -406,6 +409,11 @@ pub(crate) fn list_parts(
                             .iter()
                             .any(|ext| n.ends_with(ext))
             });
+    let directory_id = stamp(
+        path.parent()
+            .ok_or_else(|| Error::option("modify.source"))?,
+    )?
+    .id;
     let arc = Archive {
         backing: None,
         parent: None,
@@ -422,7 +430,10 @@ pub(crate) fn list_parts(
         entries: index.entries,
         header_encrypted: index.headers,
         warnings: index.warnings,
-        metadata_lock: index.metadata_lock,
+        metadata_lock: index.metadata_lock || index.comments || index.solid,
+        protected: index.metadata_lock || (index.comments && format != Format::Zip),
+        solid: index.solid,
+        directory_id,
     };
     arc.check_source_with(c)?;
     crate::compound::open(arc, hint, c)
@@ -563,14 +574,18 @@ mod win {
     extern "C" fn notify(user: *mut c_void, k: u32, i: u32, n: u64) -> i32 {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
-            if matches!(k, 8..=10) {
+            if matches!(k, 8..=12) {
                 let mut v = ctx.data.lock().unwrap();
                 if k == 8 {
                     v.headers = true;
                 } else if k == 9 {
                     v.warnings |= n;
                 } else {
-                    v.metadata_lock = true
+                    match k {
+                        11 => v.comments = true,
+                        12 => v.solid = true,
+                        _ => v.metadata_lock = true,
+                    }
                 }
             }
             ctx.c
@@ -579,7 +594,7 @@ mod win {
                     2 => p.done = n,
                     3 => {
                         let item = match ctx.mode {
-                            Mode::Create => ctx.items.get(i as usize),
+                            Mode::Create | Mode::Update => ctx.items.get(i as usize),
                             _ => ctx
                                 .items
                                 .binary_search_by_key(&i, |v| v.index)
@@ -713,7 +728,8 @@ mod win {
                 file: FileSpec::new(d.as_ptr(), i.size, i.mtime, i.source_id),
                 path: p.as_ptr(),
                 index: i.index,
-                dir: i.dir as u32,
+                dir: u32::from(i.dir)
+                    | (u32::from(job.mode == Mode::Update && !i.disk.as_os_str().is_empty()) << 1),
             })
             .collect::<Vec<_>>();
         let ctx = Context {
@@ -903,14 +919,18 @@ mod unix {
     extern "C" fn notify(user: *mut c_void, k: u32, i: u32, n: u64) -> i32 {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
-            if matches!(k, 8..=10) {
+            if matches!(k, 8..=12) {
                 let mut v = ctx.data.lock().unwrap();
                 if k == 8 {
                     v.headers = true;
                 } else if k == 9 {
                     v.warnings |= n;
                 } else {
-                    v.metadata_lock = true
+                    match k {
+                        11 => v.comments = true,
+                        12 => v.solid = true,
+                        _ => v.metadata_lock = true,
+                    }
                 }
             }
             ctx.c
@@ -919,7 +939,7 @@ mod unix {
                     2 => p.done = n,
                     3 => {
                         let item = match ctx.mode {
-                            Mode::Create => ctx.items.get(i as usize),
+                            Mode::Create | Mode::Update => ctx.items.get(i as usize),
                             _ => ctx
                                 .items
                                 .binary_search_by_key(&i, |v| v.index)
@@ -1049,7 +1069,8 @@ mod unix {
                 file: FileSpec::new(d.as_ptr(), i.size, i.mtime, i.source_id),
                 path: p.as_ptr(),
                 index: i.index,
-                dir: i.dir as u32,
+                dir: u32::from(i.dir)
+                    | (u32::from(job.mode == Mode::Update && !i.disk.as_os_str().is_empty()) << 1),
             })
             .collect::<Vec<_>>();
         let ctx = Context {

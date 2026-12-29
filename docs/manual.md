@@ -163,3 +163,19 @@ taba extract bundle.zip --inner driver.cab --dest output --entry driver.inf
 每个 --inner 使用所在层的完整相对路径。最多八层（含最外包），每进一层只提取指定的普通文件。私有暂存合计上限 8 GiB，还受可用空间、活跃暂存数量及并行打开数约束。最后一个读者释放后清理。分卷内包应先提取整组。嵌套测试和提取在当前进程内异步运行，不交给 SSH 持久队列。多层密码相同时 CLI 可用 --password-stdin。层间密码不同且需要同时解密时请逐层提取。
 
 用 python3 -I scripts/verify_nested.py target/release/taba 复验，依赖官方 rar 和 7z。可追加[格式样本](container-formats.md)目录，核验真实 CAB 子包和用 ZIP 封装原始 CAB 后的 CAT、INF 选提。
+
+## 向已有包写入
+
+普通单卷 ZIP 和非固实 7z 可追加或替换。运行下列第一条命令只列计划。默认遇到任何同名普通文件就停止。明确指定 --replace 才允许替换。目录合并保留已有属性和未选中的后代。每次执行重新读取源文件及目标包，计划输出本身不能授权后续进程写入。
+
+```sh
+taba update work.zip --at docs text.txt images --plan --json
+taba update work.zip --at docs text.txt images --replace
+taba update outer.zip --inner folder/work.7z --at docs text.txt --replace
+```
+
+每层都要通过能力和路径检查。加密、固实、分卷、签名、安装包、RAR、链接、重名歧义、未知附加数据、ZIP64 或无法保真的属性需要另存。ZIP 只处理单磁盘标准布局，中央目录不超过 64 MiB，目录与本地头合计不超过 128 MiB。保留原有名称编码、注释、时间和属性。替换内容由 SDK 重新压缩，未修改的本地记录原样复制。非固实 7z 通过 SDK 按原索引复制和替换。新建普通 7z 关闭固实模式。Linux 还检查原文件所有者、硬链接、权限和安全标签。不丢弃额外 ACL 或不识别的扩展属性。
+
+在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
+
+Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败，并检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。

@@ -732,7 +732,7 @@ pub(crate) mod linux {
         from: &Path,
         to: &Path,
         verified: &File,
-        before: Option<(&Stamp, &Path)>,
+        before: Option<(&Stamp, &Path, &mut Option<Stamp>)>,
         expected: Option<&DirGuard>,
     ) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
@@ -767,7 +767,7 @@ pub(crate) mod linux {
         }
         origin.sync_all()?;
         b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
-        if let Some((expected, saved)) = before {
+        if let Some((expected, saved, rolled_back)) = before {
             if saved.parent() != from.parent() || stamp(to)? != *expected {
                 return Err(Error::conflict(to));
             }
@@ -775,6 +775,7 @@ pub(crate) mod linux {
             if file_identity(&old, to)? != expected.id || old.metadata()?.nlink() != 1 {
                 return Err(Error::conflict(to));
             }
+            let staged = stamp(from)?;
             // 原件与新件原子交换，随后核对被移入私有目录的原件。失败时保留两份副本。
             move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
             let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
@@ -785,7 +786,28 @@ pub(crate) mod linux {
                 }
                 return Err(Error::conflict(to));
             }
-            move_at(&a, from, &a, saved, libc::RENAME_NOREPLACE)?;
+            if let Err(error) = move_at(&a, from, &a, saved, libc::RENAME_NOREPLACE) {
+                // The exchange succeeded but the backup could not be named.
+                // Under the same directory and inode locks, roll back only
+                // while both names still refer to the two exchanged files.
+                let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
+                let backup = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
+                let now = stamp(to)?;
+                if file_identity(&current, to)? == file_identity(&origin, from)?
+                    && now.id == staged.id
+                    && now.modified == staged.modified
+                    && now.size == staged.size
+                    && file_identity(&backup, from)? == expected.id
+                {
+                    move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
+                    target_dir.sync_all()?;
+                    let returned = stamp(from)?;
+                    if returned.id == staged.id && stamp(to)?.id == expected.id {
+                        *rolled_back = Some(returned);
+                    }
+                }
+                return Err(error);
+            }
         } else {
             move_at(&a, from, &b, to, libc::RENAME_NOREPLACE)?;
         }

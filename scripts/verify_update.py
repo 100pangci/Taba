@@ -1,0 +1,214 @@
+"""Linux CLI integration. Touch only a private, synthetic corpus.
+--faults uses strace injection on its own direct child, never a running user process.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import stat
+import struct
+import subprocess as sp
+import tempfile
+import time
+import warnings
+import zipfile
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def run(*args, error=None, prefix=(), data=b''):
+    p = sp.run([*prefix, exe, *args, '--json'], cwd=root, env=env, input=data,
+               capture_output=True, timeout=90)
+    assert not p.stderr and p.stdout, p.returncode
+    doc = json.loads(p.stdout)
+    assert doc['command'] == args[0] and doc['schema_version'] == 1
+    if error:
+        assert p.returncode and doc['error']['code'] in error, (p.returncode, doc['error'])
+        return doc['error']['code']
+    assert not p.returncode and not doc['error'], doc['error']
+    return doc['data']
+
+
+def seven(*args, read=False):
+    return sp.run(['7z', *args], cwd=root, env=env, input=b'', check=True,
+                  stdout=sp.PIPE if read else sp.DEVNULL, timeout=60).stdout
+
+
+def archive(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as z:
+        z.comment = b'preserve \x00binary comment'
+        for name, data in files:
+            info = zipfile.ZipInfo(name, (2021, 4, 5, 6, 7, 8))
+            info.comment = b'\xffnote'
+            info.extra = struct.pack('<HHBI', 0x5455, 5, 1, 1617602828)
+            info.external_attr = (0o40750 if name.endswith('/') else 0o100640) << 16
+            z.writestr(info, data, zipfile.ZIP_DEFLATED if data else zipfile.ZIP_STORED)
+    return out.getvalue()
+
+
+def metadata(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        assert z.testzip() is None
+        return (z.comment, {i.filename: (i.date_time, i.external_attr, i.extra, i.comment,
+                                        i.flag_bits & 0x800) for i in z.infolist()})
+
+
+def raw_record(data, name):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        start = z.getinfo(name).header_offset
+        end = min([i.header_offset for i in z.infolist() if i.header_offset > start] + [z.start_dir])
+        return data[start:end]
+
+
+def exercise():
+    base = root / 'base.zip'
+    doc = root / 'doc.txt'
+    doc.write_bytes(b'edited content\n' * 125)
+    new = root / 'new'
+    (new / 'empty').mkdir(parents=True)
+    (new / 'file').write_bytes(b'added')
+    files = [('a/doc.txt', b'OLD'), ('b/doc.txt', b'unchanged' * 100),
+             ('a/empty/', b''), ('a/刷新#%{}.txt', b'other')]
+    original = archive(files)
+    base.write_bytes(original)
+    base.chmod(0o640)
+    args = ['update', base, '--at', 'a', doc, new]
+    plan = run(*args, '--plan')
+    assert plan['required'] > 0 and [t['path'] for t in plan['targets']
+                                     if t['replace_index'] is not None] == ['a/doc.txt']
+    run(*args, error={'conflict'})
+    assert base.read_bytes() == original
+    for _ in range(2):
+        run(*args, '--replace')
+        assert stat.S_IMODE(base.stat().st_mode) == 0o640
+        seven('t', base)
+        updated = base.read_bytes()
+        with zipfile.ZipFile(base) as z:
+            assert len(z.namelist()) == len(set(z.namelist())) == 7
+            assert z.read('a/doc.txt') == doc.read_bytes()
+            assert z.read('b/doc.txt') == files[1][1]
+            assert z.read('a/new/file') == b'added'
+            assert z.getinfo('a/new/empty/').is_dir()
+        comment, before = metadata(original)
+        after_comment, after = metadata(updated)
+        assert comment == after_comment
+        assert all(before[name] == after[name] for name in before)
+        for name, _ in files[1:]:
+            assert raw_record(original, name) == raw_record(updated, name)
+    print('ZIP raw records, comments, extra fields, attributes, directory merge, retry OK')
+    chain = root / 'chain.zip'
+    chain.write_bytes(archive([('left/file.zip', original), ('right/file.zip', original)]))
+    run('update', chain, '--inner', 'left/file.zip', '--at', 'a', doc, '--replace')
+    with zipfile.ZipFile(chain) as z:
+        assert z.read('right/file.zip') == original
+        with zipfile.ZipFile(io.BytesIO(z.read('left/file.zip'))) as inner:
+            assert inner.read('a/doc.txt') == doc.read_bytes()
+            assert inner.read('b/doc.txt') == files[1][1]
+    base.write_bytes(original)
+    non_solid = root / 'work.7z'
+    seven('a', '-ms=off', non_solid, base, doc)
+    doc.write_bytes(b'next save')
+    run('update', non_solid, '--inner', 'base.zip', '--at', 'a', doc, '--replace')
+    with zipfile.ZipFile(io.BytesIO(seven('x', '-so', non_solid, 'base.zip', read=True))) as z:
+        assert z.read('a/doc.txt') == doc.read_bytes()
+    seven('t', non_solid)
+    run('update', non_solid, doc, new, '--replace')
+    assert seven('x', '-so', non_solid, 'doc.txt', read=True) == doc.read_bytes()
+    assert seven('x', '-so', non_solid, 'new/file', read=True) == b'added'
+    print('ZIP → ZIP, non-solid 7z → ZIP, 7z add and replace with independent readback OK')
+    solid = root / 'solid.7z'
+    seven('a', '-ms=on', solid, base, doc)
+    locked = root / 'private.zip'
+    run('create', locked, doc, '--password-stdin', data=os.urandom(16).hex().encode()+b'\n')
+    rar = root / 'readonly.rar'
+    sp.run(['rar', 'a', '-cfg-', '-idq', '-ep', rar, base], env=env, cwd=root, check=True,
+           timeout=60, input=b'')
+    package = root / 'renamed.zip'
+    package.write_bytes(archive([('META-INF/TEST.SF', b'sig'), ('doc.txt', b'preserve')]))
+    duplicate = root / 'dup.zip'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        duplicate.write_bytes(archive([('doc.txt', b'1'), ('doc.txt', b'2')]))
+    for path, inner, error in [(rar, ['--inner', base.name], 'read_only'),
+                               (solid, [], 'read_only'), (locked, [], 'read_only'),
+                               (package, [], 'read_only'), (duplicate, [], 'ambiguous')]:
+        before = digest(path)
+        run('update', path, *inner, doc, '--replace', error={error})
+        assert digest(path) == before
+    base.chmod(0o400)
+    run(*args, '--replace', error={'read_only'})
+    base.chmod(0o640)
+    os.link(base, root / 'alias.zip')
+    run(*args, '--replace', error={'read_only'})
+    assert base.read_bytes() == original
+    print('RAR outer, solid, encrypted, signed, duplicate, read-only, hard link refusals OK')
+
+
+def faults():
+    base = root / 'failure.zip'
+    original = archive([('data', b'old')])
+    base.write_bytes(original)
+    edit = root / 'data'
+    edit.write_bytes(os.urandom(2**20))
+    before = digest(edit)
+    args = ['update', base, edit, '--replace']
+    for inject, error in [('write:error=ENOSPC:when=2', 'space'),
+                          ('renameat2:error=EACCES:when=1', 'permission'),
+                          ('renameat2:error=EACCES:when=2', 'permission')]:
+        prefix = ['strace', '-qq', '-o', os.devnull, '-e', f'inject={inject}']
+        run(*args, prefix=prefix, error={error})
+        assert base.read_bytes() == original
+        assert digest(edit) == before and not list(root.glob('.taba-*'))
+    print('ENOSPC while staging and EACCES at rename, input and archive unchanged OK')
+    edit.write_bytes(os.urandom(4*2**20))
+    before = digest(edit)
+    for sig in [signal.SIGINT, signal.SIGKILL]:
+        p = sp.Popen([exe, *args, '--json'], cwd=root, env=env, stdin=sp.DEVNULL,
+                     stderr=sp.PIPE, stdout=sp.PIPE)
+        try:
+            deadline = time.monotonic() + 25
+            while not list(root.glob('.taba-*/updated-0.delta.zip')):
+                assert p.poll() is None and time.monotonic() < deadline
+                time.sleep(.001)
+            p.send_signal(sig)
+            out, err = p.communicate(timeout=30)
+            if sig == signal.SIGINT:
+                assert not err and p.returncode == 130 and json.loads(out)['error']['code'] == 'cancelled'
+                assert not list(root.glob('.taba-*'))
+            else:
+                assert p.returncode == -sig
+                # An interrupted private stage is kept for recovery, never reused.
+                dirs = list(root.glob('.taba-*'))
+                assert len(dirs) == 1 and stat.S_IMODE(dirs[0].stat().st_mode) == 0o700
+                assert (dirs[0] / 'original-0.zip').read_bytes() == original
+            assert base.read_bytes() == original and digest(edit) == before
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    run(*args)
+    assert digest(edit) == before
+    with zipfile.ZipFile(base) as z:
+        assert z.read('data') == edit.read_bytes()
+    print('SIGINT cleanup, SIGKILL recovery and explicit retry OK')
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument('exe', type=Path)
+parser.add_argument('--faults', action='store_true')
+options = parser.parse_args()
+exe = options.exe.resolve(strict=True)
+with tempfile.TemporaryDirectory(prefix='taba-update-') as d:
+    root = Path(d)
+    env = dict(os.environ, HOME=d, XDG_STATE_HOME=d, XDG_CONFIG_HOME=d, TMPDIR=d)
+    env.pop('RAR', None)
+    exercise()
+    if options.faults:
+        faults()

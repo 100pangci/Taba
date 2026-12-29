@@ -343,6 +343,8 @@ impl Stage {
         let expected = self.members.lock().unwrap()[self.leaf(from)?].id;
         #[cfg(target_os = "linux")]
         let verified = self.open_owned(from, false)?;
+        #[cfg(target_os = "linux")]
+        let mut rolled_back = None;
         match replace(
             from,
             to,
@@ -350,6 +352,8 @@ impl Stage {
             saved,
             #[cfg(target_os = "linux")]
             &verified,
+            #[cfg(target_os = "linux")]
+            &mut rolled_back,
         ) {
             Ok(()) if stamp(to).ok().is_some_and(|s| s.id == expected) => {
                 self.record(saved, before.id)
@@ -359,6 +363,16 @@ impl Stage {
                 Err(changed(to))
             }
             Err(e) => {
+                // An exchange followed by a verified rollback changes ctime.
+                // Only accept that exact returned stamp for normal cleanup.
+                #[cfg(target_os = "linux")]
+                if let Some(staged) = rolled_back
+                    && let Some(member) = self.members.lock().unwrap().get_mut(self.leaf(from)?)
+                    && let Some(sealed) = &mut member.sealed
+                    && staged.id == member.id
+                {
+                    sealed.changed = staged.changed;
+                }
                 // Keep all possible recovery copies if Windows partially moved
                 // the original or a different object appeared during replacement.
                 if !matches!(existing(saved), Ok(None)) || !to.exists() {
@@ -369,6 +383,9 @@ impl Stage {
         }
     }
 
+    pub(crate) fn keep_for_recovery(&self) {
+        self.preserve.store(true, Ordering::Release);
+    }
     fn clean(&mut self) -> bool {
         let Some(mut guard) = self.guard.take() else {
             return true;

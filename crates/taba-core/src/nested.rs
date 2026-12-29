@@ -104,6 +104,7 @@ impl Archive {
                 stamp: before,
             }));
         }
+        child.directory_id = self.directory_id;
         child.path.clone_from(&self.path);
         child.parts.clone_from(&self.parts);
         child.stamps.clone_from(&self.stamps);

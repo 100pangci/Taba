@@ -1134,5 +1134,22 @@
   "nested.single": "请选择一个路径唯一的普通文件",
   "nested.delete": "内层包暂不支持直接删除",
   "cmd.OpenArchive": "作为压缩包打开",
-  "cli.inner": "打开指定内层包，按从外到内的顺序重复，使用每层的完整相对路径"
+  "cli.inner": "打开指定内层包，按从外到内的顺序重复，使用每层的完整相对路径",
+  "update.zip": "该 ZIP 的记录布局或附加数据无法原样保留，请另存文件",
+  "update.empty": "所选目录已存在，没有可添加的文件",
+  "update.changed": "源归档、所在目录或输入已改变，已停止更新",
+  "update.permissions": "无法原样保留文件权限、链接或扩展属性，请另存",
+  "update.format": "只能更新普通单卷 ZIP 或非固实 7z，请另存文件",
+  "update.solid": "固实包只读，请另存修改副本",
+  "update.build": "生成更新后的归档",
+  "update.verify": "新包的清单、元数据或内容校验失败",
+  "update.metadata": "更新会改变已有成员的元数据，已停止，请另存",
+  "cli.update": "向已有 ZIP 或非固实 7z 追加文件，生成并验证候选包后一次替换原包",
+  "cli.at": "目标包内已有目录的完整相对路径，默认包根",
+  "cli.replace": "明确允许替换同一路径的文件，默认遇到冲突就停止",
+  "cli.update_plan": "仅列出写入范围、替换项及所需空间",
+  "update.required": "所需暂存空间约 {size}",
+  "update.protected": "签名、安装程序或附加数据受保护，不能更新原包",
+  "update.encrypted": "不能原样保留加密设置，请另存修改副本",
+  "update.split": "不支持原地更新分卷包，请另存修改副本"
 }

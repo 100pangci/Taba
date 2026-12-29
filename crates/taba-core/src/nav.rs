@@ -209,6 +209,7 @@ pub struct Catalog {
     children: HashMap<String, Vec<usize>>,
     disk_identities: Vec<Option<DiskIdentity>>,
     pub delete_block: Option<&'static str>,
+    pub update_block: Option<&'static str>,
 }
 impl Catalog {
     pub fn read(path: &Path, password: Option<&str>, c: &Control) -> Result<Arc<Self>> {
@@ -372,6 +373,7 @@ impl Catalog {
             }
         }
         cat.delete_block = a.delete_block();
+        cat.update_block = a.update_block();
         cat.archive = Some(a);
         cat.finish(c)
     }

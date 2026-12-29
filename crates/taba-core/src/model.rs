@@ -660,6 +660,12 @@ pub struct Archive {
     #[serde(skip)]
     pub metadata_lock: bool,
     #[serde(skip)]
+    pub(crate) protected: bool,
+    #[serde(skip)]
+    pub(crate) solid: bool,
+    #[serde(skip)]
+    pub(crate) directory_id: u128,
+    #[serde(skip)]
     pub stamps: Vec<crate::Stamp>,
 }
 impl Archive {

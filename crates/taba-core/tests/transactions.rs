@@ -657,3 +657,154 @@ fn nested_source_replacement_or_cancel_never_redirects_a_saved_selection() {
     assert!(!dest.exists());
     assert_eq!(fs::read(&source).unwrap(), unchanged);
 }
+
+#[test]
+fn append_replace_merge_and_replay_are_bound_to_exact_ordinary_members() {
+    for format in [Format::Zip, Format::Seven] {
+        let root = sandbox();
+        let dir = root.path();
+        let archive = dir.join(format!("work.{}", format.extension()));
+        for path in ["a/empty", "b", "delta/more/empty", "delta/more/data"] {
+            fs::create_dir_all(dir.join(path)).unwrap();
+        }
+        for (name, data) in [
+            ("a/same.txt", "first"),
+            ("b/same.txt", "second"),
+            ("delta/same.txt", "changed"),
+            ("delta/more/data/new", "new"),
+        ] {
+            fs::write(dir.join(name), data).unwrap();
+        }
+        create(
+            &archive,
+            &[dir.join("a"), dir.join("b")],
+            &CreateOptions {
+                format,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
+        let read = || list(&archive, None, &Control::default()).unwrap();
+        let sources = [dir.join("delta/same.txt"), dir.join("delta/more")];
+        let a = read();
+        let before = fs::read(&archive).unwrap();
+        let p = UpdatePlan::append(&a, "a", &sources, &Control::default()).unwrap();
+        assert_eq!(p.replacements(), 1);
+        let first = p.targets().iter().find(|t| t.path == "a/same.txt").unwrap();
+        assert_eq!(
+            first.replace_index,
+            Some(a.member("a/same.txt", &Control::default()).unwrap().index)
+        );
+        assert_eq!(
+            p.commit(&a, false, &Control::default()).unwrap_err().code,
+            Code::Conflict
+        );
+        let cancelled = Control::default();
+        cancelled.cancel();
+        assert_eq!(
+            p.commit(&a, true, &cancelled).unwrap_err().code,
+            Code::Cancelled
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        p.commit(&a, true, &Control::default()).unwrap();
+        let updated = fs::read(&archive).unwrap();
+        assert_ne!(before, updated);
+        assert_eq!(
+            p.commit(&a, true, &Control::default()).unwrap_err().code,
+            Code::Changed
+        );
+        assert_eq!(fs::read(&archive).unwrap(), updated);
+        let a = read();
+        let p = UpdatePlan::append(&a, "a", &sources, &Control::default()).unwrap();
+        p.commit(&a, true, &Control::default()).unwrap();
+        let after = read();
+        assert_eq!(a.entries.len(), after.entries.len());
+        let dest = dir.join("result");
+        extract(
+            &after,
+            &ExtractRequest {
+                selection: Selection::all(),
+                dest: dest.clone(),
+                conflict: Conflict::Fail,
+            },
+            None,
+            &Control::default(),
+        )
+        .unwrap();
+        assert!(dest.join("a/empty").is_dir() && dest.join("a/more/empty").is_dir());
+        for (name, data) in [
+            ("a/same.txt", "changed"),
+            ("b/same.txt", "second"),
+            ("a/more/data/new", "new"),
+        ] {
+            assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn inside_out_commit_rechecks_disk_edit_and_parent_archive() {
+    let root = sandbox();
+    let dir = root.path();
+    let outer = dir.join("outer.zip");
+    let inner = dir.join("inner.zip");
+    let item = dir.join("doc.txt");
+    fs::write(&item, "base").unwrap();
+    create(
+        &inner,
+        std::slice::from_ref(&item),
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    create(
+        &outer,
+        &[inner],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let read = || list_chain(&outer, &["inner.zip".to_owned()], None, &Control::default()).unwrap();
+    let original = fs::read(&outer).unwrap();
+    let a = read();
+    let name = Member {
+        path: "doc.txt".to_owned(),
+        index: 0,
+    };
+    fs::write(&item, "edit").unwrap();
+    let plan = || UpdatePlan::replace_member(&a, &name, &item, &Control::default()).unwrap();
+    let stale = plan();
+    fs::write(&item, "next").unwrap();
+    assert_eq!(
+        stale
+            .commit(&a, true, &Control::default())
+            .unwrap_err()
+            .code,
+        Code::Changed
+    );
+    assert_eq!(fs::read(&outer).unwrap(), original);
+    let first = plan();
+    let second = plan();
+    first.commit(&a, true, &Control::default()).unwrap();
+    assert_eq!(
+        second
+            .commit(&a, true, &Control::default())
+            .unwrap_err()
+            .code,
+        Code::Changed
+    );
+    assert_eq!(
+        preview_entry(&read(), "doc.txt", None, &Control::default())
+            .unwrap()
+            .text,
+        "next"
+    );
+    assert_eq!(fs::read_to_string(&item).unwrap(), "next");
+    assert!(!fs::read_dir(dir).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".taba-")
+    }));
+}

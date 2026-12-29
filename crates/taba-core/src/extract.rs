@@ -350,6 +350,7 @@ pub(crate) fn replace(
     before: &Stamp,
     saved: &Path,
     #[cfg(target_os = "linux")] verified: &File,
+    #[cfg(target_os = "linux")] rolled_back: &mut Option<Stamp>,
 ) -> Result<()> {
     // Cooperating writers acquire this lock before the final stamp check.
     let lease = read_for_replacement(to, before)?;
@@ -384,7 +385,7 @@ pub(crate) fn replace(
         }
     }
     #[cfg(target_os = "linux")]
-    linux::publish(from, to, verified, Some((before, saved)), None)?;
+    linux::publish(from, to, verified, Some((before, saved, rolled_back)), None)?;
     #[cfg(not(any(windows, target_os = "linux")))]
     return Err(Error::msg(Code::Unsupported, "extract.platform"));
     Ok(())

@@ -149,6 +149,23 @@ pub enum Command {
         #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","ask"],hide_possible_values=true, hide_default_value=true, help=help_text("cli.conflict"))]
         on_conflict: String,
     },
+    #[command(about=help_text("cli.update"),help_template=help_template(false))]
+    Update {
+        #[arg(help=help_text("cli.source"))]
+        archive: PathBuf,
+        #[arg(required=true,num_args=1..,help=help_text("cli.inputs"))]
+        sources: Vec<PathBuf>,
+        #[arg(long,help=help_text("cli.inner"))]
+        inner: Vec<String>,
+        #[arg(long,default_value="",hide_default_value=true,help=help_text("cli.at"))]
+        at: String,
+        #[arg(long,help=help_text("cli.replace"))]
+        replace: bool,
+        #[arg(long,help=help_text("cli.update_plan"))]
+        plan: bool,
+        #[arg(long,help=help_text("cli.json"))]
+        json: bool,
+    },
     #[command(about = help_text("cli.create"), help_template=help_template(false), after_help=[help_text("cli.password"), help_text("cli.create_example")].join("\n"))]
     Create {
         #[arg(help = help_text("cli.archive"))]
@@ -244,6 +261,11 @@ enum Payload {
         text: String,
     },
     List(Archive),
+    Update {
+        path: String,
+        required: u64,
+        targets: Vec<UpdateTarget>,
+    },
     Write(Report),
     Test {
         format: Format,
@@ -295,12 +317,32 @@ impl Document<'_> {
             #[cfg(any(windows, target_os = "linux"))]
             Some(Payload::Extra(v)) => writeln!(w, "{v:#}")?,
             Some(Payload::Help { text }) => writeln!(w, "{text}")?,
+            Some(Payload::Update {
+                path,
+                required,
+                targets,
+            }) => {
+                writeln!(w, "{}", safe_text(path))?;
+                writeln!(
+                    w,
+                    "{}",
+                    lang.format("update.required", &[("size", &size(*required))])
+                )?;
+                for target in targets {
+                    let id = if target.replace_index.is_some() {
+                        "form.replace"
+                    } else {
+                        "cmd.Add"
+                    };
+                    writeln!(w, "{}  {}", lang.text(id), safe_text(&target.path))?;
+                }
+            }
             Some(Payload::List(a)) => {
                 writeln!(
                     w,
                     "{}  ·  {}  ·  {}",
                     a.format.name(),
-                    safe_text(&a.path.to_string_lossy()),
+                    safe_text(&a.logical_name()),
                     lang.count("entries", a.entries.len())
                 )?;
                 if a.warnings != 0 {
@@ -505,7 +547,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                     warnings: a.warnings,
                     verified: true,
                     volumes: a.parts.len(),
-                    path: a.path,
+                    path: PathBuf::from(a.logical_name()),
                 },
             })
         }
@@ -545,6 +587,29 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 pass.as_ref().map(|s| s.as_str()),
                 c,
             )?))
+        }
+        Command::Update {
+            archive,
+            sources,
+            inner,
+            at,
+            replace,
+            plan,
+            ..
+        } => {
+            let a = list_chain(&archive, &inner, None, c)?;
+            let update = UpdatePlan::append(&a, &at, &sources, c)?;
+            if plan {
+                return Ok(Response {
+                    partial: false,
+                    data: Payload::Update {
+                        path: a.logical_name(),
+                        required: update.required(),
+                        targets: update.targets().to_vec(),
+                    },
+                });
+            }
+            Ok(written(update.commit(&a, replace, c)?))
         }
         Command::Create {
             output,

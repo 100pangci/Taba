@@ -574,9 +574,13 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
     HR GetUpdateItemInfo(D i, Int32 *data, Int32 *props, D *old) noexcept override {
         if (i >= job.r.count)
             return E_INVALIDARG;
-        bool fresh = job.r.mode == 3;
+        // Mode 7 mixes exact retained indices, new records and data-only
+        // replacements. Preserve old properties when changing only a stream.
+        const auto &item = job.r.items[i];
+        const bool fresh = job.r.mode == 3 || (job.r.mode == 7 && item.index == D(-1));
+        const bool replace = job.r.mode == 7 && (item.dir & 2) != 0;
         if (data)
-            *data = fresh;
+            *data = fresh || replace;
         if (props)
             *props = fresh;
         if (old)
@@ -603,7 +607,7 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         case kpidIsDir:
         case kpidIsAnti:
             v->vt = VT_BOOL;
-            v->boolVal = (id == kpidIsDir && it.dir) ? VARIANT_TRUE : VARIANT_FALSE;
+            v->boolVal = (id == kpidIsDir && (it.dir & 1)) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case kpidSize:
             v->vt = VT_UI8;
@@ -611,7 +615,7 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
             break;
         case kpidAttrib:
             v->vt = VT_UI4;
-            v->ulVal = it.dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+            v->ulVal = (it.dir & 1) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
             break;
         case kpidMTime:
             if (it.file.mtime) {
@@ -628,7 +632,7 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
             return E_INVALIDARG;
         CHECK(job.check(3, i));
         auto &it = job.r.items[i];
-        if (it.dir || job.r.mode != 3)
+        if ((it.dir & 1) || (job.r.mode != 3 && !(job.r.mode == 7 && (it.dir & 2))))
             return S_OK;
         try {
             Owned<Input> file(new Input(job, true));
@@ -726,7 +730,7 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
         row.atime = number(kpidATime);
         Value comment;
         if (arc->GetProperty(i, kpidComment, &comment) == S_OK && comment.vt != VT_EMPTY)
-            CHECK(job.check(10));
+            CHECK(job.check(11));
         if (number(kpidIsDir))
             row.flags |= 1;
         if (number(kpidEncrypted))
@@ -767,6 +771,7 @@ HRESULT settings(Job &job, IOutArchive *arc) {
     key(L"x").u32(r.level);
     key(L"mt").u32(1);
     if (r.format == 7) {
+        key(L"s").boolean(false);
         key(L"0").text(r.level ? L"LZMA2" : L"Copy");
         if (r.dict)
             key(L"0d").u32(r.dict);
@@ -837,9 +842,12 @@ HRESULT execute(Job &job, Factory create) {
             CHECK(job.check(9, 0, warning.num()));
         if (job.asked)
             CHECK(job.check(8));
+        Value solid;
+        if (r.format == 7 && arc->GetArchiveProperty(kpidSolid, &solid) == S_OK && solid.num())
+            CHECK(job.check(12));
         Value comment, physical;
         if (arc->GetArchiveProperty(kpidComment, &comment) == S_OK && comment.vt != VT_EMPTY)
-            CHECK(job.check(10));
+            CHECK(job.check(11));
         if (arc->GetArchiveProperty(kpidPhySize, &physical) == S_OK && physical.num() &&
             physical.num() != source->offsets.back())
             CHECK(job.check(10));
@@ -860,6 +868,8 @@ HRESULT execute(Job &job, Factory create) {
                                 indices.empty() ? D(-1) : D(indices.size()), r.mode == 2, cb.p);
         }
         CHECK(arc->QueryInterface(IID_IOutArchive, writer.put()));
+        if (r.mode == 7)
+            CHECK(settings(job, writer.p));
     } else {
         CHECK(create(&handler, &IID_IOutArchive, writer.put()));
         CHECK(settings(job, writer.p));

@@ -27,7 +27,7 @@ pub fn suggested_name(sources: &[PathBuf], single_directory: bool, format: Forma
     .unwrap_or("压缩包");
     format!("{stem}.{}", format.extension())
 }
-fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
+pub(crate) fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
     if paths.is_empty() {
         return Err(Error::option("create.source"));
     }
@@ -109,7 +109,7 @@ fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>
     }
     Ok(files)
 }
-fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
+pub(crate) fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
     for file in files {
         c.check()?;
         let s = stamp(&file.disk)?;

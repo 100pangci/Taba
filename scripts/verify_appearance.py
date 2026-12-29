@@ -61,13 +61,13 @@ def cli(exe, cfg, env, work):
         error = run('test', 'missing.zip')
         assert error.returncode and 'missing.zip' in error.stderr.decode()
         assert ('Archive not found' if lang == 'en' else '找不到压缩包') in error.stderr.decode()
-        for command in ('list', 'test', 'create', 'extract', 'repair', 'jobs', 'batch', 'engines'):
+        for command in ('list', 'test', 'create', 'extract', 'update', 'repair', 'jobs', 'batch', 'engines'):
             help_text = run(command, '--help')
             assert not help_text.returncode and b'--help' in help_text.stdout, command
             if lang == 'en':
                 assert not re.search('[一-龥]', help_text.stdout.decode()), command
         docs = []
-        for command in ['list', 'test', 'extract', 'create']:
+        for command in ['list', 'test', 'extract', 'create', 'update']:
             help_json = run(command, '--json', '--help')
             assert not help_json.returncode and help_json.stdout
             docs.append((help_json.returncode, json.loads(help_json.stdout)))
@@ -76,6 +76,9 @@ def cli(exe, cfg, env, work):
         result = run('list', opaque, '--json')
         assert not result.returncode
         docs.append(json.loads(result.stdout))
+        planned = run('update', opaque, payload, '--plan', '--json')
+        assert not planned.returncode and json.loads(planned.stdout)['data']['targets'][0]['path'] == payload.name
+        docs.append(json.loads(planned.stdout))
         copied = work / 'literal-output'
         extracted = run('extract', opaque, '--dest', copied, '--json')
         assert not extracted.returncode and fingerprints(copied) == {n: digest(n.encode()) for n in names}

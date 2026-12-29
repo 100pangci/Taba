@@ -37,7 +37,7 @@ impl DeleteRequest {
         Ok(Self { selection, indices })
     }
 }
-fn duplicate(tmp: &Stage, source: &Path, copy: &Path, c: &Control) -> Result<()> {
+pub(crate) fn duplicate(tmp: &Stage, source: &Path, copy: &Path, c: &Control) -> Result<()> {
     #[cfg(target_os = "linux")]
     let mut file = linux::open(source, libc::O_RDONLY | libc::O_NONBLOCK)?;
     #[cfg(not(target_os = "linux"))]

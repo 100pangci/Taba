@@ -29,7 +29,9 @@ pub use create::*;
 mod digest;
 pub use digest::*;
 mod modify;
+mod update;
 pub use modify::*;
+pub use update::*;
 mod preview;
 pub use preview::*;
 
