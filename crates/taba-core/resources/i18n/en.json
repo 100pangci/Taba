@@ -1225,5 +1225,6 @@
   "transfer.directory": "New output folder",
   "transfer.progress": "Preparing files · {stage} · {bytes} · Esc to cancel · F8 for details",
   "error.retained_after": "{error} · Check temporary files in the retained folder {path}",
-  "edit.writer": "Close the editor before discarding. A writer is active or this file system cannot protect the copy. Your changes were kept."
+  "edit.writer": "Close the editor before discarding. A writer is active or this file system cannot protect the copy. Your changes were kept.",
+  "edit.open_readonly": "Opened a private plaintext copy. The archive is read-only. Use Ctrl+E to save a copy or discard."
 }

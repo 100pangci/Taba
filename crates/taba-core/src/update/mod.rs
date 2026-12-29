@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 mod verify;
+#[cfg(target_os = "linux")]
+pub(crate) use verify::preserve_mode;
 mod zip;
 
 #[derive(Clone, Debug)]
@@ -65,6 +67,11 @@ impl Archive {
             Some("model.warning")
         } else if self.protected {
             Some("update.protected")
+        } else if self.format == Format::Zip
+            && (self.entries.len() >= usize::from(u16::MAX)
+                || self.layer_size().is_none_or(|s| s >= u64::from(u32::MAX)))
+        {
+            Some("update.zip")
         } else if self.entries.iter().any(|e| e.link) {
             Some("model.links")
         } else if self.stamps.iter().any(|s| s.readonly) {
@@ -74,7 +81,7 @@ impl Archive {
         }
     }
 
-    fn writable(&self, c: &Control) -> Result<()> {
+    pub(crate) fn writable(&self, c: &Control) -> Result<()> {
         if let Some(reason) = self.update_block() {
             return Err(Error::msg(Code::ReadOnly, reason).at(self.logical_name()));
         }

@@ -221,6 +221,16 @@ impl Store {
             return Err(Error::msg(Code::Unsupported, "edit.unsafe").at(path));
         }
         let len = e.size.filter(|n| *n <= LIMIT).ok_or_else(limit)?;
+        // The inexpensive catalog flag is only a hint. Before offering
+        // write-back, check record layout, source access, and every ancestor.
+        // Loss of this source identity must also stop read-only checkout.
+        let read_only = match a.writable(c) {
+            Ok(()) => false,
+            Err(err) if matches!(err.code, Code::Changed | Code::Cancelled | Code::Conflict) => {
+                return Err(err);
+            }
+            Err(_) => true,
+        };
         let _guard = self.check()?;
         let _lease = lock_sidecar(&self.root.join("collection"), c)?;
         let existing = self.inventory(c)?;
@@ -269,7 +279,7 @@ impl Store {
                 index: e.index,
             },
             baseline,
-            read_only: a.update_block().is_some() || extract::check_index(a, Some(c)).is_err(),
+            read_only,
         };
         c.check()?;
         let manifest = folder.join(MANIFEST);

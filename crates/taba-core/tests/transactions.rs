@@ -332,6 +332,32 @@ fn remove_first(a: &Archive) -> DeleteRequest {
     .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn deletion_preserves_archive_permissions_and_refuses_aliases() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = sandbox();
+    let path = dir.path().join("archive.zip");
+    fs::copy("tests/data/打印机驱动.zip", &path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    delete(&a, &remove_first(&a), &Control::default()).unwrap();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    let alias = dir.path().join("alias.zip");
+    fs::hard_link(&path, &alias).unwrap();
+    let before = fs::read(&path).unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    assert_eq!(
+        delete(&a, &remove_first(&a), &Control::default())
+            .unwrap_err()
+            .code,
+        Code::ReadOnly
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&alias).unwrap(), before);
+}
+
 #[test]
 #[cfg(windows)]
 fn cannot_replace_a_busy_archive() {

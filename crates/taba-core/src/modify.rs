@@ -188,6 +188,8 @@ pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
             settings: None,
         }
         .execute(c)?;
+        #[cfg(target_os = "linux")]
+        update::preserve_mode(a, &tmp.open_owned(&new, false)?)?;
         tmp.seal(&new)?;
         let updated = list(&new, None, c)?;
         test(&updated, None, c)?;

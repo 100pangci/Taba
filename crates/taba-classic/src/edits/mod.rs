@@ -331,8 +331,13 @@ impl Ui {
             Event::Launched(copy, editor) => {
                 self.edits.terminal = editor;
                 if let Some(copy) = copy {
+                    let writable = copy.writable();
                     self.track(copy);
-                    "edit.launched"
+                    if writable {
+                        "edit.launched"
+                    } else {
+                        "edit.open_readonly"
+                    }
                 } else {
                     "edit.local"
                 }
@@ -399,6 +404,14 @@ impl Ui {
     fn choose_application(&mut self, source: Origin, binding: Binding) {
         let title = source.label();
         let saved = !matches!(source, Origin::Disk(_));
+        let read_only = match &source {
+            Origin::Disk(_) => false,
+            Origin::Saved(copy) => !copy.writable(),
+            Origin::Member(..) => {
+                self.browser.view.catalog.update_block.is_some()
+                    || self.browser.view.catalog.unsafe_reason.is_some()
+            }
+        };
         let mut d = Dialog::named(
             Sheet::Document(DocumentDialog::With(source)),
             "cmd.OpenWith",
@@ -406,6 +419,9 @@ impl Ui {
         );
         d.binding = binding;
         d.lines.push(title);
+        if read_only {
+            d.message(Message::text("edit.readonly"));
+        }
         if saved {
             d.message(Message::text("edit.retain"));
         }

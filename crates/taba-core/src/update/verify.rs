@@ -27,7 +27,7 @@ pub(super) fn permissions(file: &File, path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn preserve_mode(a: &Archive, candidate: &File) -> Result<()> {
+pub(crate) fn preserve_mode(a: &Archive, candidate: &File) -> Result<()> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
     let original = open_snapshot(&a.path, &a.stamps[0])?;
     permissions(&original, &a.path)?;

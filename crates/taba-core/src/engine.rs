@@ -404,6 +404,11 @@ pub(crate) fn list_parts(
                 let n = e.path.to_ascii_uppercase();
                 n == "ANDROIDMANIFEST.XML"
                     || n == "APPXMANIFEST.XML"
+                    || n == "APPXSIGNATURE.P7X"
+                    || n.starts_with("_XMLSIGNATURES/")
+                    || n.starts_with("META-INF/SIG-")
+                    || n.starts_with("META-INF/")
+                        && (n.ends_with("SIGNATURES.XML") || n.ends_with(".P7S"))
                     || n.starts_with("META-INF/")
                         && [".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF"]
                             .iter()

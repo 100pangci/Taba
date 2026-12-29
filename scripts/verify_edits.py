@@ -129,6 +129,38 @@ def discard_race(archive, delayed):
     print('discard with concurrent editor replacement during', delayed, 'preserves the new bytes')
 
 
+def readonly_preflight():
+    opaque = root / 'opaque.zip'
+    with zipfile.ZipFile(opaque, 'w') as z:
+        info = zipfile.ZipInfo('a/doc.txt')
+        info.extra = b'\x37\x13\x02\x00ab'
+        z.writestr(info, b'member')
+    ancestor = root / 'ancestor.zip'
+    with zipfile.ZipFile(ancestor, 'w') as z:
+        info.filename = 'inside.zip'
+        z.writestr(info, text_zip(b'inner'))
+    shared = root / 'shared.zip'
+    shared.write_bytes(text_zip(b'shared'))
+    (root / 'link.zip').hardlink_to(shared)
+    signed = root / 'signed.zip'
+    with zipfile.ZipFile(signed, 'w') as z:
+        z.writestr('_xmlsignatures/sig1.xml', b'test data')
+        z.writestr('a/doc.txt', b'doc')
+    for archive in (opaque, ancestor, shared, signed):
+        original = archive.read_bytes()
+        inner = ['--inner', 'inside.zip'] if archive == ancestor else []
+        state = call('edit', 'checkout', archive, *inner, '--entry', 'a/doc.txt')
+        assert not state['writable'], (archive.name, 'incorrectly offered write-back')
+        Path(state['file']).write_bytes(b'changes')
+        state = call('edit', 'check', state['id'])
+        call('edit', 'apply', state['id'], '--sha256', state['sha256'], error={'read_only'})
+        destination = archive.with_suffix('.txt')
+        call('edit', 'save', state['id'], '--output', destination)
+        assert archive.read_bytes() == original and destination.read_bytes() == b'changes'
+        call('edit', 'discard', state['id'], '--sha256', state['sha256'])
+    print('unknown ZIP extra on leaf and ancestor, multiple links and signed package read-only at checkout OK')
+
+
 def interrupted_discard(archive):
     state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
     document = Path(state['file'])
@@ -180,6 +212,7 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
             discard_race(plain, delay)
         interrupted_discard(plain)
     print('Vim in-place and replacement, same size and timestamp, ZIP and ZIP → ZIP, rebase and concurrent refusal OK')
+    readonly_preflight()
     old = call('edit', 'checkout', plain, '--entry', 'a/doc.txt')
     disk = Path(old['file'])
     disk.write_bytes(b'edited')
