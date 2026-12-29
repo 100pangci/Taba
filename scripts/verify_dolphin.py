@@ -64,13 +64,15 @@ def take_over():
         t.key('F5')
         time.sleep(3)
     offset = press('Control_L+a', 'Control_L+c')
-    if case == 'clipboard-large' and t.backend in ('xwayland', 'native-xwayland', 'x11'):
-        read_selection('--dolphin')
     if t.backend == 'xwayland-native':
         # KWin only offers a native selection to X clients after focus
         # enters Xwayland. Require ownership loss before Taba asks to paste.
         t.focus('taba')
     t.offers('released', offset)
+    if case == 'clipboard-large' and t.backend in ('xwayland', 'native-xwayland', 'x11'):
+        # Ctrl+C can return while Dolphin is still preparing its URI list.
+        # Until SelectionClear, an X request can read Taba's previous offer.
+        read_selection('--dolphin')
     if t.backend != 'xwayland-native':
         t.focus('taba')
 
