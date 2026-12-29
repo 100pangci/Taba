@@ -42,6 +42,15 @@ pub struct App {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    #[cfg(any(windows, target_os = "linux"))]
+    #[command(about="在隔离副本上修复单卷 RAR，独立验证通过后交付新文件", help_template=COMMAND_HELP)]
+    Repair {
+        archive: PathBuf,
+        #[arg(long, help = "不存在的新 .rar 文件")]
+        output: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     #[cfg(target_os = "linux")]
     #[command(about = "检查本机归档引擎", after_help = "示例：taba engines --json")]
     Engines {
@@ -356,6 +365,10 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
         Command::Jobs(args) => manage(args, c),
         #[cfg(target_os = "linux")]
         Command::Batch(args) => batch_command(args, c),
+        #[cfg(any(windows, target_os = "linux"))]
+        Command::Repair {
+            archive, output, ..
+        } => Ok(written(rar::repair(&archive, &output, c)?)),
         Command::List(s) => {
             #[cfg(target_os = "linux")]
             if s.common.background {

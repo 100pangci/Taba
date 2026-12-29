@@ -28,9 +28,9 @@ fn main() -> ExitCode {
     if args.get(1).is_some_and(|s| s == "help")
         && (args.len() == 2
             || (args.len() == 3
-                && args[2]
-                    .to_str()
-                    .is_some_and(|s| matches!(s, "tui" | "create" | "extract" | "list" | "test"))))
+                && args[2].to_str().is_some_and(|s| {
+                    matches!(s, "tui" | "create" | "extract" | "list" | "test" | "repair")
+                })))
     {
         args.remove(1);
         args.push("--help".into());
@@ -73,9 +73,8 @@ fn main() -> ExitCode {
         }
     }
     let name = match first.as_str() {
-        "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui" => {
-            first.as_str()
-        }
+        "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui"
+        | "repair" => first.as_str(),
         _ => "help",
     };
     // Reject password options before a value-taking parameter (such as
