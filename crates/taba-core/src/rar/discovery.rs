@@ -1,11 +1,17 @@
 use super::*;
-use std::{
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    sync::Mutex,
+use std::sync::Mutex;
+
+#[cfg(target_os = "linux")]
+use std::os::{
+    fd::OwnedFd,
+    unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
 };
 
+/// 引擎程序的身份。探测前后必须一致，避免执行被替换的程序。
 #[derive(Clone, Debug, PartialEq)]
 struct Identity(u64, u64, u64, i64, i64);
+
+#[cfg(target_os = "linux")]
 fn identity(file: &File) -> Result<Identity> {
     let m = file.metadata()?;
     Ok(Identity(
@@ -16,7 +22,29 @@ fn identity(file: &File) -> Result<Identity> {
         m.ctime_nsec(),
     ))
 }
-#[derive(Clone)]
+
+#[cfg(windows)]
+fn identity(file: &File) -> Result<Identity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(Error::io(std::io::Error::last_os_error(), "RAR 引擎"));
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let written = (i64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | i64::from(info.ftLastWriteTime.dwLowDateTime);
+    Ok(Identity(
+        u64::from(info.dwVolumeSerialNumber),
+        index,
+        size,
+        written,
+        0,
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Features {
     version: String,
     pub solid: bool,
@@ -25,13 +53,85 @@ pub(super) struct Features {
     pub headers: bool,
     pub password: bool,
 }
+
 static CACHE: Mutex<Option<(Identity, Features)>> = Mutex::new(None);
+
 pub(super) struct Engine {
     pub path: PathBuf,
     pub file: File,
     source: &'static str,
     pub features: Features,
+    identity: Identity,
 }
+
+impl Engine {
+    /// 引擎程序在探测之后被替换时立即停止，不再执行。
+    pub(super) fn unchanged(&self) -> Result<()> {
+        if identity(&self.file)? != self.identity {
+            return Err(Error::new(
+                Code::Changed,
+                "RAR 程序在探测之后发生变化，已停止执行",
+            )
+            .at(&self.path));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn program_name() -> &'static str {
+    "rar"
+}
+
+#[cfg(windows)]
+fn program_name() -> &'static str {
+    "rar.exe"
+}
+
+/// 受管理员管理的安装目录。只有这些目录里的程序会被自动执行。
+#[cfg(target_os = "linux")]
+fn system_dirs() -> Vec<PathBuf> {
+    ["/usr/local/bin", "/usr/bin", "/opt/rar"]
+        .iter()
+        .map(|d| Path::new(d).join("rar"))
+        .collect()
+}
+
+#[cfg(windows)]
+fn system_dirs() -> Vec<PathBuf> {
+    let mut out = vec![];
+    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        let Some(base) = env::var_os(key) else {
+            continue;
+        };
+        let base = PathBuf::from(base);
+        if !base.is_absolute() {
+            continue;
+        }
+        out.push(base.join("RARLab").join("RAR").join("rar.exe"));
+        out.push(base.join("WinRAR").join("rar.exe"));
+    }
+    out
+}
+
+/// Windows 上自动探测只接受受管理员管理的安装目录。
+#[cfg(windows)]
+fn trusted_root(path: &Path) -> bool {
+    for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"] {
+        let Some(base) = env::var_os(key) else {
+            continue;
+        };
+        let base = PathBuf::from(base);
+        if !base.is_absolute() {
+            continue;
+        }
+        if path.starts_with(&base) {
+            return true;
+        }
+    }
+    false
+}
+
 fn candidates() -> Vec<(PathBuf, &'static str)> {
     if let Some(p) = env::var_os("TABA_RAR") {
         return vec![(p.into(), "TABA_RAR")];
@@ -41,15 +141,15 @@ fn candidates() -> Vec<(PathBuf, &'static str)> {
     }
     let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
-        .map(|p| (p.join("rar"), "PATH"))
+        .map(|p| (p.join(program_name()), "PATH"))
         .collect();
-    for d in ["/usr/local/bin", "/usr/bin", "/opt/rar"] {
-        paths.push((Path::new(d).join("rar"), "系统目录"))
-    }
+    paths.extend(system_dirs().into_iter().map(|p| (p, "系统目录")));
     paths
 }
+
 // 逐段解析链接。自动搜索只信任管理员所有的安装目录。
-fn trusted(path: &Path) -> Result<(PathBuf, File)> {
+#[cfg(target_os = "linux")]
+fn trusted(path: &Path, _explicit: bool) -> Result<(PathBuf, File)> {
     use std::path::Component;
     let reject = || {
         Error::new(
@@ -115,10 +215,46 @@ fn trusted(path: &Path) -> Result<(PathBuf, File)> {
     }
     Err(reject())
 }
-fn run(file: &File, dir: &Path, args: &[&str]) -> Result<String> {
+
+/// Windows 上只接受普通文件，且不是重解析点。自动探测限定在受管理员管理的
+/// 安装目录；设置或环境变量指定的路径由用户自行负责。
+#[cfg(windows)]
+fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let reject = |message: &str| {
+        Error::new(Code::UnsafePath, message).at(path)
+    };
+    if !path.is_absolute() {
+        return Err(reject("需要 RAR 程序的系统绝对路径"));
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| Error::io(e, path))?;
+    if !meta.is_file() || reparse(&meta) {
+        return Err(reject("RAR 程序不是独立普通文件"));
+    }
+    if !explicit && !trusted_root(path) {
+        return Err(reject(
+            "自动探测只接受受管理员管理的安装目录，请在设置中选择同一程序的绝对路径",
+        ));
+    }
+    let (_, stamp) = crate::stamped_metadata(path).map_err(|e| Error::io(e, path))?;
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|e| Error::io(e, path))?;
+    if crate::file_identity(&file, path)? != stamp.id {
+        return Err(reject("RAR 程序在核对期间发生变化"));
+    }
+    Ok((path.to_owned(), file))
+}
+
+#[cfg(target_os = "linux")]
+fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
     let (mut rx, tx) = UnixStream::pair()?;
     rx.set_nonblocking(true)?;
-    let mut cmd = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let mut cmd = Command::new(program);
     cmd.arg0("rar")
         .args(args)
         .current_dir(dir)
@@ -137,8 +273,7 @@ fn run(file: &File, dir: &Path, args: &[&str]) -> Result<String> {
             Ok(())
         });
     }
-    let mut child = Running(Some(cmd.spawn()?));
-    drop(cmd);
+    let mut child = Process::spawn(cmd, program)?;
     let start = Instant::now();
     let mut data = vec![];
     let mut b = [0; 8192];
@@ -156,8 +291,7 @@ fn run(file: &File, dir: &Path, args: &[&str]) -> Result<String> {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(e.into()),
         }
-        if eof && let Some(status) = child.0.as_mut().unwrap().try_wait()? {
-            child.0.take();
+        if eof && let Some(status) = child.try_wait()? {
             if !status.success() && args[0] != "-?" {
                 return Err(Error::invalid("RAR 小样创建或测试失败"));
             }
@@ -166,6 +300,69 @@ fn run(file: &File, dir: &Path, args: &[&str]) -> Result<String> {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Windows 上把标准输出与标准错误合并读取，限时结束，避免探测挂死。
+#[cfg(windows)]
+fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("LC_ALL", "C.UTF-8")
+        .env("HOME", dir)
+        .env("TEMP", dir)
+        .env("TMP", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(root) = env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| Error::io(e, program))?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    for stream in [child.stdout.take(), child.stderr.take()].into_iter().flatten() {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut stream = stream;
+            let _ = stream.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        });
+    }
+    drop(tx);
+    let start = Instant::now();
+    let mut data = Vec::new();
+    loop {
+        match child.try_wait().map_err(|e| Error::io(e, program))? {
+            Some(status) => {
+                while let Ok(chunk) = rx.recv() {
+                    data.extend_from_slice(&chunk);
+                }
+                if !status.success() && args[0] != "-?" {
+                    return Err(Error::invalid("RAR 小样创建或测试失败"));
+                }
+                return Ok(String::from_utf8_lossy(&data).into_owned());
+            }
+            None => {
+                while let Ok(chunk) = rx.try_recv() {
+                    data.extend_from_slice(&chunk);
+                }
+                if start.elapsed() > Duration::from_secs(8) || data.len() > 128 * 1024 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::new(Code::Limit, "RAR 探测超时或输出过多"));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 fn parse(help: &str) -> Result<Features> {
     let mut banner = help
         .lines()
@@ -204,7 +401,8 @@ fn parse(help: &str) -> Result<Features> {
         volumes: help.lines().any(|l| l.trim_start().starts_with("v<")),
     })
 }
-fn inspect(file: &File, force: bool) -> Result<Features> {
+
+fn inspect(file: &File, program: &Path, force: bool) -> Result<Features> {
     let id = identity(file)?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if !force
@@ -214,19 +412,23 @@ fn inspect(file: &File, force: bool) -> Result<Features> {
         return Ok(f.clone());
     }
     *cache = None;
-    let tmp = tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir()?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(PermissionsExt::from_mode(0o700));
+    }
+    let tmp = builder.tempdir()?;
     let dir = tmp.path();
-    let features = parse(&run(file, dir, &["-?"])?)?;
+    let features = parse(&run(program, dir, &["-?"])?)?;
     let payload = "Taba RAR probe";
     fs::write(dir.join("probe.txt"), payload)?;
     run(
-        file,
+        program,
         dir,
         &["a", "-cfg-", "-@", "-o-", "--", "probe.rar", "probe.txt"],
     )?;
-    run(file, dir, &["t", "-cfg-", "--", "probe.rar"])?;
+    run(program, dir, &["t", "-cfg-", "--", "probe.rar"])?;
     let c = Control::default();
     let a = list(&dir.join("probe.rar"), None, &c)?;
     if !matches!(a.format, Format::Rar | Format::Rar5)
@@ -239,11 +441,29 @@ fn inspect(file: &File, force: bool) -> Result<Features> {
     *cache = Some((id, features.clone()));
     Ok(features)
 }
+
+/// 探测时执行的就是这一个打开句柄。Windows 上按路径执行，
+/// 执行前后都要核对程序身份。
+pub(super) fn program_path(file: &File, path: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let _ = path;
+        PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = file;
+        path.to_owned()
+    }
+}
+
+
 pub(super) fn locate(force: bool) -> Result<Engine> {
     let mut problem = None;
     for (p, source) in candidates() {
         let explicit = matches!(source, "设置" | "TABA_RAR");
-        let (path, file) = match trusted(&p) {
+        let (path, file) = match trusted(&p, explicit) {
             Ok(pair) => pair,
             Err(e) if explicit => {
                 return Err(Error::new(
@@ -257,13 +477,15 @@ pub(super) fn locate(force: bool) -> Result<Engine> {
             }
             Err(_) => continue,
         };
-        match inspect(&file, force) {
+        match inspect(&file, &program_path(&file, &path), force) {
             Ok(features) => {
+                let identity = identity(&file)?;
                 return Ok(Engine {
                     path,
                     file,
                     source,
                     features,
+                    identity,
                 });
             }
             Err(e) => {
@@ -285,6 +507,7 @@ pub(super) fn locate(force: bool) -> Result<Engine> {
         )
     }))
 }
+
 pub fn probe() -> Value {
     match locate(true) {
         Ok(e) => {
@@ -296,6 +519,7 @@ pub fn probe() -> Value {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,8 +536,8 @@ mod tests {
         let mut text = String::new();
         (&first).read_to_string(&mut text).unwrap();
         assert_eq!(text, "one");
-        assert!(trusted(&p).is_err());
-        assert!(trusted(Path::new("rar")).is_err());
+        assert!(trusted(&p, false).is_err());
+        assert!(trusted(Path::new("rar"), false).is_err());
     }
     #[test]
     fn banner_variants() {

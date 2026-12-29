@@ -130,7 +130,7 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
     if existing(out)?.is_some() {
         return Err(Error::conflict(out));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if Format::for_path(out) == Some(Format::Rar) {
         return rar::check_names(out, c);
     }
@@ -240,7 +240,7 @@ pub(crate) fn create_checked(
     c: &Control,
     expected_rar: Option<&Path>,
 ) -> Result<Report> {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = expected_rar;
     let mut out = normal(output)?;
     opts.validate(&out)?;
@@ -279,11 +279,11 @@ pub(crate) fn create_checked(
     Stage::write(&parent, |tmp| {
         let password = opts.password.as_ref().map(|s| s.as_str());
         let parts = if opts.format == Format::Rar {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 rar::encode(tmp, &files, opts, c, expected_rar)?
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 return Err(Error::new(Code::Unsupported, "此平台暂不能创建 RAR"));
             }
@@ -378,7 +378,9 @@ pub(crate) fn create_checked(
             f
         };
         #[cfg(windows)]
-        let _group = if opts.format == Format::Seven {
+        let _group = if opts.format == Format::Seven
+            || (opts.format == Format::Rar && opts.volume.is_some())
+        {
             Some(claim_parts(&out)?)
         } else {
             None

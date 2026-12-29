@@ -168,20 +168,78 @@ impl Compression {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+/// The containers the engine can open. The written name is part of the
+/// settings file format and must not change; older spellings stay readable.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Format {
     #[default]
-    #[serde(rename = "zip")]
     Zip,
-    #[serde(rename = "7z")]
     Seven,
-    #[serde(rename = "rar")]
     Rar,
-    #[serde(rename = "rar5")]
     Rar5,
+}
+impl Format {
+    /// The name written to settings files and reports.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::Seven => "7z",
+            Self::Rar => "rar",
+            Self::Rar5 => "rar5",
+        }
+    }
+    /// Read a format name. Older releases and hand-written command lines use
+    /// a few more spellings; unknown names are refused instead of guessed.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "zip" => Some(Self::Zip),
+            "7z" | "7zip" | "seven" => Some(Self::Seven),
+            "rar" | "rar4" => Some(Self::Rar),
+            "rar5" | "r5" => Some(Self::Rar5),
+            _ => None,
+        }
+    }
+    /// Identify the container from its header. A file name is only a hint, so
+    /// the first bytes decide which format the engine is asked for.
+    pub fn detect(head: &[u8]) -> Option<Self> {
+        const RAR5: &[u8] = b"Rar!\x1a\x07\x01";
+        const RAR: &[u8] = b"Rar!\x1a\x07\x00";
+        const SEVEN: &[u8] = b"7z\xbc\xaf\x27\x1c";
+        const ZIP_ENTRY: &[u8] = b"PK\x03\x04";
+        const ZIP_EMPTY: &[u8] = b"PK\x05\x06";
+        const ZIP_SPAN: &[u8] = b"PK\x07\x08";
+        if head.starts_with(RAR5) {
+            Some(Self::Rar5)
+        } else if head.starts_with(RAR) {
+            Some(Self::Rar)
+        } else if head.starts_with(SEVEN) {
+            Some(Self::Seven)
+        } else if head.starts_with(ZIP_ENTRY)
+            || head.starts_with(ZIP_EMPTY)
+            || head.starts_with(ZIP_SPAN)
+        {
+            Some(Self::Zip)
+        } else {
+            None
+        }
+    }
+}
+impl Serialize for Format {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.tag())
+    }
+}
+impl<'de> Deserialize<'de> for Format {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Format::from_name(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("未知的压缩格式：{name}")))
+    }
 }
 /// Declared engine capabilities. All formats here are readable and testable.
 /// Modification still requires the per-archive checks in delete_reason().
+/// The deployed engine can support less than declared; `crate::engine_support`
+/// reports what the installed engine really has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub create: bool,
@@ -194,7 +252,7 @@ impl Format {
     pub fn capabilities(self, level: Level) -> Capabilities {
         let write = matches!(self, Self::Zip | Self::Seven);
         let seven = self == Self::Seven;
-        let rar = cfg!(target_os = "linux") && self == Self::Rar;
+        let rar = cfg!(any(windows, target_os = "linux")) && self == Self::Rar;
         Capabilities {
             create: write || rar,
             delete: write,

@@ -5,9 +5,8 @@ mod paths;
 mod rar_group;
 mod stage;
 mod task;
-#[cfg(target_os = "linux")]
-pub use engine::seven_probe;
-pub use engine::{backend_path, list, test};
+pub use engine::{backend_path, engine_support, list, seven_probe, test};
+pub use engine::{EngineSupport, FormatSupport};
 pub use model::*;
 pub use paths::*;
 use stage::Stage;
@@ -28,7 +27,7 @@ pub use modify::*;
 mod preview;
 pub use preview::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod rar;
 
 #[cfg(target_os = "linux")]

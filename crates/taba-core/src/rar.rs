@@ -6,33 +6,136 @@ use std::{
     env,
     fs::{self, File},
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
-    },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 mod discovery;
 mod inputs;
+mod repair;
+mod runner;
 pub use discovery::probe;
+pub use repair::repair;
 use discovery::{Engine, locate};
+use runner::Process;
+
+/// 引擎的运行环境。当前目录与暂存锚点在两平台上表示不同。
+struct Roots {
+    /// 引擎的当前目录。
+    work: PathBuf,
+    /// 暂存目录锚点，同时作为 HOME 与 TMPDIR。
+    stage: PathBuf,
+    /// Linux 上 exec 之后仍要解析暂存锚点，保留该描述符。
+    #[cfg(target_os = "linux")]
+    keep: Option<File>,
+}
+
+impl Roots {
+    #[cfg(target_os = "linux")]
+    fn anchor(fd: std::os::fd::RawFd) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{fd}"))
+    }
+    /// 以暂存目录为当前目录，用于完整性测试。
+    #[cfg(target_os = "linux")]
+    fn at(stage: &Stage) -> Result<Self> {
+        use std::os::fd::AsRawFd;
+        let guard = stage.checked_dir()?;
+        let keep = guard.leaf().try_clone()?;
+        let fd = keep.as_raw_fd();
+        Ok(Self {
+            work: Self::anchor(fd),
+            stage: Self::anchor(fd),
+            keep: Some(keep),
+        })
+    }
+    #[cfg(windows)]
+    fn at(stage: &Stage) -> Result<Self> {
+        let path = stage.path().to_path_buf();
+        Ok(Self {
+            work: path.clone(),
+            stage: path,
+        })
+    }
+    /// 以输入树根为当前目录，用于压缩。
+    #[cfg(target_os = "linux")]
+    fn in_inputs(stage: &Stage, tree: &inputs::Tree) -> Result<Self> {
+        use std::os::fd::AsRawFd;
+        let guard = stage.checked_dir()?;
+        let keep = guard.leaf().try_clone()?;
+        let fd = keep.as_raw_fd();
+        Ok(Self {
+            work: Self::anchor(tree.root.as_raw_fd()),
+            stage: Self::anchor(fd),
+            keep: Some(keep),
+        })
+    }
+    #[cfg(windows)]
+    fn in_inputs(stage: &Stage, tree: &inputs::Tree) -> Result<Self> {
+        Ok(Self {
+            work: tree.root.clone(),
+            stage: stage.path().to_path_buf(),
+        })
+    }
+    fn stage(&self) -> &Path {
+        &self.stage
+    }
+}
+
+/// 暂存目录。Linux 走已打开的目录描述符，Windows 走路径并核对不是重解析点。
+fn stage_dir(stage: &Stage) -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(stage.checked_dir()?.anchor())
+    }
+    #[cfg(windows)]
+    {
+        let meta = fs::symlink_metadata(stage.path()).map_err(|e| Error::io(e, stage.path()))?;
+        if !meta.is_dir() || reparse(&meta) {
+            return Err(
+                Error::new(Code::Changed, "暂存目录发生变化，已停止交付").at(stage.path()),
+            );
+        }
+        Ok(stage.path().to_path_buf())
+    }
+}
+
+/// 设置文件位置。Windows 便携设置与可执行文件放在一起。
+fn settings_path() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let base = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
+        Some(base.join("taba/settings.json"))
+    }
+    #[cfg(windows)]
+    {
+        let exe = env::current_exe().ok()?;
+        Some(exe.parent()?.join("taba.settings.json"))
+    }
+}
+
 fn configured() -> Option<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
-    let f = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(base.join("taba/settings.json"))
-        .ok()?;
+    let path = settings_path()?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .access_mode(FILE_READ_ATTRIBUTES);
+    }
+    let f = options.open(path).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;
     }
@@ -41,6 +144,7 @@ fn configured() -> Option<PathBuf> {
         v["rar_engine"].as_str().filter(|p| !p.is_empty())?,
     ))
 }
+
 pub(crate) fn check_names(out: &Path, c: &Control) -> Result<()> {
     let parent = out
         .parent()
@@ -75,6 +179,7 @@ pub(crate) fn check_names(out: &Path, c: &Control) -> Result<()> {
     }
     Ok(())
 }
+
 fn number(name: &str) -> Option<u32> {
     if name == "taba.rar" {
         return Some(0);
@@ -86,9 +191,10 @@ fn number(name: &str) -> Option<u32> {
         None
     }
 }
+
 fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
     let mut parts = Vec::new();
-    for entry in fs::read_dir(stage.checked_dir()?.anchor())? {
+    for entry in fs::read_dir(stage_dir(stage)?)? {
         let e = entry?;
         if let Some(n) = e.file_name().to_str().and_then(number) {
             let m = match e.metadata() {
@@ -96,8 +202,15 @@ fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             };
-            if !m.is_file() || m.nlink() != 1 {
+            if !m.is_file() || reparse(&m) {
                 return Err(Error::new(Code::UnsafePath, "临时卷不是独立普通文件"));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if m.nlink() != 1 {
+                    return Err(Error::new(Code::UnsafePath, "临时卷不是独立普通文件"));
+                }
             }
             parts.push((n, stage.path().join(e.file_name()), m.len()));
             if parts.len() > 4096 {
@@ -108,117 +221,98 @@ fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
     parts.sort_by_key(|p| p.0);
     Ok(parts)
 }
-struct Running(Option<Child>);
-impl Running {
-    // 只观察由当前 Child 持有的进程。退出事件留给 try_wait 回收。
-    fn stop(&self, c: &Control) -> Result<bool> {
-        self.signal(libc::SIGSTOP)?;
-        let pid = self.0.as_ref().unwrap().id();
-        let start = Instant::now();
-        loop {
-            c.sample(|_| {})?;
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let rc = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    &mut info,
-                    libc::WNOHANG | libc::WSTOPPED | libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if rc < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            if unsafe { info.si_pid() } != 0 {
-                return Ok(info.si_code == libc::CLD_STOPPED);
-            }
-            if start.elapsed() > Duration::from_secs(10) {
-                return Err(Error::new(Code::Io, "等待 RAR 暂停确认超时"));
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-    fn signal(&self, sig: i32) -> Result<()> {
-        let pid = self.0.as_ref().unwrap().id() as i32;
-        if unsafe { libc::kill(-pid, sig) } != 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                return Err(e.into());
-            }
-        }
-        Ok(())
-    }
-}
-impl Drop for Running {
-    fn drop(&mut self) {
-        if self.0.is_some() {
-            let _ = self.signal(libc::SIGKILL);
-            if let Some(mut child) = self.0.take() {
-                let _ = child.wait();
-            }
-        }
-    }
-}
+
 impl Engine {
-    fn command(&self, verb: &str, dir: &File, stage: &DirGuard) -> Command {
-        // 执行已探测的打开句柄，不在执行前重新解析路径或 PATH。
-        let mut cmd = Command::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()));
-        cmd.arg0("rar")
-            .arg(verb)
+    /// 引擎程序。Linux 执行已探测的打开句柄，Windows 执行核对过的绝对路径。
+    fn program(&self) -> PathBuf {
+        discovery::program_path(&self.file, &self.path)
+    }
+    /// 生成引擎命令。不在执行前重新解析路径或搜索 PATH。
+    fn command(&self, verb: &str, roots: &Roots) -> Command {
+        let mut cmd = Command::new(self.program());
+        cmd.arg(verb)
             .args(["-cfg-", "-@", "-ds"])
             .env_clear()
             .env("LC_ALL", "C.UTF-8")
-            .env("HOME", stage.anchor())
-            .env("TMPDIR", stage.anchor())
-            .current_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+            .env("HOME", &roots.stage)
+            .env("TMPDIR", &roots.stage)
+            .current_dir(&roots.work)
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
             .stdout(Stdio::null());
-        let output_fd = stage.leaf().as_raw_fd();
-        let parent = std::process::id() as libc::pid_t;
-        // 子进程不使用提交端的控制终端；worker 被强制停止时也不留下压缩进程。
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::fcntl(output_fd, libc::F_SETFD, 0) < 0
-                    || libc::setsid() < 0
-                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::Error::from_raw_os_error(libc::ECANCELED));
-                }
-                libc::umask(0o077);
-                let lim = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::setrlimit(libc::RLIMIT_CORE, &lim) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::{fd::AsRawFd, unix::process::CommandExt};
+            cmd.arg0("rar");
+            let keep = roots.keep.as_ref().map(|f| f.as_raw_fd());
+            let parent = std::process::id() as libc::pid_t;
+            // 子进程不使用提交端的控制终端；worker 被强制停止时也不留下压缩进程。
+            unsafe {
+                cmd.pre_exec(move || {
+                    // 暂存锚点要在 exec 之后仍可解析，保留描述符并清除 close-on-exec。
+                    if let Some(fd) = keep
+                        && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::setsid() < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent {
+                        return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                    }
+                    libc::umask(0o077);
+                    let lim = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    if libc::setrlimit(libc::RLIMIT_CORE, &lim) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+            cmd.env("USERPROFILE", &roots.stage);
+            cmd.env("TEMP", &roots.stage);
+            cmd.env("TMP", &roots.stage);
+            // 清空环境后仍要保留系统根目录，否则部分系统调用找不到安装位置。
+            if let Some(root) = env::var_os("SystemRoot") {
+                cmd.env("SystemRoot", root);
+            }
         }
         cmd
     }
     fn run(
         &self,
-        mut cmd: Command,
+        cmd: Command,
         pass: Option<&Secret>,
         stage: &Stage,
         c: &Control,
         creating: bool,
     ) -> Result<Vec<u8>> {
         c.check()?;
-        let mut task = Running(Some(cmd.spawn().map_err(|e| Error::io(e, &self.path))?));
-        let child = task.0.as_mut().unwrap();
-        let mut pipe = child.stdin.take().unwrap();
+        // 探测之后程序被替换时立即停止，不再执行。
+        self.unchanged()?;
+        let mut task = Process::spawn(cmd, &self.path)?;
         if let Some(pass) = pass {
+            let mut pipe = task
+                .stdin()
+                .ok_or_else(|| Error::new(Code::Internal, "RAR 引擎缺少标准输入"))?;
             pipe.write_all(pass.as_bytes())?;
             pipe.write_all(b"\n")?;
         }
-        drop(pipe);
-        let output = child.stdout.take().map(|mut out| {
+        // 关闭标准输入，引擎不会等待更多输入。
+        drop(task.stdin());
+        let output = task.stdout().map(|mut out| {
             thread::spawn(move || -> io::Result<Vec<u8>> {
                 let mut prefix = Vec::new();
                 (&mut out).take(1024).read_to_end(&mut prefix)?;
@@ -229,8 +323,7 @@ impl Engine {
         let mut previous = 0;
         let mut last = Instant::now();
         loop {
-            if let Some(status) = task.0.as_mut().unwrap().try_wait()? {
-                task.0.take();
+            if let Some(status) = task.try_wait()? {
                 let text = match output {
                     Some(t) => t
                         .join()
@@ -258,11 +351,11 @@ impl Engine {
             }
             // check() 会在暂停时阻塞。先停进程组再进入确认暂停的检查点。
             if c.snapshot().phase == Phase::Pausing {
-                if !task.stop(c)? {
+                if !task.suspend(c)? {
                     continue;
                 }
                 c.check()?;
-                task.signal(libc::SIGCONT)?;
+                task.resume()?;
                 last = Instant::now();
             }
             if creating {
@@ -287,6 +380,20 @@ impl Engine {
         }
     }
 }
+
+/// 引擎报告的归档格式。
+fn details(text: &str) -> Result<String> {
+    text.lines()
+        .find_map(|line| {
+            line.trim_start()
+                .strip_prefix("Details:")
+                .map(str::trim)
+                .filter(|s| s.starts_with("RAR"))
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| Error::new(Code::Unsupported, "无法确认 RAR 固实或恢复记录标记"))
+}
+
 fn compress(
     engine: &Engine,
     tmp: &Stage,
@@ -309,10 +416,10 @@ fn compress(
             ));
         }
     }
-    let guard = tmp.checked_dir()?;
     let inputs = inputs::Tree::build(tmp, files, c)?;
-    let output = guard.anchor().join("taba.rar");
-    let mut cmd = engine.command("a", &inputs.root, guard);
+    let roots = Roots::in_inputs(tmp, &inputs)?;
+    let output = roots.stage().join("taba.rar");
+    let mut cmd = engine.command("a", &roots);
     cmd.args(["-r", "-ol-", "-idq", "-o-", "-mt4"]);
     cmd.arg(match opts.level {
         Level::Store => "-m0",
@@ -335,7 +442,7 @@ fn compress(
         cmd.arg(if opts.encrypt_names { "-hp" } else { "-p" });
     }
     cmd.arg("--").arg(output).arg("*");
-    tmp.checked_dir()?;
+    stage_dir(tmp)?;
     c.stage("RAR 官方引擎压缩（已输出字节）", None)?;
     let result = engine.run(cmd, opts.password.as_ref(), tmp, c, true);
     drop(inputs);
@@ -369,7 +476,8 @@ fn compress(
         if verb == "lt" && !opts.solid && opts.recovery_percent.is_none() {
             continue;
         }
-        let mut cmd = engine.command(verb, guard.leaf(), tmp.checked_dir()?);
+        let roots = Roots::at(tmp)?;
+        let mut cmd = engine.command(verb, &roots);
         if verb == "lt" {
             cmd.stdout(Stdio::piped());
         } else {
@@ -381,16 +489,7 @@ fn compress(
         cmd.arg("--").arg(first.file_name().unwrap());
         let info = engine.run(cmd, opts.password.as_ref(), tmp, c, false)?;
         if verb == "lt" {
-            let text = String::from_utf8_lossy(&info);
-            let flags = text
-                .lines()
-                .find_map(|line| {
-                    line.trim_start()
-                        .strip_prefix("Details:")
-                        .map(str::trim)
-                        .filter(|s| s.starts_with("RAR"))
-                })
-                .ok_or_else(|| Error::new(Code::Unsupported, "无法确认 RAR 固实或恢复记录标记"))?;
+            let flags = details(&String::from_utf8_lossy(&info))?;
             if flags.contains("recovery record") != opts.recovery_percent.is_some()
                 || flags.contains("encrypted headers") != opts.encrypt_names
                 || opts.solid && !flags.contains("solid")
@@ -404,9 +503,64 @@ fn compress(
     }
     Ok(parts)
 }
+
 pub(crate) fn selected_path() -> Result<PathBuf> {
     Ok(locate(false)?.path)
 }
+
+/// 官方引擎的完整性测试结果。
+#[derive(Clone, Debug)]
+pub struct Verification {
+    /// 被测试的首卷。
+    pub path: PathBuf,
+    /// 卷组内的卷数。
+    pub volumes: usize,
+    /// 引擎报告的格式。
+    pub format: Format,
+}
+
+/// 用官方 RAR 引擎测试归档。分卷组只测试首卷，引擎会自行读取后续卷。
+pub fn verify(path: &Path, password: Option<&str>, c: &Control) -> Result<Verification> {
+    let engine = locate(false)?;
+    let parts = crate::volumes(path, c)?;
+    let first = parts
+        .first()
+        .cloned()
+        .ok_or_else(|| Error::new(Code::NotFound, "找不到可测试的归档").at(path))?;
+    let stage = Stage::scratch(&crate::nearest(first.parent().unwrap_or(path))?, |work| {
+        let roots = Roots::at(work)?;
+        let mut cmd = engine.command("t", &roots);
+        cmd.arg("-idq");
+        if password.is_some() {
+            cmd.arg("-p");
+        }
+        cmd.arg("--").arg(first.file_name().unwrap());
+        let secret = password.map(|p| Secret::new(p.to_owned()));
+        engine.run(cmd, secret.as_ref(), work, c, false)?;
+
+        let roots = Roots::at(work)?;
+        let mut cmd = engine.command("lt", &roots);
+        cmd.stdout(Stdio::piped());
+        if password.is_some() {
+            cmd.arg("-p");
+        }
+        cmd.arg("--").arg(first.file_name().unwrap());
+        let info = engine.run(cmd, secret.as_ref(), work, c, false)?;
+        let flags = details(&String::from_utf8_lossy(&info))?;
+        Ok(flags)
+    })?;
+    let format = if stage.contains("RAR 5") {
+        Format::Rar5
+    } else {
+        Format::Rar
+    };
+    Ok(Verification {
+        path: first,
+        volumes: parts.len(),
+        format,
+    })
+}
+
 pub(crate) fn encode(
     stage: &Stage,
     files: &[FileItem],
