@@ -642,5 +642,16 @@
   "compact.details": "Details",
   "compact.password": "Password",
   "compact.conflict": "Conflict",
-  "compact.hint": "Toggle"
+  "compact.hint": "Toggle",
+  "action.create": "Create",
+  "action.extract": "Extract",
+  "action.repair": "Repair",
+  "action.test": "Test",
+  "action.save": "Save",
+  "action.open": "Open",
+  "action.find": "Find",
+  "settings.engine_hint": "Enter the full path to rar. Clear to restore automatic detection.",
+  "settings.group": "Compression, engine and appearance",
+  "settings.theme_hint": "F11 cycles the theme. Desktop and terminal save separate choices.",
+  "settings.language_hint": "F12 switches language. Names, paths and JSON stay unchanged."
 }

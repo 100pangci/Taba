@@ -9,6 +9,22 @@ const SYMBOL_FONT: &str = "Segoe UI Symbol";
 const UI_FONT: &str = "Noto Sans CJK SC";
 #[cfg(not(windows))]
 const SYMBOL_FONT: &str = UI_FONT;
+pub(super) fn ui_font(cx: &App) -> &'static str {
+    // Some Linux renderers choose the thinnest face from a variable CJK
+    // collection. Prefer the static regular family when it is installed.
+    #[cfg(target_os = "linux")]
+    if cx
+        .text_system()
+        .all_font_names()
+        .iter()
+        .any(|name| name == "Source Han Sans CN")
+    {
+        return "Source Han Sans CN";
+    }
+    #[cfg(windows)]
+    let _ = cx;
+    UI_FONT
+}
 fn checkbox(p: &taba_classic::Palette, checked: bool, partial: bool, emphasized: bool) -> Div {
     let fg = if emphasized { p.accent } else { p.on_accent };
     let bg = if emphasized {
@@ -50,6 +66,8 @@ impl Desktop {
             other => other,
         };
         let p = taba_classic::Palette::get(self.dark);
+        let show_tip =
+            self.ui.dialogs.is_empty() && self.ui.menu.is_none() && self.ui.capture.is_none();
         let (fg, mut bg) = p.colors(role);
         if let Target::Row(i) | Target::Mark(i) = t.target
             && matches!(role, Row | Folder)
@@ -95,7 +113,11 @@ impl Desktop {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(p.hover)))
                 .active(|s| s.bg(rgb(p.pressed)))
-                .tooltip(move |w, c| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c))
+                .when(show_tip, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                    })
+                })
                 .child(
                     img(self.icons.menu[&cmd].clone())
                         .size(px(16.))
@@ -119,7 +141,6 @@ impl Desktop {
                     &self.icons.menu
                 };
                 let label = label.trim_start_matches(['›', '·', ' ']);
-                let tip = format!("{label}  {hint}");
                 let show_hint =
                     matches!(self.ui.menu, Some(taba_classic::Menu::Main(_))) || role == Off;
                 // A thin rule groups selection tools without inserting a hit target.
@@ -141,10 +162,6 @@ impl Desktop {
                     .child(div().min_w_0().flex_1().truncate().child(label.to_owned()))
                     .when(show_hint, |v| {
                         v.child(div().text_size(px(12.)).truncate().child(hint.to_owned()))
-                    })
-                    .id(SharedString::from(format!("menu-{}", cmd.id())))
-                    .tooltip(move |w, c| {
-                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
                     })
                     .into_any_element();
             }
@@ -340,8 +357,10 @@ impl Desktop {
                 )
                 .child(div().min_w_0().truncate().child(t.text.clone()))
                 .id(i.id())
-                .tooltip(move |w, c| {
-                    gpui_component::tooltip::Tooltip::new(tip.trim_end().to_owned()).build(w, c)
+                .when(show_tip, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(tip.trim_end().to_owned()).build(w, c)
+                    })
                 })
                 .into_any_element();
         }
@@ -409,6 +428,43 @@ impl Render for Desktop {
         }
         self.scene = Scene::build(&mut self.ui, w, h);
         self.file_icons.prepare(&self.scene, self.dark, self.scale);
+        if std::env::var_os("TABA_UI_PROBE").is_some() {
+            let (cached, pending) = self.file_icons.stats();
+            let mut menu = String::new();
+            let mut buttons = String::new();
+            for tile in &self.scene.tiles {
+                if let Target::Button(button) = tile.target {
+                    use std::fmt::Write;
+                    let rect = tile.area;
+                    let _ = write!(
+                        buttons,
+                        "{button:?}@{},{},{},{}|",
+                        rect.x, rect.y, rect.w, rect.h
+                    );
+                }
+                if let Decoration::MenuEntry(cmd) = tile.decoration {
+                    use std::fmt::Write;
+                    let rect = tile.area;
+                    let _ = write!(
+                        menu,
+                        "{}@{},{},{},{}|",
+                        cmd.id(),
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h
+                    );
+                }
+            }
+            // Use only stable identifiers and counts. Never log text, paths or input.
+            eprintln!(
+                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} buttons={buttons} entries={menu}",
+                window.scale_factor(),
+                self.ui.browser.count(),
+                self.ui.browser.pos.cursor,
+                self.ui.browser.pos.top
+            );
+        }
         if !self.ui.is_loading()
             && let Some(start) = self.startup.take()
         {
@@ -432,7 +488,7 @@ impl Render for Desktop {
             .relative()
             .size_full()
             .overflow_hidden()
-            .font_family(UI_FONT)
+            .font_family(self.ui_font)
             .text_size(px(14.))
             .line_height(px(21.))
             .track_focus(&self.focus)

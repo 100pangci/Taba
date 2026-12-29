@@ -59,6 +59,9 @@ impl FileIcons {
             side: 16,
         }
     }
+    pub fn stats(&self) -> (usize, usize) {
+        (self.cache.len(), self.pending.len())
+    }
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok((key, value)) = self.replies.try_recv() {

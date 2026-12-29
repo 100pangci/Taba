@@ -1364,16 +1364,22 @@ fn footer_keys_are_bound_clickable_and_explain_disabled_commands() {
     ] {
         focus(&mut desktop, name);
         let tiles = frame(&mut desktop).tiles;
+        assert!(tiles.iter().any(|t| t.role == Role::Status
+            && t.text.contains("文件夹")
+            && !t.text.contains("已选 0")));
         assert!(
             tiles
                 .iter()
                 .all(|t| t.role != Role::Hint || !t.text.contains(key))
         );
+        desktop.browser.toggle(desktop.browser.pos.cursor);
         assert!(
-            tiles
+            frame(&mut desktop)
+                .tiles
                 .iter()
-                .any(|t| t.role == Role::Status && t.text.contains("已选"))
+                .any(|t| t.role == Role::Status && t.text.contains("已选 1 项"))
         );
+        desktop.browser.clear_marks();
         assert!(desktop.reason(cmd).is_none());
         assert!(cmd.hint().contains(key));
     }

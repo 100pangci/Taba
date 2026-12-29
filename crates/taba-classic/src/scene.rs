@@ -811,35 +811,27 @@ impl Scene {
         );
         y = h - footer;
         let count = b.pos.marked.len();
-        let selected_bytes = ui.selected_size_label();
-        let status = if lang == Language::English {
+        let mut status = if t || count > 0 {
             format!(
-                " {}  {selected_bytes}    │    {}   {}   {}     {}/{}",
+                " {}  {}    │    ",
                 lang.format("menu.scope", &[("count", &count.to_string())]),
-                lang.count("folders", b.view.dirs),
-                lang.count("files", b.view.files),
-                if b.view.unknown_sizes {
-                    "–".into()
-                } else {
-                    size(b.view.bytes)
-                },
-                b.pos.cursor,
-                b.count()
+                ui.selected_size_label()
             )
         } else {
-            format!(
-                " 已选 {count} 项  {selected_bytes}    │    {} 文件夹   {} 文件   {}     {}/{}",
-                b.view.dirs,
-                b.view.files,
-                if b.view.unknown_sizes {
-                    "–".into()
-                } else {
-                    size(b.view.bytes)
-                },
-                b.pos.cursor,
-                b.count()
-            )
+            String::new()
         };
+        status.push_str(&format!(
+            "{}   {}   {}     {}/{}",
+            lang.count("folders", b.view.dirs),
+            lang.count("files", b.view.files),
+            if b.view.unknown_sizes {
+                "–".into()
+            } else {
+                size(b.view.bytes)
+            },
+            b.pos.cursor,
+            b.count()
+        ));
         let sh = if t { 1 } else { 27 };
         self.put(0, y, w, sh, Status, status, Target::Background, false);
         y += sh;
@@ -1093,13 +1085,24 @@ impl Scene {
                 .count() as i32
         };
         let nf = d.fields.len() as i32 - inline;
-        let button_rows = 1;
+        // Preserve the logical Tab order even when action labels require a
+        // second line. Chinese task actions fit the normal single-row layout.
+        let min_button = match (t, lang == Language::English) {
+            (true, true) => 13,
+            (true, false) => 8,
+            (false, true) => 108,
+            (false, false) => 73,
+        };
+        let buttons = d.buttons.len().max(1);
+        let button_rows = buttons.div_ceil((inner / min_button).max(1) as usize);
+        let per_row = buttons.div_ceil(button_rows);
+        let button_rows = button_rows as i32;
         // Keep the footer and at least two lines of guidance reachable at
         // fractional scaling and in a short window. Fields remain tab-able.
         let r = if t {
             default_row
         } else {
-            let spare = self.h - top - gap * 2 - line * 3 - 12;
+            let spare = self.h - top - gap * 4 - line * 3 - 12;
             default_row.min((spare / (nf + button_rows)).max(22))
         };
         let fixed = top + gap * 2 + nf * r + line + r * button_rows + if t { 1 } else { 12 };
@@ -1294,6 +1297,8 @@ impl Scene {
             }
             let field_width = if lang == Language::English {
                 if t { 17 * u } else { (18 * u).min(inner / 3) }
+            } else if t && matches!(f.id, "rar" | "recovery" | "cache") {
+                16 * u
             } else {
                 14 * u
             };
@@ -1305,7 +1310,7 @@ impl Scene {
                 Value::Edit(_) => (field_width, if hot { Role::Editing } else { Role::Input }),
                 Value::Option(opts, _) => {
                     if d.options == Some(i) {
-                        dropdown = Some((field_y + r, opts, d.option_cursor))
+                        dropdown = Some((field_y + r, opts, d.option_cursor, field_width))
                     }
                     (field_width, if hot { Role::Active } else { Role::Button })
                 }
@@ -1357,7 +1362,7 @@ impl Scene {
             };
             let aw = action.as_ref().map_or(0, |a| a.0);
             let indent = if !t && matches!(f.value, Value::Link(Button::Advanced)) {
-                14 * u
+                field_width
             } else {
                 label_width
             };
@@ -1387,7 +1392,7 @@ impl Scene {
             }
             field_y += r;
         }
-        let btn_y = bottom - r - gap;
+        let btn_y = bottom - r * button_rows - gap;
         let status = if !d.error.is_empty() {
             d.error.clone()
         } else if history {
@@ -1416,12 +1421,22 @@ impl Scene {
                 lines.len(),
                 lang.text("nav.scroll")
             )
+        } else if matches!(d.sheet, Sheet::Settings)
+            && let Some(id) = d.fields.get(d.focus).map(|f| f.id)
+            && matches!(id, "rar" | "theme" | "language")
+        {
+            lang.text(match id {
+                "rar" => "settings.engine_hint",
+                "theme" => "settings.theme_hint",
+                _ => "settings.language_hint",
+            })
+            .to_owned()
         } else if t && !d.fields.is_empty() {
             "Tab 切换   ← → 调整   Enter 确认   Esc 返回".into()
         } else {
             String::new()
         };
-        let detail_w = if d.has_details() { 11 * u } else { 0 };
+        let detail_w = if d.has_details() { 13 * u } else { 0 };
         if detail_w != 0 {
             let active = d.button() == Some(Button::Explain);
             self.put(
@@ -1431,9 +1446,9 @@ impl Scene {
                 line,
                 if active { Role::Active } else { Role::Button },
                 match (t, active) {
-                    (true, true) => "<详情 F1>",
-                    (true, false) => "[详情 F1]",
-                    _ => "详情",
+                    (true, true) => lang.text("form.error_active"),
+                    (true, false) => lang.text("form.error_details"),
+                    _ => lang.text("button.details"),
                 },
                 Target::Button(Button::Explain),
                 true,
@@ -1467,6 +1482,9 @@ impl Scene {
         let mut bx = x + w - inset;
         let manager = matches!(d.sheet, Sheet::Tasks);
         for (i, &b) in d.buttons.iter().enumerate().rev() {
+            if (i + 1).is_multiple_of(per_row) {
+                bx = x + w - inset;
+            }
             let enabled = (manager || b.enabled(phase)) && (b != Button::Ok || d.range_ready());
             let is_focused = enabled && d.focus == d.fields.len() + i;
             let mut label = b.name();
@@ -1525,10 +1543,24 @@ impl Scene {
             {
                 label = "返回修改"
             }
-            let label = lang.label(label);
+            let label = if !t && b == Button::Ok {
+                match d.sheet {
+                    Sheet::Add { .. } => lang.text("action.create"),
+                    Sheet::Extract { .. } => lang.text("action.extract"),
+                    Sheet::Repair(_) => lang.text("action.repair"),
+                    Sheet::Settings => lang.text("action.save"),
+                    Sheet::Find => lang.text("action.find"),
+                    Sheet::Open => lang.text("action.open"),
+                    #[cfg(target_os = "linux")]
+                    Sheet::Test { .. } => lang.text("action.test"),
+                    _ => lang.label(label),
+                }
+            } else {
+                lang.label(label)
+            };
             let bw = ((label.width() as i32 + if t { 3 } else { 5 }) * u)
                 .max(if t { 8 } else { 82 })
-                .min(inner / d.buttons.len() as i32 - u);
+                .min(inner / per_row as i32 - u);
             let role = if !enabled {
                 Role::Off
             } else if is_focused {
@@ -1543,7 +1575,7 @@ impl Scene {
             bx -= bw;
             self.put(
                 bx,
-                btn_y,
+                btn_y + r * (i / per_row) as i32,
                 bw,
                 r,
                 role,
@@ -1568,19 +1600,21 @@ impl Scene {
             );
             bx -= u;
         }
-        if let Some((y, options, selected)) = dropdown {
+        if let Some((y, options, selected, indent)) = dropdown {
             self.tiles.iter_mut().for_each(|v| v.target = Target::Popup);
-            let y = y.min(self.h - options.len() as i32 * r);
-            for (i, label) in options.iter().enumerate() {
+            let rows = options.len().min((self.h / r).max(1) as usize);
+            let first = (selected + 1).saturating_sub(rows);
+            let y = y.min(self.h - rows as i32 * r).max(0);
+            for (i, label) in options.iter().enumerate().skip(first).take(rows) {
                 let label = if d.fields[d.focus].id == "preset" && i > 0 {
                     label.as_str()
                 } else {
                     lang.label(label)
                 };
                 self.put(
-                    left + 14 * u,
-                    y + i as i32 * r,
-                    inner - 14 * u,
+                    left + indent,
+                    y + (i - first) as i32 * r,
+                    inner - indent,
                     r,
                     if selected == i {
                         Role::Active

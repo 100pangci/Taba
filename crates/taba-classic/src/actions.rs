@@ -647,6 +647,16 @@ impl Ui {
                     (Ok(p), Ok(o)) => o.validate(p).err().map(|e| e.message),
                     (Err(e), _) | (_, Err(e)) => Some(e.message.clone()),
                 };
+                // The listing is already indexed. Warn without probing the
+                // filesystem on every keystroke. The core always checks again.
+                let occupied = !split
+                    && target.as_ref().is_ok_and(|path| {
+                        path.parent() == Some(self.browser.place().source.as_path())
+                            && path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|s| self.browser.view.pos(s).is_some())
+                    });
                 let split_suffix = if split {
                     if format == Format::Rar {
                         ".part1.rar、.part2.rar…"
@@ -671,7 +681,13 @@ impl Ui {
                     d.rar_pending = self.rar_pending.is_some();
                     d.lines.push(note);
                 }
-                d.error = validation.unwrap_or_default();
+                d.error = validation.unwrap_or_else(|| {
+                    if occupied {
+                        Language::Chinese.text("form.exists").into()
+                    } else {
+                        String::new()
+                    }
+                });
             }
             Sheet::Advanced => {
                 if focus == Some("volume")

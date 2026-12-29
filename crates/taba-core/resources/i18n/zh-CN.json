@@ -642,5 +642,16 @@
   "compact.details": "详情",
   "compact.password": "密码",
   "compact.conflict": "冲突",
-  "compact.hint": "切换"
+  "compact.hint": "切换",
+  "action.create": "创建压缩包",
+  "action.extract": "解压",
+  "action.repair": "修复",
+  "action.test": "开始测试",
+  "action.save": "保存",
+  "action.open": "打开位置",
+  "action.find": "开始查找",
+  "settings.engine_hint": "填写 rar 可执行文件的绝对路径。留空恢复自动检测。",
+  "settings.group": "压缩、引擎与外观",
+  "settings.theme_hint": "F11 切换，手动选择优先。桌面和终端分别保存。",
+  "settings.language_hint": "F12 切换，文件名、路径和脚本输出保持原义。"
 }
