@@ -4,11 +4,34 @@ Linux x86_64 本地开发版：解包后在所在目录运行 `./taba --gui -- .
 
 [Linux 操作与部署](docs/linux.md) · [构建与复验](docs/manual.md)
 
+## 当前开发分支
+
+Windows x64 完整包使用 `taba.exe`，Linux x86_64 完整包使用 `taba`。保留旁边的 `engine` 和许可目录。Linux 终端包支持终端和脚本，精简包只支持脚本。完整包即使只运行 CLI 也要能加载系统的 XCB 和 xkbcommon（含 X11）动态库。没有这些库的服务器可选终端包。
+
+```sh
+./taba --gui -- "资料/驱动 包.zip"
+./taba --tui -- list
+./taba list "资料/驱动 包.zip" --json
+./taba repair "损坏.rar" --output "修复副本.rar" --json
+```
+
+Windows PowerShell 将 `./taba` 换成 `.\taba.exe`。Windows 目前采用控制台子系统，优先保留终端等待、输入和退出码。独占控制台会尝试分离，Explorer 闪窗和 ConPTY 判定仍待实机确认。Linux 无终端且无显式标记时显示用法，桌面快捷方式请明确传 `--gui`。使用 `--` 区分路径和同名命令。
+
+### 用户级打开方式和升级
+
+在源码目录用 Python 运行 `python -I scripts/association.py install --exe "完整程序路径"`。可把 `install` 换成 `status` 或 `uninstall`。保留登记文件，移动程序前先撤销。该操作添加候选打开方式，保留原默认程序。旧快捷方式改指向 `taba --gui` 或 `taba.exe --gui`，文件参数放在 `--` 后。升级前退出程序并备份设置和任务目录，解包时保留它们。覆盖升级可能留下旧的 `taba-desktop`，程序不会自动清理它。
+
+### 格式和修复边界
+
+- ZIP、7z 支持创建。RAR 和 RAR5 读取使用随包引擎。创建 RAR 需用户安装官方 `rar` 或 `Rar.exe`，可用 `TABA_RAR` 指定绝对路径。Windows 外部引擎口令通道暂时禁用。
+- TAR、gzip、bzip2、xz、Zstandard 支持读取和提取。复合 TAR 只展开一层，中间文件上限 512 MiB。部分大小未知的单流也需要临时空间。CAB、ar、CPIO、ISO、WIM 以及 ZIP 结构的 APK、JAR 已用合成样本验证读取。`engines --json` 表示引擎接口可用性，具体文件仍需试开。
+- 修复只处理单卷 RAR 副本，输出必须是新的 `.rar`。交付前重新列举并测试。缺少原始清单时无法保证找回所有条目。暂不支持 REV 缺卷重建和部分抢救交付。
+
 下图是隔离 Xwayland 中的桌面窗口，仅选中两项。
 
 ![桌面选择提取打印机 CAT 与 INF](docs/assets/keyboard-extract.png)
 
-以下内容为 **Phase 1 Windows** 操作说明，DLL、便携配置及后台限制不用于推断 Linux 行为。
+以下是历史 Windows 操作说明。格式、入口和外部 RAR 能力以本页上方的当前开发分支说明为准。
 
 # Taba · Windows x64 便携压缩管理器
 
