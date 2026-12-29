@@ -127,11 +127,7 @@ impl Action {
                     d.message(Message::text("edit.none"));
                     d
                 } else {
-                    let choices = saved
-                        .copies
-                        .iter()
-                        .map(edit::Copy::logical_name)
-                        .collect::<Vec<_>>();
+                    let choices = choices(&saved.copies, c)?;
                     let items = saved.copies.into_iter().map(Arc::new).collect();
                     let mut d = Dialog::named(
                         Sheet::Document(DocumentDialog::Pending(items)),
@@ -193,6 +189,35 @@ impl Action {
     }
 }
 
+// A user may have several checkouts of the same logical member. Lead
+// with a stable short reference so they remain distinct on narrow screens.
+// Only full copy identities and validated snapshots authorize operations.
+fn reference(copy: &edit::Copy, version: &Stamp) -> String {
+    let id = copy.id().get(4..12).unwrap_or("–");
+    let date = version.modified.map(timestamp).unwrap_or_default();
+    format!("[{id}]  {}  {date}", size(version.size))
+}
+
+fn choices(copies: &[edit::Copy], c: &Control) -> Result<Vec<String>> {
+    copies
+        .iter()
+        .enumerate()
+        .map(|(i, copy)| {
+            c.check()?;
+            if copies.len() == 1 {
+                return Ok(copy.logical_name());
+            }
+            let tag = reference(copy, &copy.file_stamp()?);
+            Ok(format!("{}.  {tag}  {}", i + 1, copy.logical_name()))
+        })
+        .collect()
+}
+
+fn describe(d: &mut Dialog, snapshot: &edit::Snapshot) {
+    d.lines.push(snapshot.copy.logical_name());
+    d.lines.push(reference(&snapshot.copy, &snapshot.version));
+}
+
 fn review(snapshot: Arc<edit::Snapshot>) -> Dialog {
     let mut buttons = vec![Button::Later, Button::SaveCopy, Button::Discard];
     if snapshot.modified() && snapshot.copy.writable() {
@@ -207,7 +232,7 @@ fn review(snapshot: Arc<edit::Snapshot>) -> Dialog {
         },
         &buttons,
     );
-    d.lines.push(snapshot.copy.logical_name());
+    describe(&mut d, &snapshot);
     if !snapshot.copy.writable() {
         d.message(Message::text("edit.readonly"));
     }
@@ -246,10 +271,20 @@ impl Ui {
                         self.edits.notice = Some(Message::text("edit.invalid"))
                     }
                     Notice::Problem(e) => self.edits.notice = Some(Message::error(e)),
-                    Notice::Updated(state) => {
-                        let id = state.copy.id();
-                        self.edits.pending.retain(|it| it.copy.id() != id);
-                        self.edits.pending.push_back(state);
+                    Notice::Stable { snapshot, prompt } => {
+                        let id = snapshot.copy.id();
+                        let reviewing = self.dialogs.iter().any(|d| {
+                            matches!(&d.sheet, Sheet::Document(DocumentDialog::Check(old))
+                                if old.copy.id() == id)
+                        });
+                        let pending = &mut self.edits.pending;
+                        if !snapshot.modified() && !reviewing {
+                            pending.retain(|item| item.copy.id() != id);
+                        } else if let Some(old) = pending.iter_mut().find(|s| s.copy.id() == id) {
+                            *old = snapshot;
+                        } else if prompt || reviewing {
+                            pending.push_back(snapshot);
+                        }
                     }
                 }
             }
@@ -521,7 +556,7 @@ impl Ui {
                     "edit.save",
                     &[Button::Ok, Button::Close],
                 );
-                d.lines.push(state.copy.logical_name());
+                describe(&mut d, state);
                 let name = leaf(&state.copy.member().path);
                 let path = self.current_dir().join(name);
                 d.fields.push(Field::text(
@@ -538,7 +573,7 @@ impl Ui {
                     "edit.discard",
                     &[Button::Close, Button::Discard],
                 );
-                d.lines.push(state.copy.logical_name());
+                describe(&mut d, state);
                 d.message(Message::text("edit.discard_note"));
                 self.push(d);
                 return Ok(true);

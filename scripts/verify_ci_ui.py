@@ -48,11 +48,15 @@ def shoot(name, action=None, button_top=None, row=None):
     if not action:
         app.capture(name, '1000x525+0+135')
         return
-    assert button(action)[1] == button_top
+    assert button(action)[1] == button_top, (action, button(action)[1], button_top)
     frame = app.capture(name, '1000x525+0+135', private=True)
+    y = row - 135
+    # Keep the full private path and the synthetic copy reference out
+    # of public artifacts, including continuation lines of a wrapped label.
+    bottom = y + (68 if action == 'WriteBack' else 22)
+    cover = f'rectangle 162,{y} 836,{bottom}'
     app.run('magick' if shutil.which('magick') else 'convert', frame, '-strip',
-            '-fill', '#323943', '-draw', f'rectangle 162,{row-135} 836,{row-135+22}',
-            app.out / (name + '.png'))
+            '-fill', '#323943', '-draw', cover, app.out / (name + '.png'))
 
 
 with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, lab.Desktop(
@@ -106,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     replacement.write_bytes(b'other')
     replacement.replace(doc)
     app.frame('WriteBack@',kind='layout')
-    shoot('02-write-back', 'WriteBack', 384, 282)
+    shoot('02-write-back', 'WriteBack', 396, 270)
     control('WriteBack')
     files['notes.txt'] = b'other'
     lab.wait(lambda: contents() == files, 'ZIP-in-ZIP write-back',20)

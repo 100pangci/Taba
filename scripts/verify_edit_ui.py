@@ -3,8 +3,10 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import termios
@@ -52,14 +54,33 @@ def close(term):
     term.close()
 
 
-def check(term):
+def check(term, selected=None, other=None):
     if mouse:
         term.click_text('工具', max_y=2)
         term.click_text('检查编辑')
     else:
         term.key('\x05')
     term.wait_for('编辑文档')
+    if selected:
+        # Two copies have the same archive, member and length. The first
+        # step must cycle to the intended one even if recent order changes.
+        wanted = '[' + selected[4:12] + ']'
+        alternate = '[' + other[4:12] + ']'
+        term.read(.15)
+        current = wanted if wanted in term.text_screen() else alternate
+        assert current in term.text_screen()
+        if current != wanted:
+            if mouse:
+                term.click_text(current)
+                term.wait_for(wanted)
+                term.click_text(wanted, last=True)
+            else:
+                term.key('shift-tab', 'right', 'tab')
+        term.wait_for(wanted)
+        term.wait_absent(alternate)
     choose(term, '确定', ['enter'])
+    if selected:
+        term.wait_for(wanted)
 
 
 def capture(term, name, expected):
@@ -69,7 +90,7 @@ def capture(term, name, expected):
     # terminal usernames, arbitrary application chrome or temporary paths.
     lines = [row for row in text.splitlines() if str(root) not in row
              and '/tmp/' not in row and 'doc-' not in row]
-    clean = '\n'.join(lines)
+    clean = re.sub(r'\[[a-zA-Z0-9]{8}\]', '[copy]', '\n'.join(lines))
     assert expected in clean and '/home/' not in clean
     (ui.output / (ui.mode + '-' + name + '.txt')).write_text(clean)
 
@@ -125,6 +146,15 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-ui-') as tmp:
         assert source.read_bytes() == before
         choose(t, '稍后', ['enter'])
         t.wait_absent('编辑内容已改变')
+        store = root / 'state/taba/edits'
+        first, = store.glob('doc-*/document.txt')
+        assert first.read_bytes() == b'Aello\n'
+        first_id = first.parent.name
+        # Same bytes in a new inode after Later must not reopen the prompt.
+        temp = first.with_suffix('.new')
+        temp.write_bytes(first.read_bytes())
+        temp.replace(first)
+        assert '编辑内容已改变' not in t.read(1.7)
         t.key('back')
         t.wait_for('inner.zip')
         # Abrupt exit after the user deferred the edit.
@@ -135,17 +165,34 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-ui-') as tmp:
         if t.process.poll() is None:
             t.process.kill()
             t.process.wait()
+    handoff = subprocess.run([ui.exe, 'edit', 'checkout', source, '--inner', 'inner.zip',
+                              '--entry', 'doc.txt', '--json'], cwd=cwd, env=env, timeout=12,
+                             input=b'', capture_output=True, check=True)
+    other = json.loads(handoff.stdout)['data']
+    other_id = other['id']
+    second = Path(other['file'])
+    assert second.parent.parent == store and second.read_bytes() == b'Hello\n'
+    assert first_id != other_id and first.read_bytes() == b'Aello\n'
     t = ui.Terminal(cwd, env=env, root=root)
     try:
         t.wait_for('outer.zip')
-        check(t)
+        check(t, first_id, other_id)
         t.wait_for('写回原包')
         capture(t, 'recovered', '编辑内容已改变')
         choose(t, '写回原包', ['left', 'enter'])
         t.wait_for('写回并读回验证成功')
         assert document(source) == b'Aello\n'
+        assert first.read_bytes() == b'Aello\n' and second.read_bytes() == b'Hello\n'
+        check(t, first_id, other_id)
+        t.wait_for('编辑内容未改变')
+        choose(t, '放弃副本', ['right', 'right', 'enter'])
+        t.wait_for('请先关闭编辑器')
+        choose(t, '放弃副本', ['right', 'enter'])
+        t.wait_for('已清理指定的编辑副本')
+        assert not first.parent.exists() and second.read_bytes() == b'Hello\n'
         check(t)
         t.wait_for('编辑内容未改变')
+        t.wait_for('[' + other_id[4:12] + ']')
         choose(t, '放弃副本', ['right', 'right', 'enter'])
         t.wait_for('请先关闭编辑器')
         choose(t, '放弃副本', ['right', 'enter'])
@@ -180,5 +227,5 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-ui-') as tmp:
     finally:
         if t.process.poll() is None:
             t.close()
-    print(json.dumps({'tty': True, 'route': ui.mode, 'vim': True, 'restart': True,
+    print(json.dumps({'tty': True, 'route': ui.mode, 'vim': True, 'restart': True, 'distinct_copies': True,
                       'readback': True, 'append_cancel_retry': True}))

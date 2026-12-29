@@ -28,6 +28,12 @@ with lab.Desktop(*sys.argv[1:4]) as t:
     with zipfile.ZipFile(outer, 'w') as wrapper:
         wrapper.writestr('inner.zip', buf.getvalue())
         wrapper.writestr('other', b'sentinel')
+    store = t.home / 'state/taba/edits'
+    assert sys.argv[4:] in ([], ['--unavailable-at-start'])
+    unavailable = bool(sys.argv[4:])
+    if unavailable:
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(b'synthetic unavailable state')
     t.launch()
     print(t.latest('layout'), flush=True)
     for item in range(2):
@@ -36,8 +42,10 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         t.frame('depth=0', 'loading=false', offset=boundary)
         time.sleep(.6)
         print(t.latest('layout'), flush=True)
+    if unavailable:
+        assert store.read_bytes() == b'synthetic unavailable state'
+        store.rename(store.with_name('offline'))
     t.key('Home', 'Down', 'Return')
-    store = t.home / 'state/taba/edits'
     path = lab.wait(lambda: next(store.glob('doc-*/document.txt'), None), 'private checkout')
     assert path.read_bytes() == document() == b'Hello\n'
     time.sleep(1.8)
@@ -50,9 +58,19 @@ with lab.Desktop(*sys.argv[1:4]) as t:
     lab.wait(lambda: path.read_bytes() == b'aello\n', 'first KWrite save')
     t.frame('depth=1')
     print(t.latest('layout'))
+    t.frame('WriteBack@', kind='layout')
+    boundary = t.trace.stat().st_size
+    t.key('Control_L+Home', 'Delete', 'Shift_L+h', 'Control_L+s')
+    lab.wait(lambda: path.read_bytes() == b'Hello\n', 'KWrite reverts to the original')
+    def no_changes():
+        layout = t.latest('layout', offset=boundary)
+        return 'SaveCopy@' in layout and 'Later@' in layout and 'WriteBack@' not in layout
+    lab.wait(no_changes, 'reverted content must revoke the write-back button')
+    assert document() == b'Hello\n'
+    boundary = t.trace.stat().st_size
     t.key('Control_L+Home', 'Delete', 'b', 'Control_L+s')
     lab.wait(lambda: path.read_bytes() == b'bello\n', 'second KWrite save')
-    time.sleep(1.1)
+    t.frame('WriteBack@', kind='layout', offset=boundary)
     t.key('Control_L+q')
     time.sleep(.7)
     if not t.wayland:
@@ -64,6 +82,15 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         g = t.win.get_geometry()
         t.capture('editor-review', f'680x62+{g.x+160}+{g.y+347}')
     assert document() == b'Hello\n'
+    # After KWrite closes, model a launcher replacing the document with
+    # identical bytes. Consent must refer to the latest stable inode.
+    before = path.stat().st_ino
+    identical = path.with_suffix('.saved')
+    identical.write_bytes(path.read_bytes())
+    identical.replace(path)
+    assert path.stat().st_ino != before
+    time.sleep(1.3)
+    t.frame('WriteBack@', kind='layout')
     t.key('Left', 'Return')
     lab.wait(lambda: document() == b'bello\n', 'verified nested write')
     t.frame('depth=0', 'loading=false', 'busy=false')
