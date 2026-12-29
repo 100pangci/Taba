@@ -282,11 +282,17 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if frames and all(c in frames[-1] for c in conditions):return
                 time.sleep(.04)
             raise RuntimeError('窗口状态未就绪',conditions)
+        cold_probe = scenario == 'recovery-multiple' and os.getenv('TABA_TEST_DELAY_RAR') == '1'
         def launch(cwd,tag=''):
             global app,window,geom
             with trace.open('ab') as sink:
                 boundary=sink.tell()
-                app=sp.Popen([exe,'--gui','--',cwd],cwd=cwd,stdin=tty_slave,stdout=sp.DEVNULL,stderr=sink,env=dict(os.environ,TABA_UI_PROBE='1'))
+                prefix = []
+                if cold_probe:
+                    prefix = ['strace','-qq','-f','--seccomp-bpf','--kill-on-exit','-T',
+                              '-P',shutil.which('rar'),'-e','trace=statx','-e','inject=statx:delay_enter=1900ms:when=1',
+                              '-o',root/'delay']
+                app=sp.Popen([*prefix,exe,'--gui','--',cwd],cwd=cwd,stdin=tty_slave,stdout=sp.DEVNULL,stderr=sink,env=dict(os.environ,TABA_UI_PROBE='1'))
             for _ in range(150):
                 assert app.poll() is None and server.poll() is None
                 wins=[i for i in screen.query_tree().children if i.get_attributes().map_state==X.IsViewable and i.get_geometry().width>=780 and i.get_geometry().height>=500]
@@ -462,6 +468,23 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         elif scenario in ('recovery-multiple','salvage'):
             if mouse:click(19,195)
             else:key('space')
+            if cold_probe:
+                # Open while probing. A pending snapshot must stay inert even
+                # if the actual engine completes before the click.
+                boundary=trace.stat().st_size
+                if mouse:click(145,15)
+                else:key('F9','Right','Right')
+                wait_frame('menu=Some(Main(2))','repair_ready=false',after=boundary)
+                wait_frame('menu=Some(Main(2))','repair_ready=true',after=boundary)
+                if mouse:click_control('Repair','entries')
+                else:key('Return')
+                wait_frame('depth=0','menu=None','marked=1',after=boundary)
+                assert b'TABA_UI command Repair' not in trace.read_bytes()[boundary:]
+                assert b'(DELAYED)' in (root/'delay').read_bytes()
+            if multi:
+                # Wait on the real capability, not an elapsed startup delay.
+                # Disabled entries in an older menu snapshot never activate.
+                wait_frame('marked=1','repair_ready=true','depth=0','menu=None')
             for cancel in (True,False):
                 if mouse:
                     click(145,15);click_control('Repair' if multi else 'Salvage','entries')
