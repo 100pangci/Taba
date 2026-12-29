@@ -508,6 +508,45 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
 mod linux;
 #[cfg(target_os = "linux")]
 use linux::*;
+
+/// Format parser errors only for the human stream. Do not feed user-supplied
+/// arguments to the static help translator or repeat rejected values.
+pub fn usage_error(command: &str, err: &clap::Error) -> ExitCode {
+    use clap::error::{ContextKind, ErrorKind};
+    let lang = Language::cli();
+    let argument = |kind| err.get(kind).map(|value| safe_text(&value.to_string()));
+    let current = argument(ContextKind::InvalidArg);
+    let prior = argument(ContextKind::PriorArg);
+    let reason = match err.kind() {
+        ErrorKind::UnknownArgument => "usage.unknown_option",
+        ErrorKind::MissingRequiredArgument => "usage.required",
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => "usage.value",
+        ErrorKind::ArgumentConflict if current.is_some() && current == prior => "usage.repeated",
+        ErrorKind::ArgumentConflict => "usage.conflict",
+        ErrorKind::TooFewValues | ErrorKind::WrongNumberOfValues | ErrorKind::TooManyValues => {
+            "usage.count"
+        }
+        _ => "code.Usage",
+    };
+    let mut parts = vec![lang.text(reason).to_owned()];
+    parts.extend(current);
+    parts.extend(prior);
+    parts.dedup();
+    if let Some(options) = argument(ContextKind::ValidValue).filter(|v| !v.is_empty()) {
+        parts.push(lang.format("usage.valid", &[("options", &options)]));
+    }
+    let help = if command == "help" {
+        "taba --help".to_owned()
+    } else {
+        format!("taba {command} --help")
+    };
+    parts.push(lang.format("usage.see", &[("help", &help)]));
+    if writeln!(io::stderr().lock(), "{}", parts.join(" · ")).is_err() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::from(2)
+}
+
 pub fn output(command: &str, structured: bool, out: Result<Response>) -> ExitCode {
     let (exit, status, data, error) = match out {
         #[cfg(target_os = "linux")]

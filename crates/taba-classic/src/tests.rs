@@ -2967,6 +2967,35 @@ fn english_view_keeps_selected_archive_names_and_form_input() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn integrity_dialog_switches_title_without_changing_source_or_selection() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        keys(&mut ui, "space down space f7");
+        let id = ui.dialogs[0].token;
+        for (lang, label) in [
+            (Language::English, "Test archive"),
+            (Language::Chinese, "完整性测试"),
+        ] {
+            ui.prefs.language = lang;
+            let scene = frame(&mut ui);
+            assert!(
+                scene
+                    .tiles
+                    .iter()
+                    .any(|t| t.role == Role::Title && t.text.trim() == label)
+            );
+            assert_eq!(ui.dialogs[0].token, id);
+            assert!(
+                matches!(&ui.dialogs[0].sheet, Sheet::Test { source } if *source == root.path().join("打印机驱动.zip"))
+            );
+            assert_eq!(ui.browser.pos.marked.len(), 2);
+        }
+    }
+}
+
 #[test]
 fn menu_rejects_replaced_sources_and_changed_selection_before_release() {
     for terminal in [false, true] {

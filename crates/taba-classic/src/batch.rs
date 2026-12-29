@@ -510,16 +510,12 @@ pub(crate) fn job_id(value: &serde_json::Value) -> Option<String> {
 
 impl Ui {
     pub(super) fn batch_form(&mut self, paths: Vec<PathBuf>, test: bool) {
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Batch {
                 test,
                 paths: paths.clone(),
             },
-            if test {
-                "批量测试"
-            } else {
-                "批量解压到"
-            },
+            if test { "menu.tests" } else { "menu.batch" },
             &[Button::Ok, Button::Details, Button::Close],
         );
         let dir = self.current_dir();
@@ -803,9 +799,9 @@ impl Ui {
             .as_ref()
             .and_then(|b| b.plans.as_ref())
             .ok_or_else(|| Error::invalid("请等待预览完成"))?;
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::BatchEdit,
-            "逐包调整 · 每次确定保存当前项",
+            "batch.single",
             &[Button::Ok, Button::Close],
         );
         d.fields = vec![

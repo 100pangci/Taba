@@ -35,6 +35,19 @@ def cli(exe, cfg, env, work):
     def run(*args):
         return subprocess.run([exe, *args], capture_output=True, timeout=15, cwd=work, env=env)
     snapshots = []
+    features = json.loads(run('--build-features').stdout)
+    usage = [
+        (['test'], '缺少必填参数', 'Missing required arguments'),
+        (['test', 'file.zip', '--typo'], '无法识别的参数', 'Unknown argument'),
+        (['test', 'file.zip', '--password-stdin', '--password-stdin'], '重复指定参数', 'specified more than once'),
+        (['create', 'a.zip', 'file', '--format', 'none'], '参数值无效', 'Invalid value'),
+        (['test', 'file.zip', '--password=synthetic'], '禁止在参数中传入密码', 'Passwords cannot'),
+        (['extract', 'file.zip', '--entry', '--dest'], '--entry 缺少名称', 'Missing --entry'),
+        (['--gui', 'a', 'b'], '只接受一个路径', 'takes one path') if features['gui'] else
+        (['--gui'], '不包含桌面界面', 'no desktop interface'),
+        (['--tui', '--'], '后缺少路径', 'Missing path') if features['tui'] else
+        (['--tui'], '不包含全屏终端', 'no terminal interface'),
+    ]
     payload = work / 'payload.txt'
     payload.write_bytes(b'taba-cli' * 200)
     for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
@@ -49,6 +62,14 @@ def cli(exe, cfg, env, work):
             if lang == 'en':
                 assert not re.search('[一-龥]', help_text.stdout.decode()), command
         docs = []
+        for args, zh, en in usage:
+            failure = run(*args)
+            assert failure.returncode == 2 and (zh if lang == 'zh-CN' else en) in failure.stderr.decode()
+            assert b'synthetic' not in failure.stdout + failure.stderr
+            if args[0] in ('test', 'extract', 'create'):
+                record = run(*args, '--json')
+                assert record.returncode == 2 and b'synthetic' not in record.stdout + record.stderr
+                docs.append((record.returncode, json.loads(record.stdout)))
         for command, path in [('list', FIXTURE), ('test', FIXTURE), ('test', 'missing.zip')]:
             result = run(command, path, '--json')
             assert bool(result.returncode) == (path == 'missing.zip')
@@ -76,7 +97,7 @@ def cli(exe, cfg, env, work):
         target.rename(work / lang)
         snapshots.append(docs)
     assert snapshots[0] == snapshots[1], 'JSON changed with language'
-    return ['help', 'diagnostic', 'list', 'test', 'missing', 'create', 'invalid_extension', 'extract', 'exit_codes', 'sha256']
+    return ['help', 'diagnostic', 'usage', 'list', 'test', 'missing', 'create', 'invalid_extension', 'extract', 'exit_codes', 'sha256']
 
 
 def terminal(exe, cfg, root, work, output):
@@ -113,6 +134,10 @@ def terminal(exe, cfg, root, work, output):
         t.key('f11', 'f12')
         view = t.capture('english', '2 selected')
         assert '58 B' in view and 'x64' in view and view.count('[x]') == 2
+        t.key('f7')
+        assert 'Verify without extracting' in t.capture('integrity', 'Test archive')
+        t.key('esc')
+        assert t.wait_for('2 selected').count('[x]') == 2
         x, y, _ = t.find('打印机.inf')
         t.counts['mouse'] += 1
         os.write(t.fd, f'\x1b[<2;{x};{y}M\x1b[<2;{x};{y}m'.encode())
@@ -193,7 +218,7 @@ def terminal(exe, cfg, root, work, output):
         cfg.chmod(0o600)
         t.close()
     assert cfg.read_bytes() == original
-    return dict(colors=colors, checks=['selection', 'context', 'form', 'F8', 'restart', 'sha256', 'read_only'])
+    return dict(colors=colors, checks=['selection', 'integrity', 'context', 'form', 'F8', 'restart', 'sha256', 'read_only'])
 
 
 def main():

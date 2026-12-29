@@ -1782,7 +1782,7 @@ pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> S
         }
         Sheet::QueuePassword { .. } | Sheet::QueueResolve { .. } if i == 0 => return s.to_owned(),
         Sheet::Password { .. } => return localized_error(lang, s),
-        Sheet::Message | Sheet::QueueDetails { .. } if d.title == "后台任务详情" => {
+        Sheet::Message | Sheet::QueueDetails { .. } if d.has_title("queue.details") => {
             return localized_detail(lang, s);
         }
         Sheet::Message | Sheet::QueueDetails { .. } => return localized_report(lang, s),

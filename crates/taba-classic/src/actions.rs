@@ -439,9 +439,9 @@ impl Ui {
                         .is_some_and(|r| r.dir);
                 let sources = ids.into_iter().map(|s| dir.join(s)).collect::<Vec<_>>();
                 let name = suggested_name(&sources, single_directory, self.prefs.format);
-                let mut d = Dialog::new(
+                let mut d = Dialog::named(
                     Sheet::Add { sources },
-                    "添加到新压缩包",
+                    "form.add",
                     &[Button::Ok, Button::Close, Button::SavePreset],
                 );
                 d.fields = vec![
@@ -480,9 +480,9 @@ impl Ui {
                 }
             }
             Cmd::Settings => {
-                let mut d = Dialog::new(
+                let mut d = Dialog::named(
                     Sheet::Settings,
-                    "设置 · 预设与引擎",
+                    "settings.title",
                     &[Button::Ok, Button::Close],
                 );
                 d.lines = vec![
@@ -541,7 +541,11 @@ impl Ui {
                 self.push(d)
             }
             Cmd::Layout => {
-                let mut d = Dialog::new(Sheet::Layout, "显示与排序", &[Button::Ok, Button::Close]);
+                let mut d = Dialog::named(
+                    Sheet::Layout,
+                    "settings.layout",
+                    &[Button::Ok, Button::Close],
+                );
                 let names = COLUMNS.map(Column::name);
                 d.fields = vec![
                     Field::choice("sort", "排序列", names, self.prefs.sort.column as usize),
@@ -762,9 +766,9 @@ impl Ui {
         };
         match (&d.sheet, b) {
             (Sheet::Add { .. }, Button::SavePreset) => {
-                let mut dialog = Dialog::new(
+                let mut dialog = Dialog::named(
                     Sheet::SavePreset,
-                    "另存为压缩预设",
+                    "settings.preset_save",
                     &[Button::Ok, Button::Close],
                 );
                 dialog.lines =
@@ -814,9 +818,9 @@ impl Ui {
             }
             (Sheet::Add { .. }, Button::Advanced) => {
                 let (format, level) = format_and_level(d);
-                let mut adv = Dialog::new(
+                let mut adv = Dialog::named(
                     Sheet::Advanced,
-                    "字典、分卷与密码",
+                    "form.advanced",
                     &[Button::Ok, Button::Close],
                 );
                 adv.directory = d.directory.clone();
@@ -953,9 +957,9 @@ impl Ui {
                 return Ok(true);
             }
             (Sheet::QueueDetails { job }, Button::ClearRecord) => {
-                let mut confirm = Dialog::new(
+                let mut confirm = Dialog::named(
                     Sheet::QueueClear { job: job.clone() },
-                    "清除后台任务记录",
+                    "queue.clear",
                     &[Button::Close, Button::Confirm],
                 );
                 confirm.lines = vec![
@@ -1013,9 +1017,9 @@ impl Ui {
                 if !self.batch_ready() {
                     return Err(Error::invalid("请等待预览完成"));
                 }
-                let mut dialog = Dialog::new(
+                let mut dialog = Dialog::named(
                     Sheet::BatchOverwrite,
-                    "再次确认批量覆盖",
+                    "form.confirm_batch",
                     &[Button::Close, Button::Overwrite],
                 );
                 dialog.lines = vec![
@@ -1092,9 +1096,9 @@ impl Ui {
                     && request.conflict == Conflict::Overwrite
                 {
                     if !matches!(d.sheet, Sheet::ConfirmOverwrite) {
-                        let mut confirm = Dialog::new(
+                        let mut confirm = Dialog::named(
                             Sheet::ConfirmOverwrite,
-                            "确认覆盖同名文件",
+                            "form.confirm_replace",
                             &[Button::Close, Button::Overwrite],
                         );
                         confirm.lines.push(archive.path.display().to_string());
@@ -1147,9 +1151,9 @@ impl Ui {
                 }
             }
             (Sheet::Delete { arc, req, .. }, Button::Confirm) => {
-                let mut confirm = Dialog::new(
+                let mut confirm = Dialog::named(
                     Sheet::Confirm,
-                    "再次确认删除",
+                    "form.confirm_delete",
                     &[Button::Close, Button::Confirm],
                 );
                 confirm.message(Message::new(
@@ -1499,14 +1503,14 @@ pub(super) fn delete_plan(
         buttons.push(Button::Expand);
     }
     c.check()?;
-    let mut d = Dialog::new(
+    let mut d = Dialog::named(
         Sheet::Delete {
             arc,
             req,
             summary: lines.len(),
             hidden,
         },
-        "从压缩包移除所选条目",
+        "form.delete_title",
         &buttons,
     );
     d.lines = lines;

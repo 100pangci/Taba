@@ -322,9 +322,9 @@ impl Ui {
     pub(super) fn show_reader(&mut self) {
         if let Some(n) = self.nav.as_mut() {
             n.observed = true;
-            let mut d = Dialog::new(
+            let mut d = Dialog::named(
                 Sheet::Reading(n.control.snapshot().id),
-                "读取任务详情",
+                "task.read_details",
                 &[Button::Hide, Button::Cancel],
             );
             d.focus_button(Button::Hide);
@@ -468,21 +468,21 @@ impl Ui {
         self.progress_dialog();
     }
     pub(super) fn progress_dialog(&mut self) {
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Progress,
-            "任务进度",
+            "task.progress",
             &[Button::Pause, Button::Details, Button::Hide, Button::Cancel],
         );
         d.focus_button(Button::Hide);
         self.push(d);
     }
     pub(super) fn password_dialog(&mut self, err: Error, job: bool) {
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Password { job },
             if err.code == Code::WrongPassword {
-                "请重试密码"
+                "task.retry"
             } else {
-                "请输入密码"
+                "task.input"
             },
             &[Button::Ok, Button::Close],
         );
@@ -812,7 +812,7 @@ impl Ui {
                         Button::Overwrite,
                     ]
                 };
-                let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &buttons);
+                let mut d = Dialog::named(Sheet::Conflict, "form.collision", &buttons);
                 d.message(Message::new(
                     "task.existing",
                     [("path", Argument::Raw(c.path.to_string()))],

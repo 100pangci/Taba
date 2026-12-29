@@ -134,7 +134,7 @@ fn main() -> ExitCode {
             } else if json {
                 format!("参数无效或缺少必填参数，请运行 taba {name} --help")
             } else {
-                e.to_string()
+                return cli::usage_error(name, &e);
             };
             return cli::output(name, json, Err(Error::new(Code::Usage, reason)));
         }

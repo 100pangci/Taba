@@ -230,11 +230,8 @@ impl Ui {
         let b = &mut self.browser;
         match cmd {
             Open => {
-                let mut d = Dialog::new(
-                    Sheet::Open,
-                    "打开目录或压缩包",
-                    &[Button::Ok, Button::Close],
-                );
+                let mut d =
+                    Dialog::named(Sheet::Open, "nav.open_title", &[Button::Ok, Button::Close]);
                 d.fields = vec![
                     Field::text("path", "路径", self.current_dir().display().to_string()),
                     Field::link("browse", Button::Browse),
@@ -275,9 +272,9 @@ impl Ui {
                 self.load(loc, Travel::Refresh, None, None, true)
             }
             History => {
-                let mut d = Dialog::new(
+                let mut d = Dialog::named(
                     Sheet::History,
-                    "地址历史 · 仅本次会话",
+                    "nav.history_title",
                     &[Button::Close, Button::Ok],
                 );
                 d.lines = b.address_history();
@@ -336,7 +333,7 @@ impl Ui {
             }
             Exit => self.request_exit(),
             Find | Filter => {
-                let mut d = Dialog::new(Sheet::Find, "查找名称", &[Button::Ok, Button::Close]);
+                let mut d = Dialog::named(Sheet::Find, "form.find", &[Button::Ok, Button::Close]);
                 d.lines = vec![b.address()];
                 d.fields = vec![Field::text("query", "名称包含", "")];
                 if b.archive().is_some() {
@@ -353,9 +350,9 @@ impl Ui {
                     } else {
                         source.with_extension("repaired.rar")
                     };
-                    let mut d = Dialog::new(
+                    let mut d = Dialog::named(
                         Sheet::Repair(source.clone()),
-                        "修复 RAR",
+                        "form.repair",
                         &[Button::Ok, Button::Close],
                     );
                     d.lines = vec![
@@ -396,11 +393,11 @@ impl Ui {
                     } else {
                         return;
                     };
-                    let mut d = Dialog::new(
+                    let mut d = Dialog::named(
                         Sheet::Test {
                             source: source.clone(),
                         },
-                        "完整性测试",
+                        "form.integrity",
                         &[Button::Ok, Button::Close],
                     );
                     d.lines = vec![
@@ -478,11 +475,11 @@ impl Ui {
                     )
                 }
                 let title = if cmd == Help {
-                    "操作与快捷键"
+                    "form.help"
                 } else {
-                    "关于 Taba"
+                    "cmd.About"
                 };
-                let mut d = Dialog::new(Sheet::Help, title, &[Button::Ok]);
+                let mut d = Dialog::named(Sheet::Help, title, &[Button::Ok]);
                 d.lines = lines;
                 self.push(d)
             }
@@ -542,7 +539,7 @@ impl Ui {
                     .try_fold(0u64, |n, s| n.checked_add(s.size));
                 let shown = |n: Option<u64>| n.map(size).unwrap_or_else(|| "–".into());
                 use Argument::{Count, Raw, Text};
-                let mut info = Dialog::new(Sheet::Message, "压缩包信息", &[Button::Ok]);
+                let mut info = Dialog::named(Sheet::Message, "form.info", &[Button::Ok]);
                 info.lines.push(arc.path.display().to_string());
                 info.message(Message::new(
                     "archive.summary",
@@ -615,12 +612,12 @@ impl Ui {
                     scopes.iter().map(ExtractionScope::label),
                     0,
                 );
-                let mut d = Dialog::new(
+                let mut d = Dialog::named(
                     Sheet::Extract {
                         arc: arc.clone(),
                         scopes,
                     },
-                    "解压到",
+                    "cmd.Extract",
                     &[Button::Ok, Button::Close],
                 );
                 d.fields = vec![
@@ -676,8 +673,7 @@ impl Ui {
                 .last()
                 .is_some_and(|d| matches!(d.sheet, Sheet::Exit))
             {
-                let mut d =
-                    Dialog::new(Sheet::Exit, "任务尚未结束", &[Button::Close, Button::Quit]);
+                let mut d = Dialog::named(Sheet::Exit, "form.exit", &[Button::Close, Button::Quit]);
                 d.lines = vec!["返回任务，或取消并等待临时文件清理后退出。".into()];
                 self.push(d)
             }
@@ -861,7 +857,7 @@ impl Ui {
                             if folder.as_os_str().is_empty() {
                                 return Err(Error::invalid("请先选择盘符"));
                             }
-                            let mut sub = Dialog::new(Sheet::NewDir, "新建目录", &[Ok, Close]);
+                            let mut sub = Dialog::named(Sheet::NewDir, "form.newdir", &[Ok, Close]);
                             sub.fields.push(Field::text("name", "目录名称", ""));
                             self.push(sub)
                         }
@@ -1048,13 +1044,13 @@ impl Ui {
             }
             Details if matches!(d.sheet, Sheet::Tasks) => {
                 if let Some(record) = self.history.iter().rev().nth(d.chosen) {
-                    let mut view = Dialog::new(Sheet::Message, "任务记录", &[Ok, Copy]);
+                    let mut view = Dialog::named(Sheet::Message, "form.task", &[Ok, Copy]);
                     view.lines = record.clone();
                     self.push(view);
                 }
             }
             Details => {
-                let mut details = Dialog::new(Sheet::Details, "任务详情", &[Ok]);
+                let mut details = Dialog::named(Sheet::Details, "form.detail", &[Ok]);
                 details.lines = self.progress_details();
                 self.push(details)
             }

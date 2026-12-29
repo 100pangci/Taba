@@ -108,6 +108,8 @@ def check():
     for path in (ROOT / "crates").glob("taba-*/src/**/*.rs"):
         rust = path.read_text(encoding="utf8")
         refs = re.findall(r'(?:\.(?:text|format)|Message::new|Argument::Text)\(\s*"([\w.]+)"', rust)
+        refs.extend(re.findall(r'Dialog::named\(\s*Sheet::\w+(?:\([^\n]+?\)|\s*\{[^}]+\})?,\s*"([\w.]+)"', rust))
+        refs.extend(re.findall(r'"(usage\.\w+)"', rust))
         for key in re.findall(r'(?:\.count|Argument::Count)\(\s*"([\w.]+)"', rust):
             refs.extend([key + ".one", key + ".other"])
         assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())

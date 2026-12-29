@@ -504,6 +504,16 @@ impl Dialog {
     pub(crate) fn scroll_last(&self) -> usize {
         self.display_lines.max(self.lines.len()).saturating_sub(1)
     }
+    /// Keep the ID for rendering in the active language. The original text
+    /// remains available to callers which read the dialog without rendering it.
+    pub(crate) fn named(sheet: Sheet, id: &'static str, buttons: &[Button]) -> Self {
+        let mut dialog = Self::new(sheet, Language::Chinese.text(id), buttons);
+        dialog.title_message = Some(Message::new(id, []));
+        dialog
+    }
+    pub(crate) fn has_title(&self, id: &str) -> bool {
+        self.title_message.as_ref().is_some_and(|m| m.key == id)
+    }
     pub fn new(sheet: Sheet, title: impl Into<String>, buttons: &[Button]) -> Self {
         Self {
             directory: PathBuf::new(),

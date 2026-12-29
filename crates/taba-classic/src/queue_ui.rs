@@ -422,7 +422,7 @@ impl Ui {
         if self.queue_jobs.is_empty() && self.queue_error.is_none() {
             // Preserve the historical F8 history dialog when the background
             // service has never been used.
-            let mut d = Dialog::new(Sheet::Tasks, "任务列表", &[Button::Ok]);
+            let mut d = Dialog::named(Sheet::Tasks, "cmd.Tasks", &[Button::Ok]);
             if self.history.is_empty() {
                 d.lines.push("暂无已完成的文件任务".into());
             } else {
@@ -443,9 +443,9 @@ impl Ui {
             return;
         }
         self.queue_manager_open = true;
-        let d = Dialog::new(
+        let d = Dialog::named(
             Sheet::Tasks,
-            "后台任务 · F8 管理",
+            "queue.manager",
             &[
                 Button::Refresh,
                 Button::Details,
@@ -561,12 +561,12 @@ impl Ui {
                     Ok(()) => Ok(true),
                     Err(e) if e.message.contains("来源变化") || e.message.contains("confirm") =>
                     {
-                        let mut d = Dialog::new(
+                        let mut d = Dialog::named(
                             Sheet::QueueRetry {
                                 job: row.job_id.clone(),
                                 child: row.child_id.clone().unwrap_or_default(),
                             },
-                            "确认重试已变化的任务",
+                            "queue.retry",
                             &[Button::Close, Button::Confirm],
                         );
                         d.lines = vec![
@@ -706,7 +706,7 @@ impl Ui {
                     }
                 }
                 let mut view =
-                    Dialog::new(Sheet::Message, "后台任务详情", &[Button::Ok, Button::Copy]);
+                    Dialog::named(Sheet::Message, "queue.details", &[Button::Ok, Button::Copy]);
                 // 只在已结束的父任务详情提供整条记录操作，子项不能代替父任务授权。
                 if row.child_id.is_none()
                     && matches!(

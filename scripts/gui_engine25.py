@@ -1281,6 +1281,12 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             wait_frame('marked=2','loading=false','language=English','dark=true')
             capture('switched')
             require_text('switched','140x25+0+634',['2selected','58B'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            key('F7')
+            wait_frame('depth=1','language=English','marked=2')
+            capture('integrity')
+            require_text('integrity','132x27+153+232',['Testarchive'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            key('Escape')
+            wait_frame('depth=0','marked=2')
             xtest.fake_input(d,X.MotionNotify,x=geom.x+110,y=geom.y+218)
             xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
             wait_frame('marked=2','menu=Some(Context)');capture('context')
