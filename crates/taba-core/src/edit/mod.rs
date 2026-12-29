@@ -403,6 +403,7 @@ impl Snapshot {
         if !copy.writable() {
             return Err(Error::msg(Code::ReadOnly, "edit.readonly"));
         }
+        let _guard = copy.check()?;
         let _lease = lock_sidecar(&copy.folder.join(MANIFEST), c)?;
         self.validate(c)?;
         let r = &copy.record;
@@ -458,36 +459,124 @@ impl Snapshot {
         }
         Ok(copy)
     }
-    /// Only explicit discard may remove an edited copy. Never recurse through
-    /// unknown editor backup/lock files or follow a replacement symlink.
-    pub fn discard(&self, c: &Control) -> Result<()> {
+    fn verify_discard(&self, lock_id: u128, c: &Control) -> Result<()> {
         let copy = &self.copy;
-        let _guard = copy.check()?;
-        let record = copy.folder.join(MANIFEST);
-        let lease = lock_sidecar(&record, c)?;
         let lock = copy.folder.join("record.json.lock");
-        let lock_id = file_identity(&lease, &lock)?;
         let doc = copy.path();
+        let record = copy.folder.join(MANIFEST);
+        if stamp(&lock)?.id != lock_id {
+            return Err(bad());
+        }
         for entry in fs::read_dir(&copy.folder)? {
             let p = entry?.path();
             if p != doc && p != record && p != lock {
                 return Err(Error::msg(Code::Conflict, "edit.extra").at(&copy.folder));
             }
         }
-        self.validate(c)?;
+        self.validate(c)
+    }
+
+    /// Only explicit discard may remove an edited copy. Never recurse through
+    /// unknown editor backup/lock files or follow a replacement symlink.
+    pub fn discard(&self, c: &Control) -> Result<()> {
+        let copy = &self.copy;
+        let guard = copy.check()?;
+        let lease = lock_sidecar(&copy.folder.join(MANIFEST), c)?;
+        let lock_id = file_identity(&lease, &copy.folder.join("record.json.lock"))?;
+        self.verify_discard(lock_id, c)?;
         c.commit()?;
-        if !remove_verified(&doc, self.version.id, false)
-            || !remove_verified(&record, copy.revision.id, false)
-        {
+        #[cfg(target_os = "linux")]
+        let retired = self.retire(&guard, lock_id, c)?;
+        #[cfg(target_os = "linux")]
+        let copy = &retired;
+        #[cfg(not(target_os = "linux"))]
+        if !remove_verified(&copy.path(), self.version.id, false) {
+            return Err(bad());
+        }
+        if !remove_verified(&copy.folder.join(MANIFEST), copy.revision.id, false) {
             return Err(bad());
         }
         drop(lease);
-        drop(_guard);
-        if !remove_verified(&lock, lock_id, false)
+        drop(guard);
+        if !remove_verified(&copy.folder.join("record.json.lock"), lock_id, false)
             || !remove_verified(&copy.folder, copy.record.directory, true)
         {
             return Err(bad());
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn retire(&self, guard: &DirGuard, lock_id: u128, c: &Control) -> Result<Copy> {
+        // Move the directory as a unit BEFORE the last check. A racing
+        // replace-save at the old document pathname can never be unlinked
+        // after its identity check. Use another valid inventory ID so the
+        // complete record remains recoverable if we die after the rename.
+        let folder = &self.copy.folder;
+        let parent = private(folder.parent().ok_or_else(bad)?, false)?;
+        let mut isolated = self.clone();
+        let id = self.copy.id();
+        let last = if id.ends_with('0') { '1' } else { '0' };
+        let other = folder.with_file_name(format!("{}{last}", &id[..id.len() - 1]));
+        linux::publish_tree(folder, &other, guard, &parent)?;
+        isolated.copy.folder.clone_from(&other);
+        let result = (|| {
+            // A process which still has the old document open for writing
+            // must be able to finish. A read lease also covers in-place saves.
+            let doc = isolated.copy.path();
+            let reader = DiscardLease::take(&doc, &self.version)?;
+            isolated.verify_discard(lock_id, c)?;
+            guard.verify(&other)?;
+            reader.check()?;
+            if !remove_verified(&doc, self.version.id, false) {
+                return Err(bad());
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            // Never overwrite a directory created by another save.
+            linux::publish_tree(&other, folder, guard, &parent).map_err(|_| bad().at(&other))?;
+            return Err(error);
+        }
+        Ok(isolated.copy)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct DiscardLease(fs::File);
+
+#[cfg(target_os = "linux")]
+impl DiscardLease {
+    fn take(path: &Path, expected: &Stamp) -> Result<Self> {
+        use std::os::fd::AsRawFd;
+        let file = open_snapshot(path, expected)?;
+        let fd = file.as_raw_fd();
+        // Use a normally ignored notification on this single descriptor.
+        // Never modify process-wide signal handlers. Check lease breaks via
+        // F_GETLEASE instead. A writable open descriptor prevents acquisition.
+        // SAFETY: both commands take an integer argument and fd is live.
+        if unsafe {
+            libc::fcntl(fd, linux_raw_sys::general::F_SETSIG as i32, libc::SIGURG) != 0
+                || libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) != 0
+        } {
+            return Err(Error::msg(Code::Conflict, "edit.writer"));
+        }
+        Ok(Self(file))
+    }
+    fn check(&self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: F_GETLEASE has no argument and the wrapper owns this fd.
+        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) } != libc::F_RDLCK {
+            return Err(Error::msg(Code::Conflict, "edit.writer"));
+        }
+        Ok(())
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for DiscardLease {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: remove the lease while we still own its descriptor.
+        unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
     }
 }

@@ -904,6 +904,16 @@ fn durable_editor_replacement_reuse_reopen_rebase_conflict_and_explicit_discard(
             .code,
         Code::Conflict
     );
+    #[cfg(target_os = "linux")]
+    {
+        let writer = File::options().write(true).open(second.path()).unwrap();
+        assert_eq!(
+            conflict.discard(&Control::default()).unwrap_err().code,
+            Code::Conflict
+        );
+        assert_eq!(fs::read(second.path()).unwrap(), b"also");
+        drop(writer);
+    }
     conflict.discard(&Control::default()).unwrap();
     load(again.id()).discard(&Control::default()).unwrap();
     assert!(

@@ -1224,5 +1224,6 @@
   "transfer.export": "Export clipboard files",
   "transfer.directory": "New output folder",
   "transfer.progress": "Preparing files · {stage} · {bytes} · Esc to cancel · F8 for details",
-  "error.retained_after": "{error} · Check temporary files in the retained folder {path}"
+  "error.retained_after": "{error} · Check temporary files in the retained folder {path}",
+  "edit.writer": "Close the editor before discarding. A writer is active or this file system cannot protect the copy. Your changes were kept."
 }

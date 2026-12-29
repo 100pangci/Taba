@@ -1,16 +1,22 @@
 """Verify durable edits across fresh Taba processes. Real Vim, no user startup files."""
+import argparse
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess as sp
-import sys
+import time
 import tempfile
 import zipfile
 
-exe = Path(sys.argv[1]).resolve(strict=True)
+parser = argparse.ArgumentParser()
+parser.add_argument('exe', type=Path)
+parser.add_argument('--faults', action='store_true')
+options = parser.parse_args()
+exe = options.exe.resolve(strict=True)
 
 
 def call(*args, error=None, secret=None):
@@ -86,6 +92,77 @@ def edit(archive, layer):
         assert not Path(data['file']).parent.exists()
 
 
+def discard_race(archive, delayed):
+    state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
+    document = Path(state['file'])
+    newer = root / 'new-save'
+    newer.write_bytes(b'last unsaved edit')
+    lock = document.with_name('record.json.lock')
+    assert not lock.exists()
+    trace = root / 'delay'
+    with sp.Popen(['strace', '-qq', '-T', '-o', trace, '-e', 'trace=' + delayed,
+                   '-e', f'inject={delayed}:delay_enter=1100ms:when=1',
+                   exe, 'edit', 'discard', state['id'], '--sha256', state['sha256'], '--json'],
+                  env=env, cwd=root, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE) as p:
+        deadline = time.monotonic() + 15
+        while not lock.exists() and document.parent.exists():
+            assert p.poll() is None and time.monotonic() < deadline
+            time.sleep(.001)
+        time.sleep(.10)
+        try:
+            newer.replace(document)
+        except FileNotFoundError:
+            # The entire directory already left the editor's namespace.
+            # An editor's temporary save must still exist at the caller.
+            assert delayed == 'unlinkat' and not document.parent.exists()
+        out, err = p.communicate(timeout=10)
+        assert not err and b'(DELAYED)' in trace.read_bytes()
+        if delayed == 'unlinkat':
+            assert newer.exists() and newer.read_bytes() == b'last unsaved edit', 'unseen edit discarded'
+            assert not p.returncode and not document.parent.exists()
+        else:
+            assert p.returncode and json.loads(out)['error']['code'] in ('changed', 'conflict')
+            assert document.read_bytes() == b'last unsaved edit'
+            pending = call('edit', 'check', state['id'])
+            assert pending['changed'] and pending['file'] == str(document)
+            call('edit', 'discard', state['id'], '--sha256', pending['sha256'])
+    print('discard with concurrent editor replacement during', delayed, 'preserves the new bytes')
+
+
+def interrupted_discard(archive):
+    state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
+    document = Path(state['file'])
+    document.write_bytes(b'only saved here')
+    state = call('edit', 'check', state['id'])
+    parent = document.parent.parent
+    before = set(parent.glob('doc-*'))
+    with sp.Popen(['strace', '-qq', '--kill-on-exit', '-T', '-o', root / 'delay-kill',
+                   '-e', 'trace=unlinkat', '-e', 'inject=unlinkat:delay_enter=2300ms:when=1',
+                   exe, 'edit', 'discard', state['id'], '--sha256', state['sha256'], '--json'],
+                  start_new_session=True, env=env, cwd=root, stdin=sp.DEVNULL,
+                  stdout=sp.PIPE, stderr=sp.PIPE) as p:
+        try:
+            deadline = time.monotonic() + 12
+            while document.parent.exists():
+                assert p.poll() is None and time.monotonic() < deadline
+                time.sleep(.002)
+            (moved,) = set(parent.glob('doc-*')) - before
+            assert (moved / 'record.json').is_file()
+            assert (moved / document.name).read_bytes() == b'only saved here'
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+            p.communicate(timeout=5)
+    assert p.returncode == -signal.SIGKILL
+    assert moved.name in [e['id'] for e in call('edit', 'list')['copies']]
+    pending = call('edit', 'check', moved.name)
+    assert pending['changed'] and state['sha256'] == pending['sha256']
+    assert Path(pending['file']).read_bytes() == b'only saved here'
+    call('edit', 'discard', moved.name, '--sha256', pending['sha256'])
+    assert not moved.exists()
+    print('SIGKILL during discard, recoverable ID and verified retry OK')
+
+
 with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     root = Path(work)
     env = dict(os.environ, HOME=work, XDG_STATE_HOME=work, XDG_RUNTIME_DIR=work, TMPDIR=work,
@@ -98,6 +175,10 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     call('create', nested, plain)
     edit(plain, False)
     edit(nested, True)
+    if options.faults:
+        for delay in ('unlinkat', 'renameat2'):
+            discard_race(plain, delay)
+        interrupted_discard(plain)
     print('Vim in-place and replacement, same size and timestamp, ZIP and ZIP → ZIP, rebase and concurrent refusal OK')
     old = call('edit', 'checkout', plain, '--entry', 'a/doc.txt')
     disk = Path(old['file'])

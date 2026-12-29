@@ -184,7 +184,7 @@ Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --fault
 
 可编辑的成员先单独取到用户私有目录。Linux 使用 XDG_STATE_HOME 下的 taba/edits，未指定时用 ~/.local/state/taba/edits。Windows 使用 LOCALAPPDATA 下的 taba/edits。副本是明文，记录包含源包位置、归档链、索引和校验信息，绝不存口令。最多 64 份，单份取出上限 512 MiB，取出时合计上限 8 GiB。外部编辑器自己写入的备份和后续增长不由 Taba 控制。
 
-退出、退回父目录、启动器退出、成功写回或写回失败均保留副本。可以再次修改并确认更新。停止编辑，核对成功写回或另存后，明确放弃才会删除。目录还有编辑器备份时拒绝删除。异常记录保留供核对。删除不保证物理介质、文件系统快照或编辑器历史中的数据被擦除。
+退出、退回父目录、启动器退出、成功写回或写回失败均保留副本。可以再次修改并确认更新。停止编辑，核对成功写回或另存后，明确放弃才会删除。目录还有编辑器备份时拒绝删除。Linux 放弃时会先整体移走私有目录，再检查编辑器是否还在写入并重新核对内容。在此期间中断，若文档仍在，可按 Ctrl+E 或用 `edit list` 找到新编号。文件系统不支持文件租约时会拒绝自动删除，请先另存。异常记录保留供核对。删除不保证物理介质、文件系统快照或编辑器历史中的数据被擦除。
 
 ```sh
 taba edit checkout bundle.zip --inner docs.zip --entry chapter/notes.txt --json
