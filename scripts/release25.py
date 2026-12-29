@@ -143,7 +143,7 @@ if args.phase26 and args.suite in ('all','ui') and args.scenario in (None,'2'):
                   '--package',args.package,'--out',out/'mixed'])
     results.append(dict(label='mixed',exit=mixed.returncode))
 if args.suite not in ('core','mixed'):
-    audit=sp.run([sys.executable,'-I',base/'scripts/matrix25.py',out]+(['--phase26'] if args.phase26 else []))
+    audit=sp.run([sys.executable,'-I',base/'scripts/matrix25.py',out,'--package',args.package]+(['--phase26'] if args.phase26 else []))
     if args.phase26 and args.scenario:
         if not (out/'matrix.json').exists():sys.exit(1)
         cells=json.loads((out/'matrix.json').read_text())['cells']

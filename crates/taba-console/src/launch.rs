@@ -60,7 +60,7 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
     let explicit = matches!(first, Some("--gui" | "--tui" | "tui"));
     if !explicit
         && (first.is_some_and(is_command)
-            || matches!(first, Some("help" | "__worker"))
+            || matches!(first, Some("help" | "__worker" | "jobs" | "batch"))
             || args
                 .first()
                 .is_some_and(|v| v != "--" && v.as_encoded_bytes().starts_with(b"-")))
@@ -149,6 +149,7 @@ mod tests {
             for cmd in [
                 "list",
                 "jobs",
+                "batch",
                 "engines",
                 "--help",
                 "--version",
