@@ -2929,3 +2929,34 @@ fn english_view_keeps_selected_archive_names_and_form_input() {
         assert!(screen.tiles.iter().any(|t| t.text.contains("Extract (2)")));
     }
 }
+
+#[test]
+fn menu_rejects_replaced_sources_and_changed_selection_before_release() {
+    for terminal in [false, true] {
+        for change_selection in [false, true] {
+            let dir = sandbox();
+            let mut ui = run(dir.path(), terminal);
+            focus(&mut ui, "打印机驱动.zip");
+            ui.browser.toggle(ui.browser.pos.cursor);
+            focus(&mut ui, "说明.txt");
+            ui.browser.toggle(ui.browser.pos.cursor);
+            ui.select_menu(Menu::Context, 9, 4);
+            let index = ui
+                .menu_snapshot
+                .iter()
+                .position(|v| *v == Cmd::Add)
+                .unwrap();
+            let scene = frame(&mut ui);
+            let (x, y) = point(&scene, &Target::MenuItem(index));
+            ui.pointer(&scene, x, y, Pointer::Left, Mods::default());
+            if change_selection {
+                ui.browser.clear_marks();
+            } else {
+                fs::write(dir.path().join("打印机驱动.zip"), b"replaced").unwrap();
+            }
+            ui.pointer(&scene, x, y, Pointer::Up, Mods::default());
+            assert!(ui.dialogs.is_empty() && !ui.busy() && ui.menu.is_none());
+            assert!(ui.message.contains("已变化"), "{}", ui.message);
+        }
+    }
+}

@@ -653,5 +653,6 @@
   "settings.engine_hint": "填写 rar 可执行文件的绝对路径。留空恢复自动检测。",
   "settings.group": "压缩、引擎与外观",
   "settings.theme_hint": "F11 切换，手动选择优先。桌面和终端分别保存。",
-  "settings.language_hint": "F12 切换，文件名、路径和脚本输出保持原义。"
+  "settings.language_hint": "F12 切换，文件名、路径和脚本输出保持原义。",
+  "error.menu_source": "来源或访问权限已变化，请刷新后重新选择"
 }

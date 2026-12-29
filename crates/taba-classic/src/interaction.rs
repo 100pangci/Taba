@@ -110,6 +110,27 @@ impl Ui {
         }
         false
     }
+    fn menu_sources_current(&self, cmd: Cmd) -> bool {
+        use Cmd::*;
+        if !matches!(
+            cmd,
+            Add | Extract | Test | Delete | Info | Enter | Preview | Locate | Repair
+        ) {
+            return true;
+        }
+        let b = &self.browser;
+        if let Some(archive) = b.archive() {
+            return archive.check_source().is_ok();
+        }
+        if matches!(cmd, Enter | Preview | Locate) || b.pos.marked.is_empty() {
+            return b.row().is_none() || b.view.disk_row_unchanged(b.pos.cursor);
+        }
+        b.pos.marked.iter().all(|id| {
+            b.view
+                .pos(id)
+                .is_some_and(|pos| b.view.disk_row_unchanged(pos))
+        })
+    }
     fn activate_menu(&mut self, i: usize) {
         if self.menu_changed() {
             return;
@@ -130,6 +151,10 @@ impl Ui {
             self.close_menu();
             self.reset_rar();
             self.message = "修复来源或 RAR 引擎已变化，请重新检测".into();
+            self.dirty = true;
+        } else if !self.menu_sources_current(cmd) {
+            self.close_menu();
+            self.message = Language::Chinese.text("error.menu_source").into();
             self.dirty = true;
         } else {
             self.execute(cmd);
@@ -481,21 +506,22 @@ impl Ui {
         }
     }
     /// 仅 Linux 的显式目录选择和多选进入批量预览；普通包沿用单包流程。
+    pub(super) fn batch_count(&self) -> Option<usize> {
+        if cfg!(target_os = "linux") {
+            self.browser.disk_batch_count()
+        } else {
+            None
+        }
+    }
     pub(super) fn batch_targets(&self) -> Option<Vec<PathBuf>> {
+        self.batch_count()?;
         let b = &self.browser;
-        if !cfg!(target_os = "linux") || b.archive().is_some() {
-            return None;
-        }
-        let ids = b.current_ids(true);
-        let mut paths = Vec::with_capacity(ids.len());
-        for id in &ids {
-            let row = b.view.at(b.view.pos(id)?)?;
-            if row.link || row.staging || (!row.dir && (row.archive.is_none() || ids.len() == 1)) {
-                return None;
-            }
-            paths.push(b.place().source.join(&row.id));
-        }
-        (!paths.is_empty()).then_some(paths)
+        Some(
+            b.current_ids(true)
+                .into_iter()
+                .map(|id| b.place().source.join(id))
+                .collect(),
+        )
     }
     pub(super) fn archive_action(&mut self, arc: Arc<Archive>, cmd: Cmd) {
         match cmd {

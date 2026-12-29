@@ -148,6 +148,28 @@ impl Row {
         }
     }
 }
+// Only disk catalogs have these. Reuse the directory enumeration's metadata,
+// so opening a menu needn't touch each marked file or allocate any paths.
+#[derive(PartialEq, Eq)]
+struct DiskIdentity {
+    readonly: bool,
+    created: Option<std::time::SystemTime>,
+    #[cfg(target_os = "linux")]
+    unix: (u64, u64, i64, i64),
+}
+impl From<&fs::Metadata> for DiskIdentity {
+    fn from(m: &fs::Metadata) -> Self {
+        Self {
+            readonly: m.permissions().readonly(),
+            created: m.created().ok(),
+            #[cfg(target_os = "linux")]
+            unix: {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+            },
+        }
+    }
+}
 #[derive(Default)]
 pub struct Catalog {
     pub source: PathBuf,
@@ -156,6 +178,7 @@ pub struct Catalog {
     pub unsafe_reason: Option<String>,
     pub staging_notice: Option<String>,
     children: HashMap<String, Vec<usize>>,
+    disk_identities: Vec<Option<DiskIdentity>>,
     pub delete_block: Option<&'static str>,
 }
 impl Catalog {
@@ -201,6 +224,7 @@ impl Catalog {
                     }
                 };
                 let m = f.metadata().ok();
+                cat.disk_identities.push(m.as_ref().map(DiskIdentity::from));
                 let mut r = Row::new(id, m.as_ref().is_some_and(|m| m.is_dir()));
                 if let Some(m) = m {
                     r.modified = modified(&m);
@@ -326,6 +350,25 @@ pub struct View {
     positions: HashMap<String, usize>,
 }
 impl View {
+    pub fn disk_row_unchanged(&self, pos: usize) -> bool {
+        let Some(&index) = pos.checked_sub(1).and_then(|i| self.order.get(i)) else {
+            return false;
+        };
+        let row = &self.catalog.rows[index];
+        let path = self.catalog.source.join(&row.id);
+        let Ok(now) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        !reparse(&now)
+            && (now.is_dir() && row.dir || now.is_file() && row.size == Some(now.len()))
+            && modified(&now) == row.modified
+            && self
+                .catalog
+                .disk_identities
+                .get(index)
+                .and_then(Option::as_ref)
+                == Some(&DiskIdentity::from(&now))
+    }
     pub fn read(cat: Arc<Catalog>, mut loc: Location, sort: Sort, c: &Control) -> Result<Self> {
         loc.place.source = cat.source.clone();
         let dir = &loc.place.base;
@@ -431,6 +474,7 @@ pub struct Position {
     pub top: usize,
     current: Option<String>,
     marked_bytes: Option<u64>,
+    batch_eligible: bool,
     anchor_pinned: bool,
 }
 #[derive(Default)]
@@ -598,6 +642,17 @@ impl Browser {
     }
     fn recount(&mut self) {
         self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.pos.batch_eligible = self.archive().is_none()
+            && self.pos.marked.iter().all(|id| {
+                self.view
+                    .pos(id)
+                    .and_then(|pos| self.view.at(pos))
+                    .is_some_and(|row| {
+                        !row.link
+                            && !row.staging
+                            && (row.dir || (row.archive.is_some() && self.pos.marked.len() > 1))
+                    })
+            });
         self.pos.marked_bytes = self.pos.marked.iter().try_fold(0u64, |total, id| {
             let row = self.view.at(self.view.pos(id)?)?;
             if row.link {
@@ -605,6 +660,17 @@ impl Browser {
             }
             total.checked_add(row.size?)
         });
+    }
+    /// Eligibility is a property of the selection, not of individual paints.
+    pub fn disk_batch_count(&self) -> Option<usize> {
+        if self.archive().is_some() {
+            return None;
+        }
+        if self.pos.marked.is_empty() {
+            let row = self.row()?;
+            return (row.dir && !row.link && !row.staging).then_some(1);
+        }
+        self.pos.batch_eligible.then_some(self.pos.marked.len())
     }
     pub fn marked_bytes(&self) -> Option<u64> {
         if self.pos.marked.is_empty() {

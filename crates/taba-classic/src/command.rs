@@ -200,8 +200,8 @@ impl Ui {
     /// the label admits.
     pub fn menu_label(&self, menu: Menu, cmd: Cmd) -> String {
         let b = &self.browser;
-        let batch = self.batch_targets();
-        let scan = batch.as_ref().is_some_and(|p| p.len() == 1);
+        let batch = self.batch_count();
+        let scan = batch == Some(1);
         let lang = self.prefs.language.current();
         let name = match cmd {
             Cmd::Extract if scan => lang.text("menu.scan"),
@@ -288,11 +288,11 @@ impl Ui {
             Add if empty && !marked => Some("请选择来源"),
             Info if !archive && b.pos.marked.len() > 1 => Some("请只勾选一个压缩包"),
             Test | Extract
-                if !archive && b.pos.marked.len() > 1 && self.batch_targets().is_none() =>
+                if !archive && b.pos.marked.len() > 1 && self.batch_count().is_none() =>
             {
                 Some("请只勾选压缩包或目录进行批量处理")
             }
-            Test | Extract if !archive && self.batch_targets().is_some() => None,
+            Test | Extract if !archive && self.batch_count().is_some() => None,
             Test | Info | Extract if !package => Some("请选择压缩包"),
             Extract if archive && b.count() == 0 => Some("目录为空"),
             Preview if b.row().is_none_or(|r| r.dir) => Some("请选择文本文件"),

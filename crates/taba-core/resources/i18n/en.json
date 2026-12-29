@@ -653,5 +653,6 @@
   "settings.engine_hint": "Enter the full path to rar. Clear to restore automatic detection.",
   "settings.group": "Compression, engine and appearance",
   "settings.theme_hint": "F11 cycles the theme. Desktop and terminal save separate choices.",
-  "settings.language_hint": "F12 switches language. Names, paths and JSON stay unchanged."
+  "settings.language_hint": "F12 switches language. Names, paths and JSON stay unchanged.",
+  "error.menu_source": "Source or permissions changed. Refresh and select again."
 }
