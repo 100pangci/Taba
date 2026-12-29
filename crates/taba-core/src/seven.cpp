@@ -775,6 +775,22 @@ HRESULT settings(Job &job, IOutArchive *arc) {
     return props->SetProperties(keys, values, n);
 }
 using Factory = HRESULT(WINAPI *)(const GUID *, const GUID *, void **);
+// Ask the engine for the handlers it really has. The reader and the writer
+// ask the same factory, so the answer matches the files this build opens.
+unsigned probe_formats(Factory create) {
+    unsigned mask = 0;
+    const BYTE formats[] = {1, 7, 3, 0xcc};
+    for (unsigned i = 0; i < 4; ++i) {
+        GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, formats[i], 0, 0}};
+        Owned<IInArchive> reader;
+        Owned<IOutArchive> writer;
+        if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p)
+            mask |= 1u << i;
+        if (i < 2 && create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
+            mask |= 16u << i;
+    }
+    return mask;
+}
 HRESULT execute(Job &job, Factory create) {
     const auto &r = job.r;
     GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, (BYTE)r.format, 0, 0}};
@@ -851,25 +867,28 @@ HRESULT execute(Job &job, Factory create) {
     return S_OK;
 }
 }
-#ifndef _WIN32
+#ifdef _WIN32
+extern "C" unsigned taba_probe(const wchar_t *path) noexcept {
+    if (!path || !path[0]) return 0;
+    // Load the exact absolute path chosen by the caller; never search the
+    // current directory or the library path.
+    auto library = LoadLibraryExW(path, nullptr,
+                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) return 0;
+    unsigned mask = 0;
+    auto create = reinterpret_cast<Factory>(GetProcAddress(library, "CreateObject"));
+    if (create) mask = probe_formats(create) | (1u << 31);
+    FreeLibrary(library);
+    return mask;
+}
+#else
 extern "C" unsigned taba_probe(const char *path) noexcept {
     if (!path || path[0] != '/') return 0;
     void *library = ::dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!library) return 0;
     unsigned mask = 0;
     auto create = reinterpret_cast<Factory>(::dlsym(library, "CreateObject"));
-    if (create) {
-        const BYTE formats[] = {1, 7, 3, 0xcc};
-        for (unsigned i = 0; i < 4; ++i) {
-            GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, formats[i], 0, 0}};
-            Owned<IInArchive> reader;
-            Owned<IOutArchive> writer;
-            if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p)
-                mask |= 1u << i;
-            if (i < 2 && create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
-                mask |= 16u << i;
-        }
-    }
+    if (create) mask = probe_formats(create) | (1u << 31);
     ::dlclose(library);
     return mask;
 }

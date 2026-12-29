@@ -11,18 +11,122 @@ const BACKEND_FILE: &str = "engine/7z.dll";
 #[cfg(not(windows))]
 const BACKEND_FILE: &str = "engine/7z.so";
 
-#[cfg(target_os = "linux")]
-pub fn seven_probe() -> serde_json::Value {
-    unsafe extern "C" {
-        fn taba_probe(path: *const std::ffi::c_char) -> u32;
+/// Bits reported by the engine probe: read support for zip, 7z, rar and
+/// rar5, write support for zip and 7z, plus a flag telling that the probe
+/// itself could run.
+const PROBE_OK: u32 = 1 << 31;
+const PROBE_READ: [u32; 4] = [1, 2, 4, 8];
+const PROBE_CREATE: [u32; 2] = [16, 32];
+
+/// Ask the deployed engine for the handlers it really has. The probe uses the
+/// same factory as the reader and the writer, so its answer matches the
+/// files this build can open.
+mod probe {
+    use std::path::Path;
+    #[cfg(target_os = "linux")]
+    pub fn bits(path: &Path) -> u32 {
+        unsafe extern "C" {
+            fn taba_probe(path: *const std::ffi::c_char) -> u32;
+        }
+        let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+            return 0;
+        };
+        unsafe { taba_probe(text.as_ptr()) }
     }
-    let path = backend_path();
-    let bits = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_or(0, |p| unsafe { taba_probe(p.as_ptr()) });
-    let available = |bit: u32| bits & bit != 0;
-    serde_json::json!({"path":path,"installed": bits != 0,
-        "read":{"zip":available(1),"7z":available(2),"rar":available(4),"rar5":available(8)},
-        "create":{"zip":available(16),"7z":available(32),"rar":false}})
+    #[cfg(windows)]
+    pub fn bits(path: &Path) -> u32 {
+        unsafe extern "C" {
+            fn taba_probe(path: *const u16) -> u32;
+        }
+        let wide = crate::paths::win_path(path);
+        unsafe { taba_probe(wide.as_ptr()) }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn bits(_path: &Path) -> u32 {
+        0
+    }
+}
+
+/// Which formats the deployed engine can read and write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatSupport {
+    pub zip: bool,
+    pub seven: bool,
+    pub rar: bool,
+    pub rar5: bool,
+}
+impl FormatSupport {
+    pub fn of(&self, format: Format) -> bool {
+        match format {
+            Format::Zip => self.zip,
+            Format::Seven => self.seven,
+            Format::Rar => self.rar,
+            Format::Rar5 => self.rar5,
+        }
+    }
+    pub fn any(&self) -> bool {
+        self.zip || self.seven || self.rar || self.rar5
+    }
+}
+
+/// The capabilities of the engine deployed next to the program. The probe
+/// runs once per process; a replaced engine file is picked up by the next
+/// start.
+#[derive(Clone, Debug)]
+pub struct EngineSupport {
+    pub path: PathBuf,
+    /// The engine answered the probe. A missing engine is reported by the
+    /// reader itself, so an unanswered probe never blocks a working read.
+    pub installed: bool,
+    pub read: FormatSupport,
+    pub create: FormatSupport,
+}
+impl EngineSupport {
+    /// Reading is possible unless the engine answered and named the format
+    /// as missing. An engine without any handler is treated as unknown.
+    pub fn can_read(&self, format: Format) -> bool {
+        !self.installed || !self.read.any() || self.read.of(format)
+    }
+    /// Creating is possible unless the engine answered and named the format
+    /// as missing.
+    pub fn can_create(&self, format: Format) -> bool {
+        !self.installed || !self.create.any() || self.create.of(format)
+    }
+}
+static SUPPORT: std::sync::OnceLock<EngineSupport> = std::sync::OnceLock::new();
+
+/// The capabilities of the deployed engine, probed once per process.
+pub fn engine_support() -> &'static EngineSupport {
+    SUPPORT.get_or_init(|| {
+        let path = backend_path();
+        let bits = probe::bits(&path);
+        let on = |bit: u32| bits & bit != 0;
+        EngineSupport {
+            path,
+            installed: bits & PROBE_OK != 0,
+            read: FormatSupport {
+                zip: on(PROBE_READ[0]),
+                seven: on(PROBE_READ[1]),
+                rar: on(PROBE_READ[2]),
+                rar5: on(PROBE_READ[3]),
+            },
+            create: FormatSupport {
+                zip: on(PROBE_CREATE[0]),
+                seven: on(PROBE_CREATE[1]),
+                rar: false,
+                rar5: false,
+            },
+        }
+    })
+}
+
+/// Report the deployed engine for the settings screen and the console.
+pub fn seven_probe() -> serde_json::Value {
+    let support = engine_support();
+    serde_json::json!({"path":support.path,"installed":support.installed,
+        "read":{"zip":support.read.zip,"7z":support.read.seven,
+                "rar":support.read.rar,"rar5":support.read.rar5},
+        "create":{"zip":support.create.zip,"7z":support.create.seven,"rar":false}})
 }
 
 pub fn backend_path() -> PathBuf {
@@ -90,6 +194,17 @@ impl Run<'_> {
         if let Some(p) = self.password {
             validate_password(p)?;
         }
+        // The engine file can be replaced by the user. A writer the engine
+        // does not have must not start compressing.
+        if self.mode == Mode::Create
+            && matches!(self.format, Format::Zip | Format::Seven)
+            && !engine_support().can_create(self.format)
+        {
+            return Err(Error::new(
+                Code::Unsupported,
+                format!("当前 7-Zip 引擎不支持创建 {}", self.format.name()),
+            ));
+        }
         #[cfg(windows)]
         {
             win::execute(self, c)
@@ -125,20 +240,32 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
     c.stage("读取索引", None)?;
     let mut signature = [0u8; 8];
     let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
-    let _ = source.read(&mut signature)?;
-    let format = if signature.starts_with(b"Rar!\x1a\x07\x01") {
-        Format::Rar5
-    } else if signature.starts_with(b"Rar!\x1a\x07\x00") {
-        Format::Rar
-    } else if signature.starts_with(b"7z\xbc\xaf\x27\x1c") {
-        Format::Seven
-    } else if signature.starts_with(b"PK") {
-        Format::Zip
-    } else if Format::for_path(&path).is_some() {
-        return Err(Error::new(Code::Corrupt, "无效的压缩包头，文件可能损坏或格式不符").at(&path));
-    } else {
-        return Err(Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path));
+    let read = source.read(&mut signature)?;
+    let format = match Format::detect(&signature[..read]) {
+        Some(f) => f,
+        None if Format::for_path(&path).is_some() => {
+            return Err(
+                Error::new(Code::Corrupt, "无效的压缩包头，文件可能损坏或格式不符").at(&path),
+            );
+        }
+        None => {
+            return Err(
+                Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path),
+            );
+        }
     };
+    // The engine file can be replaced by the user. Ask it before the call so
+    // a missing handler is named instead of a generic failure.
+    if !engine_support().can_read(format) {
+        return Err(Error::new(
+            Code::Unsupported,
+            format!(
+                "当前 7-Zip 引擎不支持读取 {}，请恢复发行包内的引擎文件",
+                format.name()
+            ),
+        )
+        .at(&path));
+    }
     let index = Run {
         mode: Mode::List,
         format,
@@ -359,6 +486,11 @@ mod win {
             // The SDK already strips the directory terminator. A second
             // trailing slash would conceal an empty component.
             let path = name.replace('\\', "/");
+            // Refuse unreachable nesting while the index is built, so a
+            // hostile archive cannot be opened at all.
+            if IndexBudget::path_depth(&path).is_err() {
+                return 8;
+            }
             let method = if r.method.is_null() {
                 String::new()
             } else {
@@ -720,6 +852,11 @@ mod unix {
                 Kind::File
             };
             let path = name.replace('\\', "/");
+            // Refuse unreachable nesting while the index is built, so a
+            // hostile archive cannot be opened at all.
+            if IndexBudget::path_depth(&path).is_err() {
+                return 8;
+            }
             let method = if r.method.is_null() {
                 String::new()
             } else {
