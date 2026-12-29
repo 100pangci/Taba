@@ -43,7 +43,7 @@ pub struct App {
 #[derive(Subcommand)]
 pub enum Command {
     #[cfg(any(windows, target_os = "linux"))]
-    #[command(about="在隔离副本上修复单卷 RAR，独立验证通过后交付新文件", help_template=COMMAND_HELP)]
+    #[command(about="在隔离副本上修复单卷 RAR，Linux 也可用 .partN.rev 重建一个缺卷", help_template=COMMAND_HELP)]
     Repair {
         archive: PathBuf,
         #[arg(long, help = "不存在的新 .rar 文件")]

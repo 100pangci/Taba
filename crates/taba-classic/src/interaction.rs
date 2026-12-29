@@ -278,7 +278,12 @@ impl Ui {
             }
             Repair => {
                 if let Some(source) = self.repair_source() {
-                    let target = source.with_extension("repaired.rar");
+                    let rev = source.extension().is_some_and(|e| e == "rev");
+                    let target = if rev {
+                        source.with_extension("rar")
+                    } else {
+                        source.with_extension("repaired.rar")
+                    };
                     let mut d = Dialog::new(
                         Sheet::Repair(source.clone()),
                         "修复 RAR",
@@ -286,7 +291,12 @@ impl Ui {
                     );
                     d.lines = vec![
                         format!("来源：{}", source.display()),
-                        "仅支持单卷。验证通过后另存，不覆盖已有文件。".into(),
+                        if rev {
+                            "仅重建一个缺卷。请填写缺少的 .partN.rar 原名，整组验证后另存。"
+                        } else {
+                            "仅支持单卷。验证通过后另存，不覆盖已有文件。"
+                        }
+                        .into(),
                     ];
                     d.fields = vec![Field::text(
                         "output",

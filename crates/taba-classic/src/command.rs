@@ -218,9 +218,17 @@ impl Ui {
         if b.archive().is_some() {
             return None;
         }
-        let row = b.package_row()?;
-        matches!(row.archive, Some(Format::Rar | Format::Rar5))
-            .then(|| b.place().source.join(&row.id))
+        let row = match b.pos.marked.len() {
+            0 => b.row()?,
+            1 => b.view.at(b.view.pos(b.pos.marked.iter().next()?)?)?,
+            _ => return None,
+        };
+        if row.dir || row.link {
+            return None;
+        }
+        (matches!(row.archive, Some(Format::Rar | Format::Rar5))
+            || (cfg!(target_os = "linux") && row.id.ends_with(".rev")))
+        .then(|| b.place().source.join(&row.id))
     }
     pub fn reason(&self, cmd: Cmd) -> Option<String> {
         use Cmd::*;
@@ -241,7 +249,15 @@ impl Ui {
         }
         match cmd {
             Repair if self.repair_source().is_none() => Some("请在磁盘上选择一个 RAR 文件"),
-            Repair if !self.rar_probe.as_ref().is_some_and(|v| v["repair"] == true) => {
+            Repair if self.rar_pending.is_some() => Some("正在检测 RAR 引擎"),
+            Repair
+                if !self.rar_probe.as_ref().is_some_and(|v| {
+                    let rev = self
+                        .repair_source()
+                        .is_some_and(|p| p.extension().is_some_and(|e| e == "rev"));
+                    v[if rev { "reconstruct_one" } else { "repair" }] == true
+                }) =>
+            {
                 Some("当前 RAR 引擎未确认修复能力，请检查设置")
             }
             Up if !b.can_up() => Some("已在磁盘根目录"),

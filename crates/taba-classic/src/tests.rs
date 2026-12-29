@@ -198,6 +198,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Repair {
                     focus(&mut ui, "受损.rar");
                     assert!(ui.reason(Repair).is_some());
+                    ui.reset_rar();
                     ui.rar_probe = Some(serde_json::json!({"repair":true}));
                 }
                 menu(&mut ui, cmd, mouse);

@@ -53,6 +53,7 @@ pub(super) struct Features {
     pub headers: bool,
     pub password: bool,
     pub repair: bool,
+    pub reconstruct: bool,
 }
 
 struct Cached {
@@ -480,6 +481,7 @@ fn parse(help: &str) -> Result<Features> {
         headers: has("hp"),
         password: has("p"),
         repair: has("r"),
+        reconstruct: cfg!(target_os = "linux") && has("rc"),
         volumes: help.lines().any(|l| l.trim_start().starts_with("v<")),
     })
 }
@@ -639,7 +641,7 @@ pub fn probe_with(control: &Control, force: bool) -> Value {
     match locate_with(force, control, &mut state) {
         Ok(e) => {
             let f = e.features;
-            json!({"state":"available","path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"delete":false})
+            json!({"state":"available","path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"delete":false})
         }
         Err(e) => {
             json!({"state":state,"available":false,"create":false,"official":false,"error":e.code,"message":e.message})

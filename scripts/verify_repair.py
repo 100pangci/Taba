@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import random
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -64,3 +66,32 @@ with tempfile.TemporaryDirectory(prefix='taba-repair-') as tmp:
     print(json.dumps({'rar': engine['version'], 'original': digest(original),
                       'repaired': digest(target), 'source_unchanged': True,
                       'conflict': 'refused', 'bad_crc_without_record': 'not delivered'}))
+
+    if sys.platform.startswith('linux'):
+        assert engine['reconstruct_one']
+        payload = root / 'data.bin'
+        payload.write_bytes(random.Random(42).randbytes(650000))
+        subprocess.run([tool, 'a', '-cfg-', '-m0', '-idq', '-v128k', '-rv1', '--',
+                        '组 A.rar', payload.name], cwd=root, env=env, check=True,
+                       input=b'', capture_output=True, timeout=30)
+        volumes = sorted(root.glob('组 A.part*.rar'))
+        rev, = root.glob('组 A.part*.rev')
+        assert len(volumes) >= 4
+        for missing in (1, 2):
+            case = root / str(missing)
+            case.mkdir()
+            for member in [rev, *volumes]:
+                if member not in volumes[1:1 + missing]:
+                    shutil.copyfile(member, case / member.name)
+            (case / '组 B.part1.rar').write_bytes(b'unrelated')
+            before = {p: digest(p) for p in case.iterdir()}
+            target = case / volumes[1].name
+            invoke('repair', case / rev.name, '--output', target, ok=missing == 1)
+            assert all(digest(p) == h for p, h in before.items())
+            if missing == 1:
+                assert digest(target) == digest(volumes[1])
+                assert invoke('test', case / volumes[2].name)['verified']
+                assert invoke('repair', case / rev.name, '--output', target, ok=False)['code'] == 'conflict'
+                assert digest(target) == digest(volumes[1])
+                target.unlink()
+            assert set(case.iterdir()) == set(before)
