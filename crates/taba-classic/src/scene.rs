@@ -861,14 +861,15 @@ impl Scene {
 }
 impl Scene {
     fn menu(&mut self, ui: &Ui, menu: Menu) {
-        let commands = ui.commands(menu);
+        let commands = &ui.menu_snapshot;
         let u = self.unit;
         let r = if self.terminal { 1 } else { 26 };
         let columns = commands
             .iter()
-            .map(|cmd| {
-                let right = ui
-                    .reason(*cmd)
+            .enumerate()
+            .map(|(i, cmd)| {
+                let right = ui.menu_reasons[i]
+                    .clone()
                     .unwrap_or_else(|| cmd.displayed_keys(self.terminal));
                 ui.menu_label(menu, *cmd).width() + right.width() + 8
             })
@@ -887,7 +888,7 @@ impl Scene {
         let y = y.clamp(0, (self.h - h).max(0));
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
         for (i, cmd) in commands.iter().enumerate() {
-            let why = ui.reason(*cmd);
+            let why = &ui.menu_reasons[i];
             let hot = i == ui.menu_item;
             let hint = cmd.displayed_keys(self.terminal);
             let label = format!(

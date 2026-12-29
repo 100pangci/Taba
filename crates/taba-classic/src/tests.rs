@@ -2789,6 +2789,8 @@ fn rar_menu_remains_interactive_before_reply() {
             times[14], times[28], times[29]
         );
         ui.select_menu(Menu::Context, 1, 1);
+        ui.key("down", false);
+        let frozen = (ui.menu_snapshot.clone(), ui.menu_at, ui.menu_item);
         release.send(()).unwrap();
         let start = Instant::now();
         while ui.rar_pending.is_some() {
@@ -2797,6 +2799,24 @@ fn rar_menu_remains_interactive_before_reply() {
             thread::yield_now();
         }
         assert!(ui.reason(Cmd::Repair).is_none());
+        let _ = frame(&mut ui);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(frozen, (ui.menu_snapshot.clone(), ui.menu_at, ui.menu_item));
+        assert!(!ui.menu_snapshot.contains(&Cmd::Repair));
+        ui.key("escape", false);
+        ui.select_menu(Menu::Context, 1, 1);
+        assert!(ui.menu_snapshot.contains(&Cmd::Repair));
+        let index = ui
+            .menu_snapshot
+            .iter()
+            .position(|v| *v == Cmd::Repair)
+            .unwrap();
+        ui.menu_item = index;
+        fs::write(dir.path().join("慢.rar"), b"changed").unwrap();
+        ui.key("enter", false);
+        assert!(ui.dialogs.is_empty());
+        assert!(ui.message.contains("已变化"));
+        fs::write(dir.path().join("慢.rar"), b"Rar!\x1a\x07\x01\0").unwrap();
         assert!(ui.menu.is_none());
     }
 }

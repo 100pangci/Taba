@@ -68,6 +68,25 @@ impl Ui {
             self.request_rar();
         }
         self.menu_snapshot = self.commands(menu);
+        let b = &self.browser;
+        self.menu_context = (b.generation, b.selection_revision, b.pos.cursor);
+        self.menu_reasons = self
+            .menu_snapshot
+            .iter()
+            .map(|cmd| self.reason(*cmd))
+            .collect();
+        self.menu_files.clear();
+        if self.menu_snapshot.contains(&Cmd::Repair) && self.reason(Cmd::Repair).is_none() {
+            for path in self.repair_source().into_iter().chain(
+                self.rar_probe
+                    .as_ref()
+                    .and_then(|v| v["path"].as_str())
+                    .map(PathBuf::from),
+            ) {
+                let before = stamp(&path).ok();
+                self.menu_files.push((path, before));
+            }
+        }
         if self.menu_snapshot.is_empty() {
             self.close_menu();
             return;
@@ -79,17 +98,46 @@ impl Ui {
             self.active = i;
         }
     }
-    // 菜单布局变化时关闭旧快照，旧坐标和键盘索引都不可映射到相邻动作。
+    // Capability replies are not navigation. Keep the hit map until dismissal.
     pub(crate) fn menu_changed(&mut self) -> bool {
-        if let Some(menu) = self.menu
-            && self.commands(menu) != self.menu_snapshot
+        let b = &self.browser;
+        if self.menu.is_some()
+            && self.menu_context != (b.generation, b.selection_revision, b.pos.cursor)
         {
             self.close_menu();
+            self.message = "位置或选择已变化，请重新打开菜单".into();
             return true;
         }
         false
     }
+    fn activate_menu(&mut self, i: usize) {
+        if self.menu_changed() {
+            return;
+        }
+        let Some(&cmd) = self.menu_snapshot.get(i) else {
+            return;
+        };
+        if let Some(reason) = self.menu_reasons[i].clone() {
+            self.close_menu();
+            self.message = reason;
+            self.dirty = true;
+        } else if cmd == Cmd::Repair
+            && self
+                .menu_files
+                .iter()
+                .any(|(path, before)| before.is_none() || stamp(path).ok() != *before)
+        {
+            self.close_menu();
+            self.reset_rar();
+            self.message = "修复来源或 RAR 引擎已变化，请重新检测".into();
+            self.dirty = true;
+        } else {
+            self.execute(cmd);
+        }
+    }
     pub fn close_menu(&mut self) {
+        self.menu_reasons.clear();
+        self.menu_files.clear();
         self.menu_snapshot.clear();
         if self.menu.take().is_some() {
             self.focus = self.return_focus;
@@ -1177,7 +1225,7 @@ impl Ui {
             if self.menu_changed() {
                 return;
             }
-            let commands = self.commands(menu);
+            let commands = &self.menu_snapshot;
             let n = commands.len();
             if n == 0 {
                 self.close_menu();
@@ -1202,10 +1250,7 @@ impl Ui {
                         0,
                     )
                 }
-                "enter" | "space" => {
-                    let cmd = commands[self.menu_item];
-                    self.execute(cmd)
-                }
+                "enter" | "space" => self.activate_menu(self.menu_item),
                 _ => (),
             }
             return;
@@ -1521,16 +1566,7 @@ impl Ui {
                     self.select_menu(Menu::Main(i), x, y)
                 }
             }
-            Target::MenuItem(i) => {
-                if self.menu_changed() {
-                    return;
-                }
-                if let Some(menu) = self.menu
-                    && let Some(&cmd) = self.commands(menu).get(i)
-                {
-                    self.execute(cmd)
-                }
-            }
+            Target::MenuItem(i) => self.activate_menu(i),
             Target::More => self.select_menu(Menu::More, x, y),
             Target::Command(cmd) => self.execute(cmd),
             Target::Address => {

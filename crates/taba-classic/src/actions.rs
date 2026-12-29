@@ -1272,7 +1272,7 @@ impl Ui {
         let text = engine_probe_text(&result);
         self.rar_probe = Some(result);
         self.dirty = true;
-        self.menu_changed();
+
         for d in &mut self.dialogs {
             if std::mem::take(&mut d.rar_pending)
                 && let Some(line) = d.lines.last_mut()
