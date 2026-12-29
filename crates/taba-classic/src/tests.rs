@@ -1344,20 +1344,31 @@ fn footer_keys_are_bound_clickable_and_explain_disabled_commands() {
     assert_eq!(ui.message, reason);
     assert!(!ui.busy() && ui.dialogs.is_empty());
     let mut desktop = run(root.path(), false);
+    for (name, cmd, key) in [
+        ("素材", Cmd::Add, "F2"),
+        ("打印机驱动.zip", Cmd::Extract, "F6"),
+    ] {
+        focus(&mut desktop, name);
+        let tiles = frame(&mut desktop).tiles;
+        assert!(
+            tiles
+                .iter()
+                .all(|t| t.role != Role::Hint || !t.text.contains(key))
+        );
+        assert!(
+            tiles
+                .iter()
+                .any(|t| t.role == Role::Status && t.text.contains("已选"))
+        );
+        assert!(desktop.reason(cmd).is_none());
+        assert!(cmd.hint().contains(key));
+    }
+    desktop.select_menu(Menu::Context, 0, 0);
+    let items = desktop.commands(Menu::Context);
+    desktop.menu_item = items.iter().position(|&cmd| cmd == Cmd::Extract).unwrap();
     focus(&mut desktop, "素材");
-    assert!(
-        frame(&mut desktop)
-            .tiles
-            .iter()
-            .any(|t| t.role == Role::Hint && t.text.contains("F2 添加"))
-    );
-    focus(&mut desktop, "打印机驱动.zip");
-    assert!(
-        frame(&mut desktop)
-            .tiles
-            .iter()
-            .any(|t| t.role == Role::Hint && t.text.contains("F6 解压到"))
-    );
+    desktop.key("enter", false);
+    assert!(desktop.menu.is_none() && desktop.dialogs.is_empty() && !desktop.busy());
 }
 
 #[test]

@@ -1105,8 +1105,7 @@ fn desktop_context_menu_states_its_scope(cx: &mut TestAppContext) {
     );
     // The entry still runs from the menu.
     let index = h.inspect(|v| {
-        v.ui
-            .commands(Menu::Context)
+        v.ui.commands(Menu::Context)
             .iter()
             .position(|&c| c == Cmd::Extract)
             .unwrap()

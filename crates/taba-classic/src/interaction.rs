@@ -70,6 +70,11 @@ impl Ui {
         {
             self.rar_probe = Some(rar::probe());
         }
+        self.menu_snapshot = self.commands(menu);
+        if self.menu_snapshot.is_empty() {
+            self.close_menu();
+            return;
+        }
         self.menu = Some(menu);
         self.menu_item = 0;
         self.menu_at = (x, y);
@@ -77,7 +82,18 @@ impl Ui {
             self.active = i;
         }
     }
+    // 菜单布局变化时关闭旧快照，旧坐标和键盘索引都不可映射到相邻动作。
+    pub(crate) fn menu_changed(&mut self) -> bool {
+        if let Some(menu) = self.menu
+            && self.commands(menu) != self.menu_snapshot
+        {
+            self.close_menu();
+            return true;
+        }
+        false
+    }
     pub fn close_menu(&mut self) {
+        self.menu_snapshot.clear();
         if self.menu.take().is_some() {
             self.focus = self.return_focus;
             self.invalidate_input();
@@ -356,7 +372,11 @@ impl Ui {
                             .map(|c| {
                                 format!(
                                     "{}   {}  /  {}",
-                                    c.displayed_keys(self.terminal),
+                                    if c.hint().is_empty() {
+                                        c.displayed_keys(self.terminal)
+                                    } else {
+                                        c.hint().to_owned()
+                                    },
                                     MENUS[c.menu()],
                                     c.label()
                                 )
@@ -1147,6 +1167,9 @@ impl Ui {
             return;
         }
         if let Some(menu) = self.menu {
+            if self.menu_changed() {
+                return;
+            }
             let commands = self.commands(menu);
             let n = commands.len();
             if n == 0 {
@@ -1492,6 +1515,9 @@ impl Ui {
                 }
             }
             Target::MenuItem(i) => {
+                if self.menu_changed() {
+                    return;
+                }
                 if let Some(menu) = self.menu
                     && let Some(&cmd) = self.commands(menu).get(i)
                 {

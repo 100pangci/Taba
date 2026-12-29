@@ -165,6 +165,7 @@ impl Scene {
         }
     }
     pub fn build(ui: &mut Ui, w: i32, h: i32) -> Self {
+        ui.menu_changed();
         let t = ui.terminal;
         if ui
             .events
@@ -315,6 +316,8 @@ impl Scene {
             },
             if ui.busy() || ui.nav.is_some() {
                 "● 任务"
+            } else if !t {
+                "任务"
             } else {
                 "任务 F8"
             },
@@ -608,7 +611,18 @@ impl Scene {
             x += cw;
         }
         y += header;
-        let footer = if t { 3 } else { 54 };
+        let compact = !t
+            && !ui.busy()
+            && ui.nav.is_none()
+            && ui.message.is_empty()
+            && b.view.location.filter.is_none();
+        let footer = if t {
+            3
+        } else if compact {
+            27
+        } else {
+            54
+        };
         let available = (h - y - footer).max(1);
         ui.page = (available / r).max(1) as usize;
         self.list = Rect {
@@ -759,6 +773,9 @@ impl Scene {
         let sh = if t { 1 } else { 27 };
         self.put(0, y, w, sh, Status, status, Target::Background, false);
         y += sh;
+        if compact {
+            return;
+        }
         let address_edit =
             t && ui.focus == Focus::Address && ui.dialogs.is_empty() && ui.menu.is_none();
         let message = if address_edit {
@@ -767,7 +784,11 @@ impl Scene {
             "任务进行中，点击查看进度".into()
         } else if let Some(n) = &ui.nav {
             let p = n.control.snapshot();
-            format!("正在读取…   {}  ·  点击查看任务  F8", p.stage)
+            if t {
+                format!("正在读取…   {}  ·  点击查看任务  F8", p.stage)
+            } else {
+                format!("正在读取…   {}", p.stage)
+            }
         } else if !ui.message.is_empty() {
             ui.message.clone()
         } else if let Some(f) = &b.view.location.filter {
@@ -789,24 +810,7 @@ impl Scene {
             })
             .into()
         } else {
-            let priority = if b.archive().is_none()
-                && b.pos.marked.is_empty()
-                && b.row().is_some_and(|r| r.dir)
-            {
-                [Cmd::Add, Cmd::Extract, Cmd::Find]
-            } else {
-                [Cmd::Extract, Cmd::Add, Cmd::Find]
-            };
-            let action = priority
-                .into_iter()
-                .find(|cmd| ui.reason(*cmd).is_none())
-                .unwrap_or(Cmd::Help);
-            format!(
-                "双击打开    Space 标记    右击操作    {} {}    {} 上一级",
-                action.displayed_keys(self.terminal),
-                action.label(),
-                Cmd::Up.displayed_keys(self.terminal)
-            )
+            String::new()
         };
         self.put(
             0,
@@ -860,7 +864,18 @@ impl Scene {
         let commands = ui.commands(menu);
         let u = self.unit;
         let r = if self.terminal { 1 } else { 26 };
-        let w = (42 * u).min(self.w);
+        let columns = commands
+            .iter()
+            .map(|cmd| {
+                let right = ui
+                    .reason(*cmd)
+                    .unwrap_or_else(|| cmd.displayed_keys(self.terminal));
+                ui.menu_label(menu, *cmd).width() + right.width() + 8
+            })
+            .max()
+            .unwrap_or(0)
+            .clamp(24, 68);
+        let w = (if self.terminal { 42 } else { columns as i32 } * u).min(self.w);
         let h = (commands.len() as i32 + 1) * r;
         let (x, y) = match menu {
             Menu::Main(i) => (i as i32 * 7 * u, if self.terminal { 2 } else { 28 }),
@@ -914,7 +929,16 @@ impl Scene {
             },
             _ => " 关闭菜单".into(),
         };
-        self.put(x, y + h - r, w, r, Role::Status, status, Target::Popup, true);
+        self.put(
+            x,
+            y + h - r,
+            w,
+            r,
+            Role::Status,
+            status,
+            Target::Popup,
+            true,
+        );
     }
     fn dialog(&mut self, ui: &mut Ui) {
         let progress = match ui.dialogs.last().map(|d| &d.sheet) {
@@ -1262,7 +1286,7 @@ impl Scene {
                 match (t, active) {
                     (true, true) => "<详情 F1>",
                     (true, false) => "[详情 F1]",
-                    _ => "详情 F1",
+                    _ => "详情",
                 },
                 Target::Button(Button::Explain),
                 true,
