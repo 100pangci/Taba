@@ -94,8 +94,10 @@ def evidence_ok(folder,gui,route,flow):
     return bool(screens) and all(q.read_text().strip() for q in screens)
 
 read=lambda p:json.loads(p.read_text())
-routes=('gui-mouse','gui-keys','tui-mouse','tui-keys')
-for package in ['full']:
+kind=sys.argv[sys.argv.index('--package')+1] if '--package' in sys.argv else 'full'
+if kind not in ('full','terminal'):sys.exit('未知验收包')
+routes=('gui-mouse','gui-keys','tui-mouse','tui-keys') if kind=='full' else ('tui-mouse','tui-keys')
+for package in [kind]:
     manifest=root/f'{package}-files.json'
     if not manifest.exists():
         if strict:print(package,'01-16 缺少发行清单',file=sys.stderr)

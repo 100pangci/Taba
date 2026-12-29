@@ -14,19 +14,24 @@ import time
 base=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out',type=Path)
-parser.add_argument('--package',choices=['full'],default='full')
+parser.add_argument('--package',choices=['full','terminal'],default='full')
 parser.add_argument('--suite',choices=['all','core','ui','mixed'],default='all')
 parser.add_argument('--route',choices=['gui-mouse','gui-keys','tui-mouse','tui-keys'])
 parser.add_argument('--scenario',choices=[str(i) for i in range(1,17)],type=lambda v:str(int(v)))
 parser.add_argument('--phase26',action='store_true')
 args=parser.parse_args()
+if args.package=='terminal':
+    if (args.route or '').startswith('gui'):parser.error('终端包没有桌面模式')
+    dist=Path(os.environ.get('TABA_DIST_DIR',base/'dist'))
+    if dist.name!='headless':os.environ['TABA_DIST_DIR']=str(dist/'headless')
+interfaces=('tui','gui') if args.package=='full' else ('tui',)
 if args.suite=='mixed' and (not args.phase26 or args.route or args.scenario):parser.error('混合输入使用单独的 Phase 2.6 专项入口')
 if not __debug__:parser.error('验收禁止使用 Python 优化模式')
 if args.phase26 and args.suite!='core':
     for module in ['pyte','Xlib']:
-        if module=='Xlib' and (args.route or '').startswith('tui'):continue
+        if module=='Xlib' and ('gui' not in interfaces or (args.route or '').startswith('tui')):continue
         if sp.run([sys.executable,'-I','-c','import '+module],capture_output=True).returncode:print('缺少界面依赖：',module,file=sys.stderr)
-    if not (args.route or '').startswith('tui'):
+    if 'gui' in interfaces and not (args.route or '').startswith('tui'):
         tools=['magick','Xwayland']
         if args.scenario in (None,'1','2','3','4','5','6','7','8','11','13','14','16'):
             tools.append('tesseract')
@@ -79,7 +84,7 @@ def verify_full(kind):
         tf.extractall(dest,filter='data')
     app=dest/name;exe=app/'taba'
     assert set(p.name for p in app.iterdir())=={'engine','taba','README.md','third-party'}
-    gui_flag=['--has-gui']
+    gui_flag=['--has-gui'] if 'gui' in interfaces else []
     files={}
     for p in app.rglob('*'):
         if p.is_file():
@@ -89,7 +94,8 @@ def verify_full(kind):
     app.chmod(0o555)
     (out/(kind+'-files.json')).write_text(json.dumps({'package':package.name,'sha256':digest,'files':files},ensure_ascii=False,indent=2)+'\n')
     if args.suite=='mixed':
-        for ui,binary in [('tui',exe),('gui',exe)]:
+        for ui in interfaces:
+            binary=exe
             folder=out/kind/ui
             folder.mkdir(parents=True)
             script='gui_engine25.py' if ui=='gui' else 'mixed26.py'
@@ -120,7 +126,7 @@ def verify_full(kind):
         if args.route:uiargs+=['--route',args.route]
         if args.scenario:uiargs+=['--scenario',args.scenario]
         if args.phase26:
-            for ui in ('tui','gui'):
+            for ui in interfaces:
                 if args.route and not args.route.startswith(ui):continue
                 label=kind+'-'+ui
                 with (work/(label+'.log')).open('wb') as log:
@@ -141,7 +147,7 @@ if args.suite not in ('core','mixed'):
     if args.phase26 and args.scenario:
         if not (out/'matrix.json').exists():sys.exit(1)
         cells=json.loads((out/'matrix.json').read_text())['cells']
-        columns={'full/'+route for route in ('gui-mouse','gui-keys','tui-mouse','tui-keys')
+        columns={args.package+'/'+route for ui in interfaces for route in (ui+'-mouse',ui+'-keys')
                  if not args.route or args.route==route}
         chosen=[cell for cell in cells if cell['column'] in columns and cell['id']==int(args.scenario)]
         if len(chosen)!=len(columns) or {c['column'] for c in chosen}!=columns:sys.exit(1)
