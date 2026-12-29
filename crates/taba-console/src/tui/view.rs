@@ -14,6 +14,9 @@ enum Depth {
     Indexed,
     True,
 }
+fn xterm_channel(index: u8) -> u8 {
+    [0, 95, 135, 175, 215, 255][index as usize]
+}
 impl Depth {
     fn detect() -> Self {
         let term = std::env::var("TERM").unwrap_or_default();
@@ -33,8 +36,31 @@ impl Depth {
         if self == Self::True {
             return Color::Rgb(r, g, b);
         }
-        let level = |n: u8| ((n as u16 * 5 + 127) / 255) as u8;
-        Color::Indexed(16 + 36 * level(r) + 6 * level(g) + level(b))
+        // The xterm cube starts at 0, 95, not 0, 51. Its separate grey
+        // ramp is especially important for dim panels in dark themes.
+        let level = |c: u8| match c {
+            0..=47 => 0_u8,
+            48..=114 => 1,
+            115..=154 => 2,
+            155..=194 => 3,
+            195..=234 => 4,
+            _ => 5,
+        };
+        let [x, y, z] = [r, g, b].map(level);
+        let sum = u16::from(r) + u16::from(g) + u16::from(b);
+        let gray = (sum.saturating_sub(9) / 30).min(23) as u8;
+        let distance = |candidate: [u8; 3]| {
+            [r, g, b]
+                .into_iter()
+                .zip(candidate)
+                .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+                .sum::<u32>()
+        };
+        if distance([8 + 10 * gray; 3]) < distance([x, y, z].map(xterm_channel)) {
+            Color::Indexed(232 + gray)
+        } else {
+            Color::Indexed(16 + 36 * x + 6 * y + z)
+        }
     }
     fn style(self, role: Role, theme: taba_classic::ThemeChoice) -> Style {
         use Role::*;
@@ -237,6 +263,42 @@ fn truncate_on_clusters_in_both_directions() {
             assert_eq!(s.contains('e'), s.contains('\u{301}'));
             assert_eq!(s.contains('👩'), s.contains('💻'));
             assert_eq!(s.contains('\u{200D}'), s.contains('💻'));
+        }
+    }
+}
+
+#[test]
+fn xterm_colors_preserve_readable_contrast() {
+    use taba_classic::{Role::*, ThemeChoice};
+    fn luminance(c: Color) -> f64 {
+        let Color::Indexed(n) = c else {
+            panic!("indexed terminal expected")
+        };
+        let channels = if n >= 232 {
+            [8 + 10 * (n - 232); 3]
+        } else {
+            let i = n - 16;
+            [i / 36, i / 6 % 6, i % 6].map(xterm_channel)
+        };
+        let [r, g, b] = channels.map(|c| {
+            let s = f64::from(c) / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    }
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        for role in [
+            Row, Menu, Head, Title, Input, Cursor, Marked, Active, Selected, Folder, Progress, Off,
+            Muted, Error, Warn,
+        ] {
+            let style = Depth::Indexed.style(role, theme);
+            let a = luminance(style.fg.unwrap());
+            let b = luminance(style.bg.unwrap());
+            assert!(a.max(b) / a.min(b) >= 4.5, "{theme:?} {role:?}: {style:?}");
         }
     }
 }
