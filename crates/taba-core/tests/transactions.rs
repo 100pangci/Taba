@@ -932,6 +932,58 @@ fn append_replace_merge_and_replay_are_bound_to_exact_ordinary_members() {
 }
 
 #[test]
+fn replacing_the_last_7z_stream_with_an_empty_file_preserves_metadata() {
+    let root = sandbox();
+    let dir = root.path();
+    let archive = dir.join("clear.7z");
+    let file = dir.join("doc.txt");
+    let empty = dir.join("empty");
+    fs::create_dir(&empty).unwrap();
+    fs::write(&file, b"original").unwrap();
+    create(
+        &archive,
+        &[file.clone(), empty],
+        &CreateOptions {
+            format: Format::Seven,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    let read = || list(&archive, None, &Control::default()).unwrap();
+    let mut current = read();
+    let properties = |a: &Archive| {
+        let e = a.entries.iter().find(|e| e.path == "doc.txt").unwrap();
+        (e.attributes, e.created, e.modified, e.accessed)
+    };
+    let original = properties(&current);
+    for (n, text) in ["", "", "restored", ""].into_iter().enumerate() {
+        fs::write(&file, text).unwrap();
+        let c = Control::default();
+        let plan = UpdatePlan::append(&current, "", std::slice::from_ref(&file), &c).unwrap();
+        assert_eq!(plan.replacements(), 1);
+        plan.commit(&current, true, &c).unwrap();
+        current = read();
+        assert_eq!(properties(&current), original);
+        assert_eq!(current.entries.len(), 2);
+        let dest = dir.join(format!("read-{n}"));
+        extract(
+            &current,
+            &ExtractRequest {
+                selection: Selection::all(),
+                dest: dest.clone(),
+                conflict: Conflict::Fail,
+            },
+            None,
+            &Control::default(),
+        )
+        .unwrap();
+        assert!(dest.join("empty").is_dir());
+        assert_eq!(fs::read(dest.join("doc.txt")).unwrap(), text.as_bytes());
+    }
+}
+
+#[test]
 fn inside_out_commit_rechecks_disk_edit_and_parent_archive() {
     let root = sandbox();
     let dir = root.path();

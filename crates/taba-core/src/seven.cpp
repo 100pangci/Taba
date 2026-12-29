@@ -561,7 +561,11 @@ struct Extract final : IArchiveExtractCallback, ICryptoGetTextPassword {
 };
 struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGetTextPassword {
     Job &job;
-    explicit Update(Job &j) : job(j) {}
+    IInArchive *const original; // Borrowed for the synchronous UpdateItems call.
+    Update(Job &j, IInArchive *source) : job(j), original(source) {}
+    bool empty_replacement(const Item &it) const noexcept {
+        return job.r.mode == 7 && it.index != D(-1) && (it.dir & 2) && it.file.size == 0;
+    }
     REFCOUNT
     QUERY(IArchiveUpdateCallback)
     MORE(IProgress) MORE(ICryptoGetTextPassword2) MORE(ICryptoGetTextPassword) END_QUERY
@@ -581,8 +585,11 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         const bool replace = job.r.mode == 7 && (item.dir & 2) != 0;
         if (data)
             *data = fresh || replace;
+        // For empty files 7z copies the entire old record if newProps is
+        // false, including its stream flag, length and CRC. Rebuild that
+        // record from the original metadata and the new zero size instead.
         if (props)
-            *props = fresh;
+            *props = fresh || empty_replacement(item);
         if (old)
             *old = fresh ? D(-1) : job.r.items[i].index;
         return job.check();
@@ -597,6 +604,9 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         std::memset(v, 0, sizeof(*v));
         v->vt = VT_EMPTY;
 #endif
+        if (empty_replacement(it) &&
+            (id == kpidPath || id == kpidAttrib || id == kpidCTime || id == kpidATime || id == kpidMTime))
+            return original->GetProperty(it.index, id, v);
         switch (id) {
         case kpidPath:
             v->vt = VT_BSTR;
@@ -878,7 +888,7 @@ HRESULT execute(Job &job, Factory create) {
     if (!dest->file.valid())
         return job.io();
     CHECK(dest->register_file(UINT32_MAX));
-    Owned<Update> cb(new Update(job));
+    Owned<Update> cb(new Update(job, arc.p));
     CHECK(writer->UpdateItems(dest.p, r.count, cb.p));
 #ifdef _WIN32
     if (!FlushFileBuffers(dest->file.h))

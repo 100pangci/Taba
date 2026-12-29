@@ -172,6 +172,24 @@ def updates():
     assert tree == {'keep.txt': b'untouched', 'doc.txt': b'changed', 'new': None,
                     'new/empty': None, 'new/payload': b'new'}
     print('ZIP and 7z append/replace, duplicate avoidance, empty directories and read-only ancestor OK')
+    ticket = run('edit', 'checkout', seven, '--entry', path.name)
+    copy = Path(ticket['file']).resolve(strict=True)
+    assert ticket['writable'] and copy.is_relative_to(root)
+    for i, body in enumerate((b'', b'restored', b'')):
+        copy.write_bytes(body)
+        checked = run('edit', 'check', ticket['id'])
+        assert checked['changed'] and checked['sha256'] == hashlib.sha256(body).hexdigest()
+        saved = run('edit', 'apply', ticket['id'], '--sha256', checked['sha256'])
+        assert not saved['changed'] and copy.read_bytes() == body
+        run('test', seven)
+        out = root / f'clear-{i}'
+        run('extract', seven, '--dest', out)
+        actual = {p.relative_to(out).as_posix(): None if p.is_dir() else p.read_bytes()
+                  for p in out.rglob('*')}
+        assert actual == {**tree, path.name: body}
+    run('edit', 'discard', ticket['id'], '--sha256', saved['sha256'])
+    assert not copy.exists()
+    print('7z editor clear, restore and clear with retained streams and directories OK')
 
 
 exe = Path(sys.argv[1]).resolve(strict=True)
