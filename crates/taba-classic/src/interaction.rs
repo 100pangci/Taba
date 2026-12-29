@@ -122,6 +122,7 @@ impl Ui {
                 | Cmd::Delete
                 | Cmd::Info
                 | Cmd::Enter
+                | Cmd::OpenArchive
                 | Cmd::Preview
                 | Cmd::Locate
                 | Cmd::Repair
@@ -157,7 +158,7 @@ impl Ui {
     fn travel(&mut self, loc: Location, locate: Option<String>) {
         self.navigate(loc, Travel::Visit, locate)
     }
-    fn open_row(&mut self) {
+    fn open_row(&mut self, explicit: bool) {
         let b = &self.browser;
         let Some(r) = b.row() else {
             self.execute(Cmd::Up);
@@ -167,16 +168,16 @@ impl Ui {
             self.fail(Error::msg(Code::UnsafePath, "nav.link_error"));
             return;
         }
-        if b.archive().is_some() && r.dir {
-            self.travel(
-                Place {
-                    source: b.place().source.clone(),
-                    base: r.id.clone(),
-                }
-                .into(),
-                None,
-            );
-        } else if b.archive().is_none() && (r.dir || r.archive_candidate()) {
+        if b.archive().is_some() && (r.dir || explicit || r.archive_candidate()) {
+            let mut place = b.place().clone();
+            if r.dir {
+                place.base.clone_from(&r.id);
+            } else {
+                place.chain.push(r.id.clone());
+                place.base.clear();
+            }
+            self.travel(place.into(), None);
+        } else if b.archive().is_none() && (r.dir || explicit || r.archive_candidate()) {
             self.travel(Place::disk(self.current_dir().join(&r.id)).into(), None);
         } else {
             self.execute(Cmd::Preview);
@@ -238,7 +239,7 @@ impl Ui {
                 d.message(Message::text("nav.open_hint"));
                 self.push(d);
             }
-            Enter => self.open_row(),
+            Enter | OpenArchive => self.open_row(cmd == OpenArchive),
             Up | Unfilter => {
                 if let Some((loc, at)) = b.up() {
                     self.travel(loc, at)
@@ -393,7 +394,7 @@ impl Ui {
             }
             Extract | Test | Info => {
                 #[cfg(target_os = "linux")]
-                if cmd == Cmd::Test && batch_paths.is_none() {
+                if cmd == Cmd::Test && batch_paths.is_none() && b.place().chain.is_empty() {
                     let source = if let Some(a) = b.archive() {
                         a.path.clone()
                     } else if let Some(r) = b.package_row() {
@@ -537,14 +538,11 @@ impl Ui {
                     .iter()
                     .filter(|e| !e.dir())
                     .try_fold(0u64, |n, e| n.checked_add(e.size?));
-                let packed = arc
-                    .stamps
-                    .iter()
-                    .try_fold(0u64, |n, s| n.checked_add(s.size));
+                let packed = arc.layer_size();
                 let shown = |n: Option<u64>| n.map(size).unwrap_or_else(|| "–".into());
                 use Argument::{Count, Raw, Text};
                 let mut info = Dialog::named(Sheet::Message, "form.info", &[Button::Ok]);
-                info.lines.push(arc.path.display().to_string());
+                info.lines.push(arc.logical_name());
                 info.message(Message::new(
                     "archive.summary",
                     [
@@ -629,17 +627,15 @@ impl Ui {
                     &[Button::Ok, Button::Close],
                 );
                 d.fields = vec![
-                    Field::text(
-                        "path",
-                        "form.dest",
-                        suggest_dest(&arc.path).display().to_string(),
-                    ),
+                    Field::text("path", "form.dest", arc.suggested.display().to_string()),
                     Field::link("browse", Button::Browse),
                     choice,
                     conflict_choice(self.prefs.conflict),
-                    #[cfg(target_os = "linux")]
-                    Field::check("background", "form.bg", false),
                 ];
+                #[cfg(target_os = "linux")]
+                if arc.chain.is_empty() {
+                    d.fields.push(Field::check("background", "form.bg", false));
+                }
                 self.push(d);
                 self.changed();
             }
@@ -1779,7 +1775,7 @@ impl Ui {
                 b.cursor(pos, mods.shift && pos > 0);
                 if double {
                     self.events.doubles += 1;
-                    self.open_row()
+                    self.open_row(false)
                 } else if mods.ctrl && !mods.shift {
                     b.toggle(pos)
                 } else if simple {

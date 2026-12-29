@@ -32,6 +32,7 @@ commands! {
     History,0,"Alt+↓",["alt-down"];
     Refresh,0,"F5",["f5"];
     Exit,0,"",[];
+    OpenArchive,0,"Alt+O",["alt-o"];
     Add,1,"Alt+A / F2",["alt-a","f2"];
     Extract,1,"Alt+E / F6",["alt-e","f6"];
     Test,1,"Alt+T / F7",["alt-t","f7"];
@@ -166,8 +167,24 @@ impl Ui {
                 .filter(|&cmd| cmd.menu() == n && (self.terminal || cmd != Mouse))
                 .collect(),
             Menu::Context => [
-                Enter, Extract, Add, Test, Repair, Salvage, Preview, Delete, Find, Info, Locate,
-                Select, Anchor, Range, All, Clear, Invert,
+                Enter,
+                Extract,
+                Add,
+                Test,
+                Repair,
+                Salvage,
+                Preview,
+                Delete,
+                Find,
+                Info,
+                Locate,
+                Select,
+                Anchor,
+                Range,
+                All,
+                Clear,
+                Invert,
+                OpenArchive,
             ]
             .into_iter()
             .filter(|&cmd| self.reason(cmd).is_none())
@@ -317,6 +334,7 @@ impl Ui {
             Test | Extract if !archive && self.batch_count().is_some() => None,
             Test | Info | Extract if !package => Some("error.archive"),
             Extract if archive && b.count() == 0 => Some("error.empty"),
+            OpenArchive if b.row().is_none_or(|r| r.dir || r.link) => Some("nested.single"),
             Preview if b.row().is_none_or(|r| r.dir) => Some("error.preview"),
             Delete if !archive => Some("error.delete"),
             Delete if !marked => Some("error.mark"),

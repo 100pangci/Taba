@@ -283,6 +283,19 @@ pub(crate) fn list_with(
     } else {
         volumes(&path, c)?
     };
+    let hint = parts[0].clone();
+    list_parts(parts, &hint, password, c, salvage)
+}
+
+/// Nested readers use exactly one file owned by the caller. Its numeric
+/// scratch name is never used to infer a type, stream name or volume group.
+pub(crate) fn list_parts(
+    parts: Vec<PathBuf>,
+    hint: &Path,
+    password: Option<&str>,
+    c: &Control,
+    salvage: bool,
+) -> Result<Archive> {
     let path = parts[0].clone();
     let stamps = parts
         .iter()
@@ -332,7 +345,7 @@ pub(crate) fn list_with(
     }
     let format = match candidate {
         Some(f) => f,
-        None if Format::for_path(&path).is_some() => {
+        None if Format::for_path(hint).is_some() => {
             return Err(Error::msg(Code::Corrupt, "engine.header").at(&path));
         }
         None => {
@@ -376,13 +389,13 @@ pub(crate) fn list_with(
         format,
         Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
     ) {
-        fill_single_stream_names(&mut index.entries, &path);
+        fill_single_stream_names(&mut index.entries, hint);
     }
     // PE stubs, app packages, JAR signatures and APK metadata must never
     // be stripped by the ordinary ZIP/7z writers, even under a renamed file.
     index.metadata_lock |= signature.starts_with(b"MZ")
-        || Format::executable_hint(&path)
-        || Format::package_hint(&path)
+        || Format::executable_hint(hint)
+        || Format::package_hint(hint)
         || format == Format::Zip
             && index.entries.iter().any(|e| {
                 let n = e.path.to_ascii_uppercase();
@@ -395,6 +408,13 @@ pub(crate) fn list_with(
             });
     let arc = Archive {
         backing: None,
+        parent: None,
+        chain: Vec::new(),
+        suggested: if hint == path {
+            suggest_dest(hint)
+        } else {
+            PathBuf::new()
+        },
         path,
         format,
         parts,
@@ -405,7 +425,7 @@ pub(crate) fn list_with(
         metadata_lock: index.metadata_lock,
     };
     arc.check_source_with(c)?;
-    crate::compound::open(arc, c)
+    crate::compound::open(arc, hint, c)
 }
 pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()> {
     archive.check_source_with(c)?;

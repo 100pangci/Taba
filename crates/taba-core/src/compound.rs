@@ -6,13 +6,13 @@ use crate::{
 use std::{path::PathBuf, sync::Arc};
 
 pub(crate) struct Backing {
-    _stage: Stage,
-    part: PathBuf,
-    stamp: Stamp,
+    pub(crate) _stage: Stage,
+    pub(crate) part: PathBuf,
+    pub(crate) stamp: Stamp,
 }
 impl std::fmt::Debug for Backing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TAR 暂存层")
+        f.write_str("Backing")
     }
 }
 impl Archive {
@@ -26,8 +26,12 @@ impl Archive {
         }
     }
     pub(crate) fn check_backing(&self) -> Result<()> {
+        if let Some(parent) = &self.parent {
+            parent.check_backing()?;
+        }
         if let Some(inner) = &self.backing
-            && stamp(&inner.part)? != inner.stamp
+            && (inner._stage.open_owned(&inner.part, false).is_err()
+                || stamp(&inner.part).as_ref().ok() != Some(&inner.stamp))
         {
             return Err(Error::msg(Code::Changed, "compound.changed"));
         }
@@ -35,15 +39,14 @@ impl Archive {
     }
 }
 
-pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
+pub(crate) fn open(mut outer: Archive, hint: &std::path::Path, c: &Control) -> Result<Archive> {
     if !matches!(
         outer.format,
         Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
     ) {
         return Ok(outer);
     }
-    let name = outer
-        .path
+    let name = hint
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()

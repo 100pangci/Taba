@@ -56,6 +56,7 @@ fn fixture(root: &Path, name: &str) -> Ui {
         ui.navigate(
             Place {
                 source: archive,
+                chain: Vec::new(),
                 base: "Drivers/x64".into(),
             }
             .into(),

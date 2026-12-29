@@ -78,15 +78,15 @@ impl Operation {
                     ("path", &p.display().to_string()),
                 ],
             ),
-            Self::InspectDeletion(a, _) | Self::Delete(a, _) => a.path.display().to_string(),
+            Self::InspectDeletion(a, _) | Self::Delete(a, _) => a.logical_name(),
             Self::PreviewDisk(p) => p.display().to_string(),
             Self::PreviewEntry(_, id) => id.clone(),
             Self::Read(p, _) => p.display().to_string(),
             Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
                 format!("{} → {}", src.display(), dst.display())
             }
-            Self::Test(a) => a.path.display().to_string(),
-            Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
+            Self::Test(a) => a.logical_name(),
+            Self::Extract(a, r) => format!("{} → {}", a.logical_name(), r.dest.display()),
             Self::Batch(plans) => lang.count("archives", plans.infos().len()),
         }
     }
@@ -127,7 +127,7 @@ impl Operation {
                 }
             }
             Self::InspectDeletion(a, s) => {
-                lines.push(a.path.display().to_string());
+                lines.push(a.logical_name());
                 lines.push(number("task.inspect", s.entries.len()));
                 lines.extend(s.entries.iter().take(64).cloned());
             }
@@ -143,7 +143,7 @@ impl Operation {
                     lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::PreviewEntry(a, _) => lines.push(a.path.display().to_string()),
+            Self::PreviewEntry(a, _) => lines.push(a.logical_name()),
             Self::Batch(plans) => {
                 let infos = plans.infos();
                 lines.push(number("task.plans", infos.len()));
@@ -195,7 +195,7 @@ impl Operation {
                         )?],
                         options.password.as_ref().map(|p| p.as_str()),
                     ),
-                    Self::Extract(a, req) => {
+                    Self::Extract(a, req) if a.chain.is_empty() => {
                         let plan = queue::Plan::read_with(a.path.clone(), Some(req), c)?;
                         a.check_source_with(c)?;
                         (vec![plan], pass)
@@ -264,7 +264,7 @@ impl Operation {
                         } else {
                             Message::text("task.check")
                         },
-                        Message::raw(a.path.display().to_string()),
+                        Message::raw(a.logical_name()),
                         Message::new(
                             "task.total",
                             [("count", Argument::Raw(a.entries.len().to_string()))],
@@ -523,7 +523,7 @@ impl Ui {
         } else {
             None
         };
-        let sort = self.prefs.sort;
+        let sort = self.browser.sort_for(&loc.place, self.prefs.sort);
         self.message = self.language().text("nav.read").into();
         self.nav = Some(Navigation {
             control: control.clone(),
@@ -539,18 +539,12 @@ impl Ui {
                 if let Some(source) = binding {
                     source.verify(&control)?;
                 }
-                let cat = match cat {
-                    Some(c) if c.archive.is_some() => {
-                        c.archive.as_ref().unwrap().check_source_with(&control)?;
-                        c
-                    }
-                    Some(c) => c,
-                    None => Catalog::read(
-                        &loc.place.source,
-                        secret.as_ref().map(|p| p.as_str()),
-                        &control,
-                    )?,
-                };
+                let cat = Catalog::navigate(
+                    &loc.place,
+                    cat,
+                    secret.as_ref().map(|p| p.as_str()),
+                    &control,
+                )?;
                 let mut destination = loc;
                 if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
                     cat.restore_location(&mut destination)
@@ -665,7 +659,14 @@ impl Ui {
                 self.start_bound(j.op, j.control, Some(pass), j.binding);
             }
         } else if let Some(n) = self.nav.as_ref() {
-            self.load(n.loc.clone(), n.travel, n.locate.clone(), Some(pass), true);
+            let reload = n.loc.place.chain.is_empty() || n.travel == Travel::Refresh;
+            self.load(
+                n.loc.clone(),
+                n.travel,
+                n.locate.clone(),
+                Some(pass),
+                reload,
+            );
         }
     }
     fn finish_job(&mut self, res: Result<Outcome>) {
@@ -994,6 +995,7 @@ impl Ui {
                             self.record(&n.control, &title, &summary);
                         }
                         let fallback = view.location.place.base != n.loc.place.base;
+                        self.prefs.sort = view.sort;
                         self.browser.install(view, n.travel, n.locate);
                         if self.browser.archive().is_none()
                             && self

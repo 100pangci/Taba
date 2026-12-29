@@ -645,6 +645,12 @@ impl IndexBudget {
 pub struct Archive {
     #[serde(skip)]
     pub(crate) backing: Option<std::sync::Arc<crate::compound::Backing>>,
+    #[serde(skip)]
+    pub(crate) parent: Option<std::sync::Arc<Archive>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<crate::Member>,
+    #[serde(skip)]
+    pub suggested: PathBuf,
     pub path: PathBuf,
     pub format: Format,
     pub parts: Vec<PathBuf>,
@@ -678,7 +684,9 @@ impl Archive {
             .map(|id| crate::Language::Chinese.text(id))
     }
     pub fn delete_block(&self) -> Option<&'static str> {
-        if !self.format.capabilities(Level::Normal).delete {
+        if self.parent.is_some() {
+            Some("nested.delete")
+        } else if !self.format.capabilities(Level::Normal).delete {
             Some("model.rar")
         } else if self.encrypted() {
             Some("model.encrypted")

@@ -1159,7 +1159,7 @@ impl Ui {
                     },
                     [("count", Argument::Raw(req.indices.len().to_string()))],
                 ));
-                confirm.lines.push(arc.path.display().to_string());
+                confirm.lines.push(arc.logical_name());
                 self.push(confirm)
             }
             (Sheet::Confirm, Button::Confirm) => {
@@ -1401,7 +1401,7 @@ pub(super) fn delete_plan(
 ) -> Result<Dialog> {
     let n = req.indices.len();
     let width = if terminal { 66 } else { 75 };
-    let mut lines = wrap(&arc.path.display().to_string(), width);
+    let mut lines = wrap(&arc.logical_name(), width);
     let mut messages = vec![(
         lines.len(),
         Message::new(

@@ -618,3 +618,42 @@ fn implicit_parent_inventory_excludes_existing_and_explicit_folders() {
     assert_eq!(r.skipped, ["Drivers/x64/打印机.cat"]);
     assert!(!r.created_parents.contains(&empty.path));
 }
+
+#[test]
+fn nested_source_replacement_or_cancel_never_redirects_a_saved_selection() {
+    let root = sandbox();
+    let source = root.path().join("outer.zip");
+    let input = root.path().join("inner.zip");
+    fs::copy("tests/data/打印机驱动.zip", &input).unwrap();
+    create(
+        &source,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let outer = Arc::new(list(&source, None, &Control::default()).unwrap());
+    let cancelled = Control::default();
+    cancelled.cancel();
+    assert_eq!(
+        outer.enter("inner.zip", None, &cancelled).unwrap_err().code,
+        Code::Cancelled
+    );
+    let inner = outer.enter("inner.zip", None, &Control::default()).unwrap();
+    let unchanged = fs::read(&source).unwrap();
+    fs::rename(&source, root.path().join("old.zip")).unwrap();
+    fs::write(&source, &unchanged).unwrap();
+    let dest = root.path().join("out");
+    for result in [
+        inner.check_source(),
+        test(&inner, None, &Control::default()),
+        extract(&inner, &request(&dest), None, &Control::default()).map(drop),
+        outer
+            .enter("inner.zip", None, &Control::default())
+            .map(drop),
+    ] {
+        assert_eq!(result.unwrap_err().code, Code::Changed);
+    }
+    assert!(!dest.exists());
+    assert_eq!(fs::read(&source).unwrap(), unchanged);
+}

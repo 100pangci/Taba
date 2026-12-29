@@ -177,6 +177,9 @@ pub enum Command {
 }
 #[derive(Args)]
 pub struct Source {
+    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[arg(long, help = help_text("cli.inner"))]
+    inner: Vec<String>,
     #[arg(help = help_text("cli.source"))]
     archive: PathBuf,
     #[command(flatten)]
@@ -222,7 +225,12 @@ fn password_line(reader: impl BufRead) -> Result<Secret> {
 }
 fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
     let pass = password(source.common.password_stdin)?;
-    let archive = list(&source.archive, pass.as_ref().map(|s| s.as_str()), c)?;
+    let archive = list_chain(
+        &source.archive,
+        &source.inner,
+        pass.as_ref().map(|s| s.as_str()),
+        c,
+    )?;
     Ok((archive, pass))
 }
 // Keep the archive in its native form. A 100k item list should occupy one

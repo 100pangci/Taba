@@ -211,6 +211,9 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Open {
                     ui.prefs.last = ui.last_open.clone();
                 }
+                if cmd == OpenArchive {
+                    focus(&mut ui, "打印机驱动.zip");
+                }
                 if cmd == Salvage {
                     focus(&mut ui, "受损.rar");
                     assert!(ui.reason(Salvage).is_none());
@@ -232,7 +235,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             &["path", "browse", "file"]
                         },
                     ),
-                    Enter | Up | Refresh | Back | Next | Unfilter | Locate => {
+                    Enter | OpenArchive | Up | Refresh | Back | Next | Unfilter | Locate => {
                         assert!(ui.is_loading(), "{cmd:?}");
                         settle(&mut ui);
                         assert!(ui.dialogs.is_empty());
@@ -3639,5 +3642,94 @@ fn opaque_names_diagnostics_and_live_fields_are_never_translated() {
             assert_eq!(ui.dialogs.last().unwrap().get("rar"), names[2]);
         }
         ui.close_dialog();
+    }
+}
+
+#[test]
+fn nested_navigation_tracks_full_names_and_restores_every_parent() {
+    use Cmd::*;
+    let root = sandbox();
+    let path = root.path().join("outer.zip");
+    let pack = root.path().join("素材/inner.bin");
+    let inner = root.path().join("素材/inner.zip");
+    fs::copy(root.path().join("打印机驱动.zip"), &pack).unwrap();
+    fs::copy(&pack, &inner).unwrap();
+    fs::write(root.path().join("素材/damaged.zip"), b"PK").unwrap();
+    for n in 0..32 {
+        fs::write(root.path().join(format!("素材/{n}.txt")), b"example").unwrap();
+    }
+    create(
+        &path,
+        &[root.path().join("素材")],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(&path, terminal);
+        focus(&mut ui, "素材");
+        ui.execute(Enter);
+        settle(&mut ui);
+        focus(&mut ui, "素材/inner.zip");
+        ui.execute(Select);
+        ui.page = 5;
+        ui.browser.ensure_visible(ui.page);
+        let top = ui.browser.pos.top;
+        let sort = ui.browser.view.sort;
+        ui.execute(Enter);
+        settle(&mut ui);
+        let nested = ui.browser.archive().unwrap().clone();
+        assert_eq!(nested.chain[0].path, "素材/inner.zip");
+        assert_eq!(nested.path, normal(&path).unwrap());
+        assert!(ui.browser.address().ends_with(" » \\素材\\inner.zip » \\"));
+        assert_eq!(
+            &Place::parse(&ui.browser.address(), root.path()).unwrap(),
+            ui.browser.place()
+        );
+        assert!(ui.reason(Delete).is_some());
+        ui.execute(Extract);
+        assert!(
+            !ui.dialogs
+                .last()
+                .unwrap()
+                .fields
+                .iter()
+                .any(|f| f.id == "background")
+        );
+        ui.press(Button::Close);
+        ui.prefs.sort.reverse = !sort.reverse;
+        ui.navigate(ui.browser.view.location.clone(), Travel::Refresh, None);
+        settle(&mut ui);
+        ui.execute(Up);
+        settle(&mut ui);
+        assert_eq!(ui.browser.view.sort, sort);
+        assert_eq!(ui.browser.row().unwrap().id, "素材/inner.zip");
+        assert_eq!(ui.browser.pos.top, top);
+        assert!(ui.browser.pos.marked.contains("素材/inner.zip"));
+        ui.execute(Back);
+        settle(&mut ui);
+        assert_eq!(ui.browser.archive().unwrap().chain, nested.chain);
+        assert_ne!(ui.browser.view.sort, sort);
+        ui.execute(Refresh);
+        settle(&mut ui);
+        assert_eq!(ui.browser.archive().unwrap().chain, nested.chain);
+        ui.execute(Next);
+        settle(&mut ui);
+        focus(&mut ui, "素材/inner.bin");
+        ui.execute(OpenArchive);
+        settle(&mut ui);
+        assert_eq!(
+            ui.browser.archive().unwrap().chain[0].path,
+            "素材/inner.bin"
+        );
+        ui.execute(Up);
+        settle(&mut ui);
+        focus(&mut ui, "素材/damaged.zip");
+        ui.execute(Enter);
+        settle(&mut ui);
+        assert!(ui.browser.place().chain.is_empty());
+        assert_eq!(ui.browser.row().unwrap().id, "素材/damaged.zip");
+        // An outstanding reader still owns its stage after navigating out.
+        test(&nested, None, &Control::default()).unwrap();
     }
 }

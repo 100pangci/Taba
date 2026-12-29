@@ -10,18 +10,25 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize)]
 pub struct Place {
     pub source: PathBuf,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
     pub base: String,
 }
 impl Place {
     pub fn disk(path: impl Into<PathBuf>) -> Self {
         Self {
             source: path.into(),
+            chain: Vec::new(),
             base: String::new(),
         }
     }
     pub fn address(&self, archive: bool) -> String {
         let mut s = self.source.display().to_string();
         if archive {
+            for part in &self.chain {
+                s.push_str(" » \\");
+                s.push_str(&part.replace('/', "\\"));
+            }
             s.push_str(" » \\");
             s.push_str(&self.base.replace('/', "\\"));
         }
@@ -34,13 +41,24 @@ impl Place {
         }
         // The visible separator is followed by a slash. A plain » inside a
         // valid disk name is not an instruction to change archive roots.
-        let (path, internal) = s
-            .split_once(" » \\")
-            .or_else(|| s.split_once(" » /"))
-            .unwrap_or((s, ""));
-        let internal = internal.trim_matches(['\\', '/']);
+        let separators = s.replace(" » /", " » \\");
+        let mut components = separators.split(" » \\");
+        let path = components.next().unwrap_or_default();
+        if path.is_empty() {
+            return Err(Error::option("nav.location"));
+        }
+        let mut parts = components.take(MAX_LAYERS + 1).collect::<Vec<_>>();
+        if parts.len() > MAX_LAYERS {
+            return Err(Error::msg(Code::Limit, "nested.depth"));
+        }
+        let internal = parts.pop().unwrap_or_default().trim_matches(['\\', '/']);
+        let chain = parts
+            .into_iter()
+            .map(relative)
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             source: normal(&dir.join(path))?,
+            chain,
             base: if internal.is_empty() {
                 String::new()
             } else {
@@ -265,46 +283,100 @@ impl Catalog {
                 cat.rows.push(r);
             }
         } else {
-            let a = Arc::new(list(&path, password, c)?);
-            cat.source = a.path.clone();
-            if let Err(e) = check_index(&a, Some(c)) {
-                if matches!(e.code, Code::Limit | Code::Cancelled) {
-                    return Err(e);
-                }
-                cat.unsafe_reason = Some(e);
-            }
-            let mut budget = IndexBudget::default();
-            let mut known = HashMap::<String, usize>::new();
-            for (n, e) in a.entries.iter().enumerate() {
-                if n % 512 == 0 {
-                    c.check()?
-                }
-                IndexBudget::path_depth(&e.path)?;
-                let mut dir = parent_entry(&e.path);
-                while !dir.is_empty() && !known.contains_key(dir) {
-                    budget.charge(dir.len())?;
-                    known.insert(dir.into(), cat.rows.len());
-                    cat.rows.push(Row::new(dir.into(), true));
-                    dir = parent_entry(dir);
-                }
-                let mut r = Row::new(e.path.clone(), e.dir());
-                r.size = if r.dir { None } else { e.size };
-                r.packed = e.packed_size;
-                r.modified = e.modified;
-                r.crc = e.crc.clone();
-                r.encrypted = e.encrypted;
-                r.link = e.link;
-                if let Some(id) = known.get(&e.path) {
-                    cat.rows[*id] = r
-                } else {
-                    budget.charge(e.path.len())?;
-                    known.insert(e.path.clone(), cat.rows.len());
-                    cat.rows.push(r)
-                }
-            }
-            cat.delete_block = a.delete_block();
-            cat.archive = Some(a);
+            return Self::from_archive(Arc::new(list(&path, password, c)?), c);
         }
+        cat.finish(c)
+    }
+    pub fn navigate(
+        place: &Place,
+        cached: Option<Arc<Self>>,
+        password: Option<&str>,
+        c: &Control,
+    ) -> Result<Arc<Self>> {
+        if place.chain.len() >= MAX_LAYERS {
+            return Err(Error::msg(Code::Limit, "nested.depth"));
+        }
+        if let Some(cat) = cached.filter(|cat| cat.source == place.source) {
+            if let Some(current) = &cat.archive {
+                current.check_source_with(c)?;
+                let mut common = current.clone();
+                while common.chain.len() > place.chain.len()
+                    || !common
+                        .chain
+                        .iter()
+                        .zip(&place.chain)
+                        .all(|(m, name)| &m.path == name)
+                {
+                    common = common
+                        .parent
+                        .clone()
+                        .ok_or_else(|| Error::option("nav.location"))?;
+                }
+                for name in &place.chain[common.chain.len()..] {
+                    common = Arc::new(common.enter(name, password, c)?);
+                }
+                if Arc::ptr_eq(&common, current) {
+                    return Ok(cat);
+                }
+                return Self::from_archive(common, c);
+            } else if place.chain.is_empty() {
+                return Ok(cat);
+            }
+        }
+        if place.chain.is_empty() {
+            return Self::read(&place.source, password, c);
+        }
+        Self::from_archive(
+            Arc::new(list_chain(&place.source, &place.chain, password, c)?),
+            c,
+        )
+    }
+    fn from_archive(a: Arc<Archive>, c: &Control) -> Result<Arc<Self>> {
+        let mut cat = Self {
+            source: a.path.clone(),
+            ..Self::default()
+        };
+        if let Err(e) = check_index(&a, Some(c)) {
+            if matches!(e.code, Code::Limit | Code::Cancelled) {
+                return Err(e);
+            }
+            cat.unsafe_reason = Some(e);
+        }
+        let mut budget = IndexBudget::default();
+        let mut known = HashMap::<String, usize>::new();
+        for (n, e) in a.entries.iter().enumerate() {
+            if n % 512 == 0 {
+                c.check()?
+            }
+            IndexBudget::path_depth(&e.path)?;
+            let mut dir = parent_entry(&e.path);
+            while !dir.is_empty() && !known.contains_key(dir) {
+                budget.charge(dir.len())?;
+                known.insert(dir.into(), cat.rows.len());
+                cat.rows.push(Row::new(dir.into(), true));
+                dir = parent_entry(dir);
+            }
+            let mut r = Row::new(e.path.clone(), e.dir());
+            r.size = if r.dir { None } else { e.size };
+            r.packed = e.packed_size;
+            r.modified = e.modified;
+            r.crc = e.crc.clone();
+            r.encrypted = e.encrypted;
+            r.link = e.link;
+            if let Some(id) = known.get(&e.path) {
+                cat.rows[*id] = r
+            } else {
+                budget.charge(e.path.len())?;
+                known.insert(e.path.clone(), cat.rows.len());
+                cat.rows.push(r)
+            }
+        }
+        cat.delete_block = a.delete_block();
+        cat.archive = Some(a);
+        cat.finish(c)
+    }
+    fn finish(mut self, c: &Control) -> Result<Arc<Self>> {
+        let cat = &mut self;
         for (idx, r) in cat.rows.iter().enumerate() {
             if idx.is_multiple_of(512) {
                 c.check()?;
@@ -318,7 +390,7 @@ impl Catalog {
             }
         }
         cat.children.entry(String::new()).or_default();
-        Ok(Arc::new(cat))
+        Ok(Arc::new(self))
     }
     /// Only refresh and history may fall back. A freshly typed path must
     /// still report a missing component instead of silently changing scope.
@@ -462,6 +534,11 @@ pub struct View {
 impl View {
     pub fn read(cat: Arc<Catalog>, mut loc: Location, sort: Sort, c: &Control) -> Result<Self> {
         loc.place.source = cat.source.clone();
+        loc.place.chain = cat
+            .archive
+            .as_ref()
+            .map(|a| a.chain.iter().map(|m| m.path.clone()).collect())
+            .unwrap_or_default();
         let dir = &loc.place.base;
         let children = cat
             .children
@@ -573,6 +650,7 @@ pub struct Browser {
     pub view: View,
     pub pos: Position,
     memory: HashMap<Location, Position>,
+    sorts: HashMap<(PathBuf, Vec<String>), Sort>,
     pub back: Vec<Location>,
     recent: Vec<(Place, bool)>,
     pub forward: Vec<Location>,
@@ -653,17 +731,16 @@ impl Browser {
         if self.view.location.filter.is_some() {
             return Some((self.place().clone().into(), None));
         }
-        let Place { source, base } = self.place();
-        if !base.is_empty() {
-            Some((
-                Place {
-                    source: source.clone(),
-                    base: parent_entry(base).into(),
-                }
-                .into(),
-                Some(base.clone()),
-            ))
+        let mut destination = self.place().clone();
+        if !destination.base.is_empty() {
+            let base = std::mem::take(&mut destination.base);
+            destination.base = parent_entry(&base).into();
+            Some((destination.into(), Some(base)))
+        } else if let Some(inner) = destination.chain.pop() {
+            destination.base = parent_entry(&inner).into();
+            Some((destination.into(), Some(inner)))
         } else {
+            let source = &destination.source;
             Some((
                 Place::disk(source.parent()?).into(),
                 source
@@ -673,11 +750,26 @@ impl Browser {
             ))
         }
     }
+    pub fn sort_for(&self, place: &Place, fallback: Sort) -> Sort {
+        if place.source == self.place().source && place.chain == self.place().chain {
+            return fallback;
+        }
+        self.sorts
+            .get(&(place.source.clone(), place.chain.clone()))
+            .copied()
+            .unwrap_or(fallback)
+    }
     pub fn install(&mut self, view: View, travel: Travel, locate: Option<String>) {
         let old = self.view.location.clone();
         let changed = view.location != old;
         self.pos.current = self.row().map(|r| r.id.clone());
         if !old.place.source.as_os_str().is_empty() {
+            if self.archive().is_some() {
+                self.sorts.insert(
+                    (old.place.source.clone(), old.place.chain.clone()),
+                    self.view.sort,
+                );
+            }
             if old.place != view.location.place {
                 let in_archive = self.archive().is_some();
                 self.recent.retain(|(p, _)| p != &old.place);
@@ -708,7 +800,9 @@ impl Browser {
             // The new catalog decides which locations still exist. A single
             // deleted item may remove any number of synthesized parents.
             let valid = |p: &Place| {
-                p.source != view.catalog.source || view.catalog.children.contains_key(&p.base)
+                p.source != view.catalog.source
+                    || p.chain != view.location.place.chain
+                    || view.catalog.children.contains_key(&p.base)
             };
             self.memory.retain(|loc, _| valid(&loc.place));
             self.recent.retain(|(p, _)| valid(p));

@@ -1127,5 +1127,12 @@
   "salvage.verifying": "Verifying salvaged file",
   "salvage.partial": "Only recognized entries are listed. The archive remains incomplete. No directory is created when nothing can be verified.",
   "cli.salvage": "Salvage only CRC-verified files to a new directory. Returns partial status (4).",
-  "salvage.row": "{path} · {reason}"
+  "salvage.row": "{path} · {reason}",
+  "nested.busy": "Several archives are opening. Please retry shortly.",
+  "nested.depth": "At most eight archive layers are supported.",
+  "nested.split": "Extract all volumes before opening a nested split archive.",
+  "nested.single": "Choose a single regular file with a unique path.",
+  "nested.delete": "Direct deletion inside a nested archive is unavailable.",
+  "cmd.OpenArchive": "Open as archive",
+  "cli.inner": "Open a nested member by full relative path. Repeat from outermost to innermost."
 }

@@ -53,7 +53,10 @@ impl Ui {
         self.stop_preflight();
         self.close_menu();
         self.dirty = true;
-        let cursor_only = matches!(cmd, Cmd::Enter | Cmd::Preview | Cmd::Locate);
+        let cursor_only = matches!(
+            cmd,
+            Cmd::Enter | Cmd::OpenArchive | Cmd::Preview | Cmd::Locate
+        );
         let Some(source) = self.browser.snapshot(cursor_only) else {
             self.execute(cmd);
             return;

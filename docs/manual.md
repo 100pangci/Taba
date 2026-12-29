@@ -149,3 +149,17 @@ foreach ($way in 'gui-mouse','gui-keys','tui-mouse','tui-keys') {
 ## 发行包命名
 
 `scripts/distribution.py` 中的 PACKAGES 定义平台、架构和变体。构建和验收使用不带版本的包名，主线推送校验全部包及摘要。推送版本标签时，发布任务将标签插入文件名，并按同一份定义生成下载表。带预发布后缀的标签自动标记为预发布。
+
+## 嵌套归档
+
+双击或按 Enter 进入识别出的内包。未知扩展名可以从文件菜单或右键选择「作为压缩包打开」（Alt+O），F4 保留受限预览。地址栏的每个 `» \` 表示一层。Backspace 先离开搜索和当前目录，再回父包并定位刚才的成员。Alt+方向键恢复历史位置，F5 重新读取整条链。提取范围、查找和测试作用于当前层。
+
+```sh
+taba list bundle.zip --inner docs/chapter.7z --inner attachment.zip --json
+taba test bundle.zip --inner docs/chapter.7z
+taba extract bundle.zip --inner driver.cab --dest output --entry driver.inf
+```
+
+每个 --inner 使用所在层的完整相对路径。最多八层（含最外包），每进一层只提取指定的普通文件。私有暂存合计上限 8 GiB，还受可用空间、活跃暂存数量及并行打开数约束。最后一个读者释放后清理。分卷内包应先提取整组。嵌套测试和提取在当前进程内异步运行，不交给 SSH 持久队列。多层密码相同时 CLI 可用 --password-stdin。层间密码不同且需要同时解密时请逐层提取。
+
+用 python3 -I scripts/verify_nested.py target/release/taba 复验，依赖官方 rar 和 7z。可追加[格式样本](container-formats.md)目录，核验真实 CAB 子包和用 ZIP 封装原始 CAB 后的 CAT、INF 选提。

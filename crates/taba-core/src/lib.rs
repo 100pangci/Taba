@@ -20,6 +20,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod extract;
 pub use extract::*;
 mod nav;
+mod nested;
+pub use nested::*;
 mod stats;
 pub use nav::*;
 mod create;
