@@ -125,6 +125,7 @@ impl Ui {
                 | Cmd::Preview
                 | Cmd::Locate
                 | Cmd::Repair
+                | Cmd::Salvage
         ) {
             self.prepare(
                 cmd,
@@ -338,6 +339,17 @@ impl Ui {
                         .push(Field::check("recursive", "form.recursive", cmd == Find))
                 }
                 self.push(d)
+            }
+            Salvage => {
+                if let Some(source) = self.repair_source() {
+                    self.push(Dialog::salvage(
+                        source,
+                        Binding {
+                            source: self.browser.snapshot(false),
+                            engine: None,
+                        },
+                    ));
+                }
             }
             Repair => {
                 if let Some(source) = self.repair_source() {
@@ -826,6 +838,19 @@ impl Ui {
         let dir = d.directory.clone();
         d.error.clear();
         match b {
+            Rescue => {
+                if let Sheet::Repair(source) = &d.sheet {
+                    let form = Dialog::salvage(
+                        source.clone(),
+                        Binding {
+                            source: d.binding.source.clone(),
+                            engine: None,
+                        },
+                    );
+                    self.pop();
+                    self.push(form);
+                }
+            }
             Browse | ChooseFile => {
                 if !self.terminal {
                     self.native = Some(if b == ChooseFile {
@@ -924,6 +949,22 @@ impl Ui {
                         self.pop();
                         self.picker_at(parent, true, Some(name));
                     }
+                }
+                Sheet::Salvage(source) => {
+                    if d.get("output").trim().is_empty() {
+                        return Err(Error::option("repair.destination"));
+                    }
+                    let source = source.clone();
+                    let target = normal(&resolve_input(&dir, d.get("output")))?;
+                    d.invalid_field = Some("output");
+                    let form = self.pop().unwrap();
+                    self.start_bound(
+                        Operation::Salvage(source, target),
+                        Control::default(),
+                        None,
+                        form.binding.clone(),
+                    );
+                    self.job.as_mut().unwrap().retry_form = Some(form);
                 }
                 Sheet::Repair(source) => {
                     if d.binding.engine != self.rar_identity {

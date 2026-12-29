@@ -1630,6 +1630,7 @@ impl Scene {
                     Sheet::Add { .. } => lang.text("action.create"),
                     Sheet::Extract { .. } => lang.text("action.extract"),
                     Sheet::Repair(_) => lang.text("action.repair"),
+                    Sheet::Salvage(_) => lang.text("salvage.title"),
                     Sheet::Settings => lang.text("action.save"),
                     Sheet::Find => lang.text("action.find"),
                     Sheet::Open => lang.text("action.open"),

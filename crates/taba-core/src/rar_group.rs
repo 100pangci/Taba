@@ -159,6 +159,12 @@ pub(crate) fn fragment_key(p: &Path) -> Option<(PathBuf, String, bool)> {
     ))
 }
 pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
+    group_with(p, c, false)
+}
+
+/// Only the explicit salvage command may examine a contiguous prefix.
+/// Never skip a volume and join the wrong halves of a split member.
+pub(crate) fn group_with(p: &Path, c: &Control, prefix: bool) -> Result<Option<Vec<PathBuf>>> {
     let Some(n) = name(p) else { return Ok(None) };
     let head = inspect(p)?;
     if matches!(head, Header::Single | Header::Unknown)
@@ -188,6 +194,9 @@ pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
     for (i, (index, (digits, path))) in files.into_iter().enumerate() {
         c.check()?;
         if i != index as usize {
+            if prefix && i > 0 {
+                break;
+            }
             return Err(missing());
         }
         if width > 0 && digits != width.max((i + 1).to_string().len()) {
@@ -197,6 +206,7 @@ pub(crate) fn group(p: &Path, c: &Control) -> Result<Option<Vec<PathBuf>>> {
             Header::Encrypted if head == Header::Encrypted => {}
             Header::Volume(id)
                 if matches!(head, Header::Volume(_)) && id.is_none_or(|v| v == index) => {}
+            Header::Unknown if prefix && i > 0 => break,
             Header::Unknown => return Err(Error::msg(Code::Corrupt, "group.header").at(path)),
             _ => return Err(Error::msg(Code::Ambiguous, "group.identity").at(path)),
         }

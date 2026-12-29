@@ -40,6 +40,7 @@ pub(super) enum Operation {
     PreviewDisk(PathBuf),
     PreviewEntry(Arc<Archive>, String),
     Read(PathBuf, Cmd),
+    Salvage(PathBuf, PathBuf),
     Repair(PathBuf, PathBuf, Option<Arc<rar::RecoveryPlan>>),
     Test(Arc<Archive>),
     Extract(Arc<Archive>, ExtractRequest),
@@ -52,6 +53,7 @@ impl Operation {
     fn label_id(&self) -> &'static str {
         match self {
             Self::Enqueue(op) => op.label_id(),
+            Self::Salvage(..) => "salvage.title",
             Self::Repair(..) => "form.repair",
             Self::Create(..) => "cmd.Add",
             Self::InspectDeletion(..) | Self::Delete(..) => "cmd.Delete",
@@ -80,7 +82,9 @@ impl Operation {
             Self::PreviewDisk(p) => p.display().to_string(),
             Self::PreviewEntry(_, id) => id.clone(),
             Self::Read(p, _) => p.display().to_string(),
-            Self::Repair(src, dst, _) => format!("{} → {}", src.display(), dst.display()),
+            Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
+                format!("{} → {}", src.display(), dst.display())
+            }
             Self::Test(a) => a.path.display().to_string(),
             Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
             Self::Batch(plans) => lang.count("archives", plans.infos().len()),
@@ -204,6 +208,7 @@ impl Operation {
             }
             #[cfg(not(target_os = "linux"))]
             Self::Enqueue(_) => Err(Error::msg(Code::Unsupported, "queue.linux")),
+            Self::Salvage(src, dst) => Ok(Outcome::Written(salvage(src, dst, pass, c)?)),
             Self::Repair(src, dst, plan) => Ok(Outcome::Written(rar::repair_with(
                 src,
                 dst,
@@ -343,6 +348,24 @@ fn report_lines(r: &Report) -> Vec<Message> {
     }
     if let Some(comp) = &r.compression {
         lines.push(Message::value(Compression(Box::new(comp.clone()))))
+    }
+    if let Some(items) = &r.salvage {
+        lines.push(Message::text("salvage.partial"));
+        for verified in [false, true] {
+            for item in items
+                .iter()
+                .filter(|i| (i.status == SalvageStatus::Verified) == verified)
+            {
+                lines.push(Message::new(
+                    "salvage.row",
+                    [
+                        ("path", Raw(item.path.clone())),
+                        ("reason", Text(item.reason)),
+                    ],
+                ));
+            }
+        }
+        return lines;
     }
     // Exceptions must be visible before a potentially very long success list.
     lines.extend(r.failed.iter().map(|s| Message::pair("phase.error", s)));
@@ -733,6 +756,11 @@ impl Ui {
             }
             Ok(Outcome::Summary(_, v)) => lines = v,
             Ok(Outcome::Written(r)) => {
+                if let Operation::Salvage(_, path) = j.op.as_ref()
+                    && r.has_output()
+                {
+                    self.load(Place::disk(path).into(), Travel::Visit, None, None, true);
+                }
                 if matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
                     && let Some(path) = r.completed.first()
                 {
@@ -772,13 +800,27 @@ impl Ui {
                 return;
             }
             Err(mut e) => {
-                if matches!(j.op.as_ref(), Operation::Repair(..) | Operation::Enqueue(_))
-                    && e.code != Code::Cancelled
+                if matches!(
+                    j.op.as_ref(),
+                    Operation::Repair(..) | Operation::Salvage(..) | Operation::Enqueue(_)
+                ) && e.code != Code::Cancelled
                     && e.exit_code() != 4
                     && let Some(mut form) = j.retry_form.take()
                 {
                     j.control.finish(phase);
                     form.error = self.language().diagnostic(&e);
+                    if let Sheet::Repair(source) = &form.sheet
+                        && !source
+                            .extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("rev"))
+                        && matches!(
+                            e.code,
+                            Code::Corrupt | Code::Unsupported | Code::MissingVolume
+                        )
+                        && !form.buttons.contains(&Button::Rescue)
+                    {
+                        form.buttons.insert(1, Button::Rescue);
+                    }
                     if e.code == Code::Changed {
                         self.reset_rar();
                     }

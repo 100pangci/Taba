@@ -32,6 +32,10 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         for i in range(55):
             if i%7==0:(work/f'folder{i:02d}').mkdir()
             else:(work/(f'note{i:02d}.'+('txt' if i%3==1 else 'tabafallback'))).write_bytes(b'test')
+    elif scenario in ('recovery-multiple','salvage'):
+        import runpy
+        multi=scenario=='recovery-multiple'
+        entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](work,out,multi)
     elif scenario=='recovery':
         import runpy
         verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](work, out)
@@ -449,6 +453,28 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 else:key('Escape')
                 wait_frame('depth=0','loading=false')
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario in ('recovery-multiple','salvage'):
+            if mouse:click(19,195)
+            else:key('space')
+            for cancel in (True,False):
+                if mouse:
+                    click(145,15);click_control('Repair' if multi else 'Salvage','entries')
+                elif multi:key('F9','Right','Right','Return')
+                else:
+                    alt=d.keysym_to_keycode(XK.string_to_keysym('Alt_L'))
+                    xtest.fake_input(d,X.KeyPress,alt);key('s');xtest.fake_input(d,X.KeyRelease,alt);d.sync();keys+=1
+                wait_frame('field=output');capture('scope-'+str(cancel))
+                boundary=trace.stat().st_size
+                if mouse:click_control('Close' if cancel else 'Ok')
+                else:key('Escape' if cancel else 'Return')
+                if cancel:
+                    wait_frame('depth=0',after=boundary);verify(True)
+            deadline=time.monotonic()+25
+            while not output.exists() and time.monotonic()<deadline:time.sleep(.1)
+            wait_frame('depth=1','busy=false','field=-',after=boundary)
+            capture('checked');checks=verify(False)
+            if mouse:click_control('Ok')
+            else:key('Escape')
         elif scenario=='recovery':
             if mouse:click(19,218)
             else:key('Down','space')

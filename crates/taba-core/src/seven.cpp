@@ -728,7 +728,8 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
         if (number(kpidEncrypted))
             row.flags |= 2;
         auto crc = number(kpidCRC, UINT64_MAX);
-        if (crc != UINT64_MAX) {
+        if (crc != UINT64_MAX &&
+            !(job.r.mode == 5 && (number(kpidSplitBefore) || number(kpidSplitAfter)))) {
             row.flags |= 4;
             row.crc = (D)crc;
         }
@@ -805,12 +806,17 @@ HRESULT execute(Job &job, Factory create) {
         Owned<Open> open(new Open(job));
         U start = 4u << 20;
         CHECK(arc->Open(source.p, &start, open.p));
+        // Only explicit salvage may inspect the readable prefix. Never
+        // expose its index to ordinary list/test/extract/update.
+        const bool salvage = r.mode == 5 || r.mode == 6;
         if (r.volume_count) {
             // RAR 与 RAR5 将必需但缺失的后续卷记录在 kpidError。
             Value missing, used, first;
             if (arc->GetArchiveProperty(kpidError, &missing) == S_OK &&
-                missing.vt == VT_BSTR && missing.bstrVal && missing.bstrVal[0])
-                return job.fail(16);
+                missing.vt == VT_BSTR && missing.bstrVal && missing.bstrVal[0]) {
+                if (!salvage) return job.fail(16);
+                CHECK(job.check(9, 0, 1ULL << 32));
+            }
             if (arc->GetArchiveProperty(kpidVolumeIndex, &first) == S_OK && first.num())
                 return job.fail(16);
             if (arc->GetArchiveProperty(kpidNumVolumes, &used) == S_OK && used.num() &&
@@ -818,8 +824,10 @@ HRESULT execute(Job &job, Factory create) {
                 return job.fail(17);
         }
         Value err;
-        if (arc->GetArchiveProperty(kpidErrorFlags, &err) == S_OK && err.num())
-            return job.fail(job.asked ? 3 : 4);
+        if (arc->GetArchiveProperty(kpidErrorFlags, &err) == S_OK && err.num()) {
+            if (!salvage || job.asked) return job.fail(job.asked ? 3 : 4);
+            CHECK(job.check(9, 0, err.num()));
+        }
         Value warning;
         if (arc->GetArchiveProperty(kpidWarningFlags, &warning) == S_OK && warning.num())
             CHECK(job.check(9, 0, warning.num()));
@@ -835,11 +843,11 @@ HRESULT execute(Job &job, Factory create) {
         CHECK(arc->GetNumberOfItems(&count));
         if (count > 2000000)
             return job.fail(8);
-        if (r.mode == 0) {
+        if (r.mode == 0 || r.mode == 5) {
             CHECK(job.check(1, 0, count));
             return list(job, arc.p, count);
         }
-        if (r.mode == 1 || r.mode == 2) {
+        if (r.mode == 1 || r.mode == 2 || r.mode == 6) {
             Owned<Extract> cb(new Extract(job));
             std::vector<D> indices;
             for (D i = 0; i < r.count; i++)

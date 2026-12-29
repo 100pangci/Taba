@@ -30,6 +30,7 @@ fn menu(cmd: Cmd) -> &'static str {
         Cmd::Actions => {
             include_str!("../resources/fluent/ic_fluent_more_horizontal_16_regular.svg")
         }
+        Cmd::Salvage => include_str!("../resources/fluent/ic_fluent_arrow_download_16_regular.svg"),
         Cmd::Repair => include_str!("../resources/fluent/ic_fluent_wrench_16_regular.svg"),
         Cmd::Tasks => {
             include_str!("../resources/fluent/ic_fluent_document_bullet_list_16_regular.svg")

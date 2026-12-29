@@ -330,3 +330,34 @@ fn format_names_and_paths_agree() {
     assert_eq!(Format::for_path(Path::new("a.xz")), Some(Format::Xz));
     assert_eq!(Format::for_path(Path::new("a.zst")), Some(Format::Zstd));
 }
+
+#[test]
+fn salvage_is_explicit_and_does_not_publish_bad_crc_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("example.rar");
+    let out = dir.path().join("rescued");
+    let mut bytes = std::fs::read(sample("libarchive/test_read_format_rar5_stored.rar")).unwrap();
+    std::fs::write(&src, &bytes).unwrap();
+    let report = salvage(&src, &out, None, &control()).unwrap();
+    assert!(report.has_output() && report.is_partial());
+    let proof = &report.salvage.unwrap()[0];
+    assert_eq!(proof.status, SalvageStatus::Verified);
+    let good = std::fs::read(out.join("helloworld.txt")).unwrap();
+    assert_eq!(proof.sha256.as_ref(), Some(&sha256_hex(&good)));
+    let at = bytes.windows(good.len()).position(|b| b == good).unwrap();
+    bytes[at] ^= 1;
+    std::fs::write(&src, &bytes).unwrap();
+    let a = list(&src, None, &control()).unwrap();
+    assert_eq!(test(&a, None, &control()).unwrap_err().code, Code::Corrupt);
+    assert_eq!(
+        salvage(&src, &out, None, &control()).unwrap_err().code,
+        Code::Conflict
+    );
+    let dest = dir.path().join("empty");
+    let failed = salvage(&src, &dest, None, &control()).unwrap();
+    assert!(failed.is_partial() && !failed.has_output() && !dest.exists());
+    assert_eq!(failed.salvage.unwrap()[0].status, SalvageStatus::Failed);
+    assert_eq!(std::fs::read(&src).unwrap(), bytes);
+    assert_eq!(std::fs::read(out.join("helloworld.txt")).unwrap(), good);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}

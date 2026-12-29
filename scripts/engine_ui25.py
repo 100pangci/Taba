@@ -64,7 +64,11 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
         cfg.parent.mkdir(parents=True,exist_ok=True)
         cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
     secret=secrets.token_hex(12)
-    if scenario=='recovery':
+    if scenario in ('recovery-multiple','salvage'):
+        import runpy
+        multi=scenario=='recovery-multiple'
+        entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](cwd,ui.output,multi)
+    elif scenario=='recovery':
         import runpy
         verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](cwd, ui.output)
     elif scenario=='202':
@@ -305,6 +309,24 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 else:a.key('esc')
                 a.wait_absent('关闭');a.settle()
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario in ('recovery-multiple','salvage'):
+            a.wait_for(entry)
+            if mouse:a.click_mark(entry)
+            else:a.mark_by_name(entry)
+            for cancel in (True,False):
+                if multi:
+                    if mouse:a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
+                    else:a.key('m','right','right','enter')
+                elif mouse:a.click_text('工具',max_y=2);a.click_text('抢救可读文件')
+                else:a.key('\x1bs')
+                a.wait_for(output.name);a.capture('scope-'+str(cancel),output.name)
+                if mouse:a.click_button('取消' if cancel else '确定')
+                else:a.key('esc' if cancel else 'enter')
+                if cancel:verify(True)
+            a.wait_for('修复 RAR · 完成' if multi else '抢救可读文件 · 部分完成',timeout=25)
+            a.capture('result');checks=verify(False)
+            if mouse:a.click_button('关闭')
+            else:a.key('enter')
         elif scenario=='recovery':
             a.wait_for('Archive.part1.rev')
             if mouse:a.click_mark('Archive.part1.rev')

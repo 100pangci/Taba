@@ -526,6 +526,16 @@ pub(crate) fn unpack(
     password: Option<&str>,
     c: &Control,
 ) -> Result<()> {
+    unpack_with(archive, ids, stage, password, c, false)
+}
+pub(crate) fn unpack_with(
+    archive: &Archive,
+    ids: &[u32],
+    stage: &Stage,
+    password: Option<&str>,
+    c: &Control,
+    salvage: bool,
+) -> Result<()> {
     let mut items = Vec::new();
     let mut total = 0_u64;
     for (i, &id) in ids.iter().enumerate() {
@@ -559,10 +569,14 @@ pub(crate) fn unpack(
     }
     items.sort_unstable_by_key(|v| v.index);
     check_space(stage.path(), total)?;
-    archive.check_source()?;
+    archive.check_source_with(c)?;
     c.begin("stage.extract", Some(total))?;
     Run {
-        mode: Mode::Extract,
+        mode: if salvage {
+            Mode::SalvageExtract
+        } else {
+            Mode::Extract
+        },
         format: archive.format,
         parts: archive.sdk_parts().0,
         stamps: archive.sdk_parts().1,
@@ -591,7 +605,7 @@ pub(crate) fn unpack(
         drop(owned);
         stage.seal(&it.disk)?;
     }
-    archive.check_source()
+    archive.check_source_with(c)
 }
 pub fn extract(
     archive: &Archive,
@@ -610,7 +624,7 @@ pub fn extract(
         return Err(Error::msg(Code::PasswordRequired, "extract.password").at(&archive.path));
     }
     let root = normal(&req.dest)?;
-    archive.check_source()?;
+    archive.check_source_with(c)?;
     let base = nearest(&root)?;
     let _guard = DirGuard::take(&base, false)?;
     let mut report = Report {
@@ -640,7 +654,7 @@ pub fn extract(
             }
             c.begin("stage.file", Some(output.len() as u64))?;
             c.check()?;
-            archive.check_source()?;
+            archive.check_source_with(c)?;
             #[cfg(target_os = "linux")]
             _guard.verify(&base)?;
             let _root_guard = DirGuard::take(&root, true)?;

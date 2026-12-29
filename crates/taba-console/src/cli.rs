@@ -87,6 +87,10 @@ pub enum Command {
         group: bool,
         #[arg(long, help = help_text("cli.repair_plan"))]
         plan: bool,
+        #[arg(long,conflicts_with_all=["plan","group"],help=help_text("cli.salvage"))]
+        salvage: bool,
+        #[arg(long,requires="salvage",help=help_text("cli.stdin"))]
+        password_stdin: bool,
         #[arg(long)]
         json: bool,
     },
@@ -341,6 +345,23 @@ impl Document<'_> {
                 if let Some(comp) = &r.compression {
                     writeln!(w, "{}", safe_text(&comp.describe_in(lang)))?;
                 }
+                if let Some(items) = &r.salvage {
+                    writeln!(w, "{}", lang.text("salvage.partial"))?;
+                    for item in items {
+                        writeln!(
+                            w,
+                            "{}",
+                            lang.format(
+                                "salvage.row",
+                                &[
+                                    ("path", &safe_text(&item.path)),
+                                    ("reason", lang.text(item.reason))
+                                ]
+                            )
+                        )?;
+                    }
+                    return Ok(());
+                }
                 for name in &r.created_parents {
                     writeln!(w, "{}  {}", lang.text("cli.parents"), safe_text(name))?;
                 }
@@ -427,6 +448,8 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             output,
             group,
             plan,
+            salvage: rescue,
+            password_stdin,
             ..
         } => {
             if plan {
@@ -435,6 +458,15 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 return Ok(extra(serde_json::json!(info)));
             }
             let output = output.ok_or_else(|| Error::option("repair.destination"))?;
+            if rescue {
+                let pass = password(password_stdin)?;
+                return Ok(written(salvage(
+                    &archive,
+                    &output,
+                    pass.as_ref().map(|s| s.as_str()),
+                    c,
+                )?));
+            }
             Ok(written(rar::repair_with(
                 &archive, &output, group, None, c,
             )?))

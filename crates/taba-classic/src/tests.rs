@@ -211,6 +211,10 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Open {
                     ui.prefs.last = ui.last_open.clone();
                 }
+                if cmd == Salvage {
+                    focus(&mut ui, "受损.rar");
+                    assert!(ui.reason(Salvage).is_none());
+                }
                 if cmd == Repair {
                     focus(&mut ui, "受损.rar");
                     assert!(ui.reason(Repair).is_some());
@@ -219,7 +223,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
-                    Repair => fields(&ui, &["output"]),
+                    Repair | Salvage => fields(&ui, &["output"]),
                     Open => fields(
                         &ui,
                         if terminal {

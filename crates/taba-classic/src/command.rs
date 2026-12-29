@@ -51,6 +51,7 @@ commands! {
     Range,2,"",[];
     Filter,2,"",[];
     Unfilter,2,"",[];
+    Salvage,2,"Alt+S",["alt-s"];
     Settings,3,"",[];
     Layout,3,"",[];
     Reset,3,"",[];
@@ -165,8 +166,8 @@ impl Ui {
                 .filter(|&cmd| cmd.menu() == n && (self.terminal || cmd != Mouse))
                 .collect(),
             Menu::Context => [
-                Enter, Extract, Add, Test, Repair, Preview, Delete, Find, Info, Locate, Select,
-                Anchor, Range, All, Clear, Invert,
+                Enter, Extract, Add, Test, Repair, Salvage, Preview, Delete, Find, Info, Locate,
+                Select, Anchor, Range, All, Clear, Invert,
             ]
             .into_iter()
             .filter(|&cmd| self.reason(cmd).is_none())
@@ -269,11 +270,22 @@ impl Ui {
             return Some(self.language().diagnostic(reason));
         }
         if self.job.is_some()
-            && matches!(cmd, Add | Extract | Delete | Test | Repair | Preview | Info)
+            && matches!(
+                cmd,
+                Add | Extract | Delete | Test | Repair | Salvage | Preview | Info
+            )
         {
             return Some(self.language().text("error.busy").into());
         }
         match cmd {
+            Salvage
+                if archive
+                    || !b
+                        .package_row()
+                        .is_some_and(|r| matches!(r.archive, Some(Format::Rar | Format::Rar5))) =>
+            {
+                Some("salvage.rar")
+            }
             Repair if self.repair_source().is_none() => Some("error.rar"),
             Repair if self.rar_pending.is_some() => Some("error.probe"),
             Repair

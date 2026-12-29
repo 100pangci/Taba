@@ -117,6 +117,7 @@ impl Editor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    Rescue,
     SavePreset,
     Advanced,
     Apply,
@@ -167,6 +168,7 @@ impl Button {
     }
     pub fn label_id(self) -> &'static str {
         match self {
+            Self::Rescue => "cmd.Salvage",
             Self::SavePreset => "button.save",
             Self::Advanced => "button.advanced",
             Self::Apply => "button.apply",
@@ -324,6 +326,7 @@ impl Field {
     }
 }
 pub enum Sheet {
+    Salvage(PathBuf),
     Repair(PathBuf),
     Message,
     Help,
@@ -518,6 +521,26 @@ pub struct Dialog {
     pub reveal_until: Option<Instant>,
 }
 impl Dialog {
+    pub(crate) fn salvage(source: PathBuf, binding: Binding) -> Self {
+        let target = source.with_extension("salvaged");
+        let mut d = Dialog::named(
+            Sheet::Salvage(source.clone()),
+            "salvage.title",
+            &[Button::Ok, Button::Close],
+        );
+        d.message(Message::new(
+            "display.source",
+            [("path", Argument::Raw(source.display().to_string()))],
+        ));
+        d.message(Message::text("salvage.prompt"));
+        d.fields = vec![Field::text(
+            "output",
+            "salvage.dest",
+            target.display().to_string(),
+        )];
+        d.binding = binding;
+        d
+    }
     pub(crate) fn recovery_hint(&mut self, hint: Result<RecoveryHint>) {
         self.lines.truncate(1);
         self.messages.retain(|(index, _)| *index == 0);

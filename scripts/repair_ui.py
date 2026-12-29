@@ -64,3 +64,45 @@ def prepare_recovery(work, evidence):
         return proof
 
     return verify
+
+
+def prepare_partial(work, evidence, multi):
+    import os
+    import shutil
+    root = work.parent
+    files = ['a.txt', 'b.txt', 'c.txt']
+    for n, name in enumerate(files):
+        (root / name).write_bytes(bytes([n + 1]) * 50000)
+    options = ['-rv2', '-v64k'] if multi else []
+    subprocess.run(['rar', 'a', '-cfg-', '-idq', '-m0', '-ds', *options, '--', 'set.rar', *files],
+                   cwd=root, env=dict(os.environ, HOME=str(root)), input=b'', capture_output=True,
+                   timeout=30, check=True)
+    if multi:
+        for name in ('set.part2.rar', 'set.part1.rev', 'set.part2.rev'):
+            shutil.copyfile(root / name, work / name)
+        output = work / 'set.recovered'
+        expected = {p.name: p.read_bytes() for p in root.glob('set.part*.rar')}
+        assert len(expected) == 3
+        entry = 'set.part1.rev'
+    else:
+        data = bytearray((root / 'set.rar').read_bytes())
+        data[data.index(bytes([2]) * 1024) + 1024] ^= 1
+        entry = 'damaged.rar'
+        (work / entry).write_bytes(data)
+        output = work / 'damaged.salvaged'
+        expected = {p.name: p.read_bytes() for p in root.glob('[ac].txt')}
+        assert len(expected) == 2
+
+    before = {p.name: p.read_bytes() for p in work.iterdir()}
+
+    def verify(cancel):
+        assert all((work / name).read_bytes() == data for name, data in before.items())
+        assert {p.name for p in work.iterdir()} == set(before) | (set() if cancel else {output.name})
+        if cancel:
+            return
+        assert {p.name: p.read_bytes() for p in output.iterdir()} == expected
+        proof = dict(preserved=True, cancelled_first=True, verified_sha256=sorted(
+            hashlib.sha256(data).hexdigest() for data in expected.values()))
+        (evidence / 'checked.json').write_text(json.dumps(proof) + '\n')
+        return proof
+    return entry, output, verify

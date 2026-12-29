@@ -21,3 +21,11 @@ taba repair set.part03.rar --group --output recovered
 ## 可复验样本
 
 运行 `python3 -I scripts/verify_repair.py /path/to/taba` 和 `python3 -I scripts/verify_recovery.py /path/to/taba`。后者以安装的 rar 生成 12 个数据卷和 3 个恢复卷，逐卷比较 SHA-256，再实际提取、比对内容。传入第三个命令参数作为[固定版本的 rarfile 测试文件目录](https://github.com/markokr/rarfile/tree/d2f7df6fc843dae356fd6b0a85971dc36fd6e757/test/files)，还会核对脚本中固定的六个摘要，并为 `rar3-old` 和 `rar3-vols` 两组生成真实恢复卷。未传入该目录时输出没有 `rar3` 字段。
+
+## 抢救可读文件
+
+在磁盘上选中 RAR 数据卷或单卷 RAR，使用工具菜单或右键的「抢救可读文件」，也可以按 Alt+S。修复失败后可在原表单主动转入抢救。脚本使用 `taba repair damaged.rar --salvage --output readable --json`。加密包可用 `--password-stdin` 向内置解码器供密，不向外部 RAR 传参。
+
+这个命令只读首卷起的连续部分。缺首卷或连清单也无法解析时会报错。只放行普通文件，逐个检查安全相对路径、名称冲突、准确大小、解码结果及整份文件的 CRC，再计算 SHA-256。目录按已通过的文件建立。跨卷残片、缺少有效 CRC 的文件、链接和重名项不会交付。加密 RAR5 可能不给出可独立验证的 CRC。
+
+抢救返回部分成功（退出码 4），不会把原包标为已修复。JSON 的 `data.salvage` 给出已识别的条目索引、路径、状态、原因 ID 和成功项摘要。状态包括 `verified`、`failed`、`skipped` 和 `unverified`。没有成功项就不创建结果目录。已有目标、取消、口令错误或源变化会中止操作。用 `scripts/verify_salvage.py` 以及两套界面脚本的 `salvage`、`recovery-multiple` 场景复验。

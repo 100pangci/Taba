@@ -1,3 +1,4 @@
+use crate::SalvageItem;
 use serde::{Deserialize, Serialize};
 use std::{
     fmt, io,
@@ -197,6 +198,8 @@ pub struct Report {
     pub failed: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compression: Option<Compression>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub salvage: Option<Vec<SalvageItem>>,
 }
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -206,7 +209,10 @@ impl Report {
         !self.completed.is_empty() || !self.created_parents.is_empty()
     }
     pub fn is_partial(&self) -> bool {
-        self.warnings != 0 || !self.skipped.is_empty() || !self.failed.is_empty()
+        self.salvage.is_some()
+            || self.warnings != 0
+            || !self.skipped.is_empty()
+            || !self.failed.is_empty()
     }
 }
 #[derive(Clone, Debug, Serialize)]

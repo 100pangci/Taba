@@ -1,7 +1,6 @@
 //! 7-Zip never chooses a destination. It receives numbered staging files and exact indices.
 use crate::*;
 use std::{
-    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -165,6 +164,8 @@ pub(crate) enum Mode {
     Test,
     Create,
     Retain,
+    SalvageList,
+    SalvageExtract,
 }
 pub(crate) struct Run<'a> {
     pub mode: Mode,
@@ -264,12 +265,24 @@ fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
     }
 }
 pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive> {
+    list_with(path, password, c, false)
+}
+pub(crate) fn list_with(
+    path: &Path,
+    password: Option<&str>,
+    c: &Control,
+    salvage: bool,
+) -> Result<Archive> {
     let path = normal(path)?;
     if existing(&path)?.is_none() {
         return Err(Error::msg(Code::NotFound, "engine.missing").at(path));
     }
     c.begin("stage.check", None)?;
-    let parts = volumes(&path, c)?;
+    let parts = if salvage {
+        crate::rar_group::group_with(&path, c, true)?.unwrap_or_else(|| vec![path.clone()])
+    } else {
+        volumes(&path, c)?
+    };
     let path = parts[0].clone();
     let stamps = parts
         .iter()
@@ -281,7 +294,7 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
     c.begin("stage.index", None)?;
     // TAR's ustar marker is at byte 257, unlike the other short signatures.
     let mut signature = [0u8; 512];
-    let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
+    let mut source = open_snapshot(&path, &stamps[0])?;
     let read = source.read(&mut signature)?;
     let mut candidate = Format::detect(&signature[..read]);
     if candidate.is_none() && signature.starts_with(b"MZ") {
@@ -326,6 +339,9 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
             return Err(Error::msg(Code::Unsupported, "engine.signature").at(&path));
         }
     };
+    if salvage && !matches!(format, Format::Rar | Format::Rar5) {
+        return Err(Error::msg(Code::Unsupported, "salvage.rar"));
+    }
     // The engine file can be replaced by the user. Ask it before the call so
     // a missing handler is named instead of a generic failure.
     if !engine_support().installed {
@@ -340,7 +356,11 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         .at(&path));
     }
     let mut index = Run {
-        mode: Mode::List,
+        mode: if salvage {
+            Mode::SalvageList
+        } else {
+            Mode::List
+        },
         format,
         parts: &parts,
         stamps: &stamps,
@@ -369,11 +389,11 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         warnings: index.warnings,
         metadata_lock: index.metadata_lock,
     };
-    arc.check_source()?;
+    arc.check_source_with(c)?;
     crate::compound::open(arc, c)
 }
 pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()> {
-    archive.check_source()?;
+    archive.check_source_with(c)?;
     c.begin("form.test", None)?;
     Run {
         mode: Mode::Test,
@@ -388,7 +408,7 @@ pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()
         settings: None,
     }
     .execute(c)?;
-    archive.check_source()
+    archive.check_source_with(c)
 }
 #[cfg(windows)]
 mod win {
@@ -513,7 +533,7 @@ mod win {
                 if k == 8 {
                     v.headers = true;
                 } else if k == 9 {
-                    v.warnings = n;
+                    v.warnings |= n;
                 } else {
                     v.metadata_lock = true
                 }
@@ -642,7 +662,7 @@ mod win {
             .items
             .iter()
             .map(|i| {
-                let file = if job.mode == Mode::Extract {
+                let file = if matches!(job.mode, Mode::Extract | Mode::SalvageExtract) {
                     output_path(&i.disk)?
                 } else {
                     disk(&i.disk)
@@ -853,7 +873,7 @@ mod unix {
                 if k == 8 {
                     v.headers = true;
                 } else if k == 9 {
-                    v.warnings = n;
+                    v.warnings |= n;
                 } else {
                     v.metadata_lock = true
                 }
@@ -978,7 +998,7 @@ mod unix {
             .items
             .iter()
             .map(|i| {
-                let file = if job.mode == Mode::Extract {
+                let file = if matches!(job.mode, Mode::Extract | Mode::SalvageExtract) {
                     output_path(&i.disk)?
                 } else {
                     disk(&i.disk)
