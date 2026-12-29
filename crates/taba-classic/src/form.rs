@@ -430,6 +430,9 @@ pub(crate) enum Argument {
     Error(Box<Error>),
     Series(Vec<Message>, &'static str),
     Compression(Box<Compression>),
+    Collision(CollisionInfo),
+    WorkerStage(String),
+    WorkerError(String),
     Text(&'static str),
     Count(&'static str, usize),
 }
@@ -479,6 +482,13 @@ impl Message {
                 let text = match value {
                     Argument::Raw(s) => std::borrow::Cow::Borrowed(s.as_str()),
                     Argument::Error(e) => std::borrow::Cow::Owned(lang.diagnostic(e)),
+                    Argument::WorkerStage(stage) => {
+                        std::borrow::Cow::Borrowed(lang.history_label(stage))
+                    }
+                    Argument::WorkerError(err) => {
+                        std::borrow::Cow::Owned(lang.history_diagnostic(err))
+                    }
+                    Argument::Collision(info) => std::borrow::Cow::Owned(info.render(lang)),
                     Argument::Compression(c) => std::borrow::Cow::Owned(c.describe_in(lang)),
                     Argument::Series(parts, separator) => std::borrow::Cow::Owned(
                         parts
@@ -647,6 +657,16 @@ impl Dialog {
             self.lines.push(base);
         }
     }
+    pub(crate) fn set_message(&mut self, row: usize, message: Message) {
+        self.lines[row] = message.render(Language::Chinese);
+        match self
+            .messages
+            .binary_search_by_key(&row, |(index, _)| *index)
+        {
+            Ok(i) => self.messages[i].1 = message,
+            Err(i) => self.messages.insert(i, (row, message)),
+        }
+    }
     pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
         self.messages
             .binary_search_by_key(&row, |(i, _)| *i)
@@ -668,9 +688,6 @@ impl Dialog {
         let mut dialog = Self::new(sheet, Language::Chinese.text(id), buttons);
         dialog.title_message = Some(Message::new(id, []));
         dialog
-    }
-    pub(crate) fn has_title(&self, id: &str) -> bool {
-        self.title_message.as_ref().is_some_and(|m| m.key == id)
     }
     pub fn new(sheet: Sheet, title: impl Into<String>, buttons: &[Button]) -> Self {
         Self {

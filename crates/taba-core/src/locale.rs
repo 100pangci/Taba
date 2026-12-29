@@ -78,8 +78,8 @@ fn platform_locale() -> String {
 fn platform_locale() -> String {
     String::new()
 }
-// Only labels serialized by previous workers or retained in pre-ID
-// task history. New display code must pass an explicit ID.
+// Only v1 job state and historical worker diagnostics carry plain labels.
+// Foreground messages and in-memory task records always use explicit IDs.
 static HISTORY_LABELS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
     [
         "cmd.Add",
@@ -227,7 +227,7 @@ impl Language {
     pub fn text(self, id: &str) -> &str {
         lookup(self.catalog(), id)
     }
-    /// For the phase and title columns of pre-ID task records only.
+    /// For v1 worker stage and phase columns only.
     pub fn history_label(self, source: &str) -> &str {
         if self != Self::Chinese
             && let Some(id) = HISTORY_LABELS.get(source)
@@ -258,6 +258,12 @@ impl Language {
     /// Read the fixed portions of pre-existing diagnostics at presentation
     /// time. Preserve paths, engine output, JSON and stored job records.
     pub fn history_diagnostic(self, message: &str) -> String {
+        // The v1 worker writes error codes without a prefix. Restrict lookup
+        // to that namespace, never interpret a path or a message key.
+        let code = format!("code.{message}");
+        if ZH.contains_key(&code) {
+            return self.text(&code).to_owned();
+        }
         if self == Self::Chinese {
             return message.to_owned();
         }
@@ -360,16 +366,10 @@ impl Language {
         if self == Self::Chinese {
             return e.to_string();
         }
-        let mut text = if let Some(info) = &e.diagnostic {
-            let original = info.render(Self::Chinese);
-            if let Some(extra) = e.message.strip_prefix(&original) {
-                info.render(self) + extra
-            } else {
-                e.message.clone()
-            }
-        } else {
-            e.message.clone()
-        };
+        let mut text = e
+            .diagnostic
+            .as_ref()
+            .map_or_else(|| e.message.clone(), |info| info.render(self));
         if let Some(path) = &e.path {
             text.push_str(" · ");
             text.push_str(path);
@@ -421,6 +421,15 @@ fn registration_round_trips_and_partial_catalog_falls_back_per_message() {
 #[test]
 fn diagnostic_templates_keep_opaque_data_and_protocol_values() {
     use Language::*;
+    assert_eq!(
+        English.history_diagnostic("Cancelled"),
+        English.text("code.Cancelled")
+    );
+    assert_eq!(
+        Chinese.history_diagnostic("Cancelled"),
+        Chinese.text("code.Cancelled")
+    );
+    assert_eq!(English.history_diagnostic("cmd.Add"), "cmd.Add");
     let cases = [
         (
             "扩展名应为 .zip，请修改文件名",

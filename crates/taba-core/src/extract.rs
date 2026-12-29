@@ -450,21 +450,19 @@ fn conflict_detail(
     dir: bool,
 ) -> Collision {
     let describe = |is_dir: bool, n: Option<u64>, t: Option<u64>| {
-        format!(
-            "{}  {}",
-            if is_dir {
-                "文件夹".into()
-            } else {
-                n.map(size).unwrap_or("–".into())
-            },
-            t.map(timestamp).unwrap_or("–".into())
-        )
+        let time = t.map(timestamp).unwrap_or_else(|| "–".into());
+        if is_dir {
+            CollisionInfo::Folder(time)
+        } else {
+            let bytes = n.map(size).unwrap_or_else(|| "–".into());
+            CollisionInfo::Text(format!("{bytes}  {time}"))
+        }
     };
     Collision {
         path: path.display().to_string(),
         source: format!(
             "{} » /{}",
-            archive.path.display(),
+            archive.logical_name(),
             e.map_or(rel, |e| e.path.as_str())
         ),
         incoming: describe(dir, e.and_then(|v| v.size), e.and_then(|v| v.modified)),

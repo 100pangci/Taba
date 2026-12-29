@@ -168,11 +168,7 @@ pub fn run(path: &Path) -> io::Result<()> {
         taba_core::with_archive_cleanup(|| with_restore(|restore| session(path, restore)))
     });
     std::panic::set_hook(previous);
-    result.unwrap_or_else(|_| {
-        Err(io::Error::other(
-            "终端会话异常，已请求恢复原模式。请检查未完成任务。",
-        ))
-    })
+    result.unwrap_or_else(|_| Err(io::Error::other(crate::cli::help_text("usage.session"))))
 }
 fn with_restore(run: impl FnOnce(&Restore) -> io::Result<()>) -> io::Result<()> {
     let restore = Restore::new();
@@ -199,7 +195,7 @@ fn session(path: &Path, restore: &Restore) -> io::Result<()> {
             // Ui::drop wakes paused / waiting jobs and joins each worker.
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "终端已断开，已请求停止未结束的任务",
+                ui.language().text("usage.disconnect"),
             ));
         }
         if mouse != ui.mouse {
@@ -254,7 +250,7 @@ fn session(path: &Path, restore: &Restore) -> io::Result<()> {
         let next = match reader.events.recv_timeout(wait) {
             Ok(result) => Some(result?),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-            Err(_) => return Err(io::Error::other("终端输入已关闭")),
+            Err(_) => return Err(io::Error::other(ui.language().text("usage.closed"))),
         };
         if let Some(e) = next {
             if matches!(e, event::Event::Resize(..)) {

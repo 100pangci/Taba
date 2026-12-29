@@ -121,6 +121,11 @@ def check():
             assert not re.search(r'(?:about|after_help|help)\s*=\s*"[^"]*[一-龥]', rust), path
         if path.name == "scene.rs":
             assert "lang.label(" not in rust and "lang.detail(" not in rust
+            assert "localized_record(" not in rust
+        if path.name not in {"queue_ui.rs", "form.rs", "locale.rs"}:
+            assert not re.search(r'\.history_(?:label|diagnostic)\(', rust), path
+        if path.name == "jobs.rs":
+            assert "render(Language::Chinese)" not in rust
         assert not set(refs) - labels.keys(), (path.name, set(refs) - labels.keys())
     source = (CLASSIC / "src/palette.rs").read_text(encoding="utf8")
     roles = set(re.findall(r"\w+", re.search(r"palette!\((.*?)\);", source, re.S)[1]))

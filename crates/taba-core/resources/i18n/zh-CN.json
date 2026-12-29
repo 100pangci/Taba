@@ -1226,5 +1226,8 @@
   "transfer.progress": "准备传输 · {stage} · {bytes} · Esc 取消 · F8 详情",
   "error.retained_after": "{error} · 有待核对的暂存文件，已保留目录 {path}",
   "edit.writer": "编辑器仍在写入，或当前文件系统无法锁定副本。请先停止编辑。修改已保留。",
-  "edit.open_readonly": "已打开私有明文副本，原包只读。Ctrl+E 另存或清理"
+  "edit.open_readonly": "已打开私有明文副本，原包只读。Ctrl+E 另存或清理",
+  "task.history": "#{id}  {title}    {seconds}s",
+  "task.folder_time": "文件夹  {time}",
+  "task.file_info": "      {description}"
 }

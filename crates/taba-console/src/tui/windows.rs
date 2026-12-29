@@ -124,7 +124,10 @@ impl Reader {
                 return Err(io::Error::last_os_error());
             }
             if count == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "终端已断开"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    crate::cli::help_text("usage.disconnected"),
+                ));
             }
             for r in &rows[..count as usize] {
                 match r.EventType as u32 {

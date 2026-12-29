@@ -1272,8 +1272,8 @@ impl Scene {
             } else if matches!(d.sheet, Sheet::Delete { .. }) {
                 d.translated(i, lang).unwrap_or_else(|| s.clone())
             } else if directory || records {
-                let text = if records && lang != Language::Chinese {
-                    localized_record(lang, s)
+                let text = if records {
+                    localized_line(lang, d, i, s)
                 } else if matches!(&d.sheet, Sheet::Directory { dir, .. } if dir.as_os_str().is_empty())
                 {
                     lang.text(s).to_owned()
@@ -1764,23 +1764,5 @@ pub(crate) fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> S
     if let Some(translated) = d.translated(i, lang) {
         return translated;
     }
-    if d.has_title("form.task") && i == 0 {
-        return localized_record(lang, s);
-    }
     s.to_owned()
-}
-
-fn localized_record(lang: Language, line: &str) -> String {
-    if let Some((id, rest)) = line.split_once("  ")
-        && id.starts_with('#')
-        && let Some((title, tail)) = rest.split_once("    ")
-    {
-        let title = title
-            .split(" · ")
-            .map(|part| lang.history_label(part))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        return format!("{id}  {title}    {tail}");
-    }
-    line.to_owned()
 }

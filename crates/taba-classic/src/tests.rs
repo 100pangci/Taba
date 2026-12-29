@@ -1179,7 +1179,7 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
             .history
             .iter()
             .flatten()
-            .cloned()
+            .map(|m| m.render(Language::Chinese))
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!history.contains(secret.as_str()));
@@ -1385,7 +1385,10 @@ fn search_task_is_inspectable_and_cancellation_discards_queued_results() {
                 }
                 let id = format!("#{} ", result.id);
                 assert_eq!(
-                    ui.history.iter().filter(|v| v[0].starts_with(&id)).count(),
+                    ui.history
+                        .iter()
+                        .filter(|v| v[0].render(Language::Chinese).starts_with(&id))
+                        .count(),
                     1
                 );
             }
@@ -1621,7 +1624,10 @@ fn cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation() {
         assert_eq!(ui.dialogs.last().unwrap().title, "删除 · 已取消");
         let id = format!("#{} ", c.snapshot().id);
         assert_eq!(
-            ui.history.iter().filter(|h| h[0].starts_with(&id)).count(),
+            ui.history
+                .iter()
+                .filter(|h| h[0].render(Language::Chinese).starts_with(&id))
+                .count(),
             1
         );
         keys(&mut ui, "enter delete");
@@ -1633,7 +1639,10 @@ fn cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation() {
         keys(&mut ui, "tab enter enter escape");
         assert_eq!(c.snapshot().phase, Phase::Cancelled);
         assert_eq!(
-            ui.history.iter().filter(|h| h[0].starts_with(&id)).count(),
+            ui.history
+                .iter()
+                .filter(|h| h[0].render(Language::Chinese).starts_with(&id))
+                .count(),
             1
         );
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -1649,7 +1658,10 @@ fn cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation() {
         settle(&mut ui);
         assert_eq!(c.snapshot().phase, Phase::Completed);
         assert_eq!(
-            ui.history.iter().filter(|h| h[0].starts_with(&id)).count(),
+            ui.history
+                .iter()
+                .filter(|h| h[0].render(Language::Chinese).starts_with(&id))
+                .count(),
             1
         );
         assert_eq!(ui.browser.count(), 2);
@@ -1669,7 +1681,7 @@ fn task_history_scrolls_to_the_same_entry_and_retains_full_details() {
             ui.key("enter", false);
         }
         assert_eq!(ui.history.len(), 20);
-        let old = ui.history[0][0].clone();
+        let old = ui.history[0][0].render(Language::Chinese);
         for mouse in [true, false] {
             menu(&mut ui, Cmd::Tasks, mouse);
             let s = frame(&mut ui);
@@ -1844,7 +1856,10 @@ fn exiting_while_waiting_for_password_or_review_finishes_only_once() {
             assert!(ui.exit);
             assert_eq!(c.snapshot().phase, Phase::Cancelled);
             assert_eq!(
-                ui.history.iter().filter(|v| v[0].starts_with(&id)).count(),
+                ui.history
+                    .iter()
+                    .filter(|v| v[0].render(Language::Chinese).starts_with(&id))
+                    .count(),
                 1
             );
             let mut ui = x64(root.path(), terminal);
@@ -3267,6 +3282,13 @@ fn translating_live_dialogs_keeps_data_and_requested_archive_actions() {
         keys(&mut ui, "escape escape");
         assert_eq!(ui.browser.pos.marked.len(), 1);
         let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &[Button::Close]);
+        d.message(Message::new(
+            "task.file_info",
+            [(
+                "description",
+                Argument::Collision(CollisionInfo::Folder("–".into())),
+            )],
+        ));
         for path in ["删除", "资料  ·  添加/{count}"] {
             d.message(Message::new(
                 "task.existing",
@@ -3276,6 +3298,11 @@ fn translating_live_dialogs_keeps_data_and_requested_archive_actions() {
         ui.push(d);
         ui.prefs.language = Language::English;
         let conflict = visible(&mut ui);
+        assert!(conflict.contains("Folder  –"));
+        assert_eq!(
+            CollisionInfo::Text("文件夹  –".into()).render(Language::English),
+            "文件夹  –"
+        );
         assert!(
             conflict.contains("Existing  删除") && conflict.contains("资料  ·  添加/{count}"),
             "{conflict}"
@@ -3972,5 +3999,41 @@ fn append_preview_uses_the_immutable_plan_and_can_reach_its_final_target() {
         assert!(text.contains(&last), "{last} in {text}");
         keys(&mut ui, "escape");
         assert!(ui.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn task_records_keep_ids_and_do_not_interpret_literals_after_language_switch() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(dir.path(), terminal);
+        let query = "刷新 · 取消 {count} 目标空间不足 (条目 #41)";
+        ui.execute(Cmd::Find);
+        ui.editor().unwrap().insert(query);
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        ui.execute(Cmd::Tasks);
+        ui.press(Button::Details);
+        let record = ui.dialogs.last().unwrap();
+        let render = |lang| {
+            record
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, text)| localized_line(lang, record, i, text))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let en = render(Language::English);
+        assert!(
+            en.contains("Find · Completed") && en.contains("0 folders") && en.contains("0 files"),
+            "{en}"
+        );
+        assert!(en.contains(query) && en.contains("Find “") && !en.contains("文件夹"));
+        let zh = render(Language::Chinese);
+        assert!(zh.contains("查找 · 完成") && zh.contains(query));
+        ui.prefs.language = Language::English;
+        ui.press(Button::Copy);
+        assert_eq!(ui.clipboard.as_deref(), Some(en.as_str()));
     }
 }

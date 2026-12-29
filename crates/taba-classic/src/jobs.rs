@@ -10,9 +10,6 @@ pub(super) struct Navigation {
     last_draw: Instant,
 }
 impl Navigation {
-    fn label(&self) -> &'static str {
-        Language::Chinese.text(self.label_id())
-    }
     fn label_id(&self) -> &'static str {
         if self.loc.filter.is_some() {
             "cmd.Find"
@@ -20,17 +17,20 @@ impl Navigation {
             "nav.open"
         }
     }
-    fn object(&self) -> String {
-        self.localized_object(Language::Chinese)
-    }
-    fn localized_object(&self, lang: Language) -> String {
+    fn object(&self) -> Message {
         let p = &self.loc.place;
         let address = p.address(!p.base.is_empty());
-        self.loc
-            .filter
-            .as_ref()
-            .map(|f| lang.format("archive.paths", &[("path", &address), ("query", &f.query)]))
-            .unwrap_or(address)
+        if let Some(f) = &self.loc.filter {
+            Message::new(
+                "archive.paths",
+                [
+                    ("path", Argument::Raw(address)),
+                    ("query", Argument::Raw(f.query.clone())),
+                ],
+            )
+        } else {
+            Message::raw(address)
+        }
     }
 }
 pub(super) enum Operation {
@@ -51,9 +51,6 @@ pub(super) enum Operation {
     Batch(batch::BatchPlans),
 }
 impl Operation {
-    pub fn label(&self) -> &'static str {
-        Language::Chinese.text(self.label_id())
-    }
     fn label_id(&self) -> &'static str {
         match self {
             Self::Document(action) => action.label(),
@@ -72,32 +69,32 @@ impl Operation {
             Self::Batch(_) => "task.batch",
         }
     }
-    pub fn object(&self) -> String {
-        self.localized_object(Language::Chinese)
-    }
-    fn localized_object(&self, lang: Language) -> String {
+    fn object(&self) -> Message {
         match self {
-            Self::Document(action) => action.object(),
-            Self::Transfer(action) => action.object(),
-            Self::ExportFiles(_, p) => p.display().to_string(),
-            Self::Enqueue(op) => op.localized_object(lang),
-            Self::Create(p, s, _) => lang.format(
+            Self::Document(action) => Message::raw(action.object()),
+            Self::Transfer(action) => Message::raw(action.object()),
+            Self::ExportFiles(_, p) | Self::PreviewDisk(p) | Self::Read(p, _) => {
+                Message::raw(p.display().to_string())
+            }
+            Self::Enqueue(op) => op.object(),
+            Self::Create(p, sources, _) => Message::new(
                 "task.create",
-                &[
-                    ("sources", &lang.count("sources", s.len())),
-                    ("path", &p.display().to_string()),
+                [
+                    ("sources", Argument::Count("sources", sources.len())),
+                    ("path", Argument::Raw(p.display().to_string())),
                 ],
             ),
-            Self::InspectDeletion(a, _) | Self::Delete(a, _) => a.logical_name(),
-            Self::PreviewDisk(p) => p.display().to_string(),
-            Self::PreviewEntry(_, id) => id.clone(),
-            Self::Read(p, _) => p.display().to_string(),
-            Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
-                format!("{} → {}", src.display(), dst.display())
+            Self::InspectDeletion(a, _) | Self::Delete(a, _) | Self::Test(a) => {
+                Message::raw(a.logical_name())
             }
-            Self::Test(a) => a.logical_name(),
-            Self::Extract(a, r) => format!("{} → {}", a.logical_name(), r.dest.display()),
-            Self::Batch(plans) => lang.count("archives", plans.infos().len()),
+            Self::PreviewEntry(_, id) => Message::raw(id.clone()),
+            Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
+                Message::raw(format!("{} → {}", src.display(), dst.display()))
+            }
+            Self::Extract(a, r) => {
+                Message::raw(format!("{} → {}", a.logical_name(), r.dest.display()))
+            }
+            Self::Batch(plans) => Message::value(Argument::Count("archives", plans.infos().len())),
         }
     }
     fn details(&self, lang: Language) -> Vec<String> {
@@ -424,27 +421,44 @@ fn report_lines(r: &Report) -> Vec<Message> {
     lines.extend(r.completed.iter().map(|s| Message::raw(format!("✓  {s}"))));
     lines
 }
+fn status(action: &'static str, phase: &'static str) -> Message {
+    Message::new(
+        "display.status",
+        [
+            ("action", Argument::Text(action)),
+            ("phase", Argument::Text(phase)),
+        ],
+    )
+}
+
 impl Ui {
-    fn record(&mut self, control: &Control, title: &str, lines: &[String]) {
+    fn record(&mut self, control: &Control, title: Message, lines: &[Message]) {
         let p = control.snapshot();
-        let mut history = vec![format!(
-            "#{}  {title}    {:.1}s",
-            p.id,
-            p.elapsed.as_secs_f64()
-        )];
-        history.extend(lines.iter().cloned());
+        let mut history = Vec::with_capacity(1 + lines.len());
+        history.push(Message::new(
+            "task.history",
+            [
+                ("id", Argument::Raw(p.id.to_string())),
+                ("title", Argument::Series(vec![title], "")),
+                (
+                    "seconds",
+                    Argument::Raw(format!("{:.1}", p.elapsed.as_secs_f64())),
+                ),
+            ],
+        ));
+        history.extend_from_slice(lines);
         if self.history.len() >= 20 {
             self.history.remove(0);
         }
         self.history.push(history);
     }
-    pub(super) fn cancel_form(&mut self, control: &Control, path: &Path, label: &str) {
+    pub(super) fn cancel_form(&mut self, control: &Control, path: &Path, label: &'static str) {
         control.cancel();
         control.finish(Phase::Cancelled);
         self.record(
             control,
-            &format!("{label} · 已取消"),
-            &[path.display().to_string()],
+            status(label, "phase.stopped"),
+            &[Message::raw(path.display().to_string())],
         );
     }
     /// After a failed or cancelled first open, the containing folder is a
@@ -494,7 +508,7 @@ impl Ui {
             if waiting || n.loc.filter.is_some() || n.observed {
                 self.record(
                     &n.control,
-                    &format!("{} · 已取消", n.label()),
+                    status(n.label_id(), "phase.stopped"),
                     &[n.object()],
                 );
             }
@@ -512,7 +526,7 @@ impl Ui {
             j.control.finish(Phase::Cancelled);
             self.record(
                 &j.control,
-                &format!("{} · 已取消", j.op.label()),
+                status(j.op.label_id(), "phase.stopped"),
                 &[j.op.object()],
             );
             self.dialogs
@@ -766,35 +780,25 @@ impl Ui {
         if review {
             self.end_waits();
         }
-        let mut lines = vec![match j.op.as_ref() {
-            Operation::Create(path, sources, _) => Message::new(
-                "task.create",
-                [
-                    ("sources", Argument::Count("sources", sources.len())),
-                    ("path", Argument::Raw(path.display().to_string())),
-                ],
-            ),
-            Operation::Batch(plans) => {
-                Message::value(Argument::Count("archives", plans.infos().len()))
-            }
-            _ => Message::raw(j.op.object()),
-        }];
-        let history = |lines: &[Message]| {
-            lines
-                .iter()
-                .map(|m| m.render(Language::Chinese))
-                .collect::<Vec<_>>()
-        };
+        let mut lines = vec![j.op.object()];
         match res {
             Ok(Outcome::Transfer(event)) => {
                 j.control.finish(phase);
-                self.record(&j.control, j.op.label(), &history(&lines));
+                self.record(
+                    &j.control,
+                    status(j.op.label_id(), phase.label_id()),
+                    &lines,
+                );
                 self.transfer_event(*event);
                 return;
             }
             Ok(Outcome::Document(event)) => {
                 j.control.finish(phase);
-                self.record(&j.control, j.op.label(), &history(&lines));
+                self.record(
+                    &j.control,
+                    status(j.op.label_id(), phase.label_id()),
+                    &lines,
+                );
                 self.document_event(*event);
                 return;
             }
@@ -815,7 +819,7 @@ impl Ui {
             }
             Ok(Outcome::Text(v)) => {
                 j.control.finish(phase);
-                self.record(&j.control, "查看 · 完成", &history(&lines));
+                self.record(&j.control, status("cmd.Preview", "phase.done"), &lines);
                 self.display_preview(v);
                 return;
             }
@@ -828,7 +832,7 @@ impl Ui {
                     d.continuation = Some((j.control, pass));
                 } else {
                     j.control.finish(phase);
-                    self.record(&j.control, "信息 · 完成", &history(&lines));
+                    self.record(&j.control, status("cmd.Info", "phase.done"), &lines);
                 }
                 return;
             }
@@ -905,7 +909,11 @@ impl Ui {
                     if e.code == Code::Changed {
                         self.reset_rar();
                     }
-                    self.record(&j.control, j.op.label(), std::slice::from_ref(&form.error));
+                    self.record(
+                        &j.control,
+                        status(j.op.label_id(), phase.label_id()),
+                        &[Message::error(e)],
+                    );
                     let batch = matches!(form.sheet, Sheet::Batch { .. });
                     self.push(form);
                     if batch {
@@ -919,7 +927,11 @@ impl Ui {
                 {
                     j.control.finish(Phase::Failed);
                     lines.push(Message::error(e));
-                    self.record(&j.control, "添加 · 目标冲突", &history(&lines));
+                    self.record(
+                        &j.control,
+                        status("cmd.Add", "task.target_conflict"),
+                        &lines,
+                    );
                     self.message = self.language().format(
                         "display.status",
                         &[
@@ -952,19 +964,9 @@ impl Ui {
             }
         }
         j.control.finish(phase);
-        let title = Message::new(
-            "display.status",
-            [
-                ("action", Argument::Text(j.op.label_id())),
-                ("phase", Argument::Text(phase.label_id())),
-            ],
-        );
+        let title = status(j.op.label_id(), phase.label_id());
         self.message = title.render(self.language());
-        self.record(
-            &j.control,
-            &title.render(Language::Chinese),
-            &history(&lines),
-        );
+        self.record(&j.control, title.clone(), &lines);
         // A cancelled native copy or drag has no delivered data to review.
         // Return control to the list, keeping the cancellation in F8.
         if phase == Phase::Cancelled && matches!(&*j.op, Operation::Transfer(_)) {
@@ -1010,10 +1012,7 @@ impl Ui {
                     ("path", Argument::Raw(path.display().to_string())),
                 ],
             );
-            d.lines[*row] = msg.render(Language::Chinese);
-            if let Some((_, m)) = d.messages.iter_mut().find(|(i, _)| i == row) {
-                *m = msg;
-            }
+            d.set_message(*row, msg);
             d.backend_lookup = None;
             self.dirty = true;
         }
@@ -1076,13 +1075,19 @@ impl Ui {
                 match result {
                     Ok(view) => {
                         n.control.finish(Phase::Completed);
-                        let title = format!("{} · 完成", n.label());
-                        let summary = vec![
+                        let title = status(n.label_id(), "phase.done");
+                        let summary = [
                             n.object(),
-                            format!("{} 个文件夹    {} 个文件", view.dirs, view.files),
+                            Message::new(
+                                "display.list",
+                                [
+                                    ("folders", Argument::Count("folders", view.dirs)),
+                                    ("files", Argument::Count("files", view.files)),
+                                ],
+                            ),
                         ];
                         if n.loc.filter.is_some() || n.observed {
-                            self.record(&n.control, &title, &summary);
+                            self.record(&n.control, title.clone(), &summary);
                         }
                         let fallback = view.location.place.base != n.loc.place.base;
                         self.prefs.sort = view.sort;
@@ -1138,7 +1143,12 @@ impl Ui {
                             self.pop();
                         }
                         if details {
-                            self.tell(title, summary);
+                            let mut dialog = Dialog::new(Sheet::Message, "", &[Button::Ok]);
+                            dialog.title(title);
+                            for line in summary {
+                                dialog.message(line);
+                            }
+                            self.push(dialog);
                         }
                     }
                     Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword) => {
@@ -1151,8 +1161,8 @@ impl Ui {
                         if n.observed || n.loc.filter.is_some() {
                             self.record(
                                 &n.control,
-                                &format!("{} · 失败", n.label()),
-                                &[n.object(), e.to_string()],
+                                status(n.label_id(), "phase.error"),
+                                &[n.object(), Message::error(e.clone())],
                             );
                         }
                         self.recover_startup(&n.loc);
@@ -1163,7 +1173,7 @@ impl Ui {
         }
         if let Some(j) = &self.job {
             let p = j.control.snapshot();
-            if let Some(c) = &p.collision
+            if let Some(c) = p.collision
                 && !self
                     .dialogs
                     .iter()
@@ -1182,14 +1192,20 @@ impl Ui {
                 let mut d = Dialog::named(Sheet::Conflict, "form.collision", &buttons);
                 d.message(Message::new(
                     "task.existing",
-                    [("path", Argument::Raw(c.path.to_string()))],
+                    [("path", Argument::Raw(c.path))],
                 ));
-                d.lines.push(format!("      {}", c.existing));
+                d.message(Message::new(
+                    "task.file_info",
+                    [("description", Argument::Collision(c.existing))],
+                ));
                 d.message(Message::new(
                     "task.incoming",
-                    [("path", Argument::Raw(c.source.to_string()))],
+                    [("path", Argument::Raw(c.source))],
                 ));
-                d.lines.push(format!("      {}", c.incoming));
+                d.message(Message::new(
+                    "task.file_info",
+                    [("description", Argument::Collision(c.incoming))],
+                ));
                 d.message(Message::text(if c.type_mismatch {
                     "form.replace_type"
                 } else {
@@ -1228,10 +1244,10 @@ impl Ui {
             (
                 j.control.snapshot(),
                 j.op.label_id(),
-                j.op.localized_object(lang),
+                j.op.object().render(lang),
             )
         } else if let Some(n) = &self.nav {
-            (n.control.snapshot(), n.label_id(), n.localized_object(lang))
+            (n.control.snapshot(), n.label_id(), n.object().render(lang))
         } else {
             return vec![];
         };

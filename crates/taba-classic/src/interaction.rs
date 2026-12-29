@@ -711,8 +711,10 @@ impl Ui {
             for d in std::mem::take(&mut self.dialogs) {
                 if let Some((c, _)) = d.continuation {
                     match d.sheet {
-                        Sheet::Extract { arc, .. } => self.cancel_form(&c, &arc.path, "解压到"),
-                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc.path, "删除"),
+                        Sheet::Extract { arc, .. } => {
+                            self.cancel_form(&c, &arc.path, "cmd.Extract")
+                        }
+                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc.path, "cmd.Delete"),
                         _ => {
                             c.cancel();
                             c.finish(Phase::Cancelled);
@@ -788,12 +790,12 @@ impl Ui {
                 }
                 Sheet::Extract { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
-                        self.cancel_form(&control, &arc.path, "解压到")
+                        self.cancel_form(&control, &arc.path, "cmd.Extract")
                     }
                 }
                 Sheet::Delete { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
-                        self.cancel_form(&control, &arc.path, "删除")
+                        self.cancel_form(&control, &arc.path, "cmd.Delete")
                     }
                 }
                 Sheet::Conflict => {
@@ -1105,7 +1107,9 @@ impl Ui {
             Details if matches!(d.sheet, Sheet::Tasks) => {
                 if let Some(record) = self.history.iter().rev().nth(d.chosen) {
                     let mut view = Dialog::named(Sheet::Message, "form.task", &[Ok, Copy]);
-                    view.lines = record.clone();
+                    for line in record {
+                        view.message(line.clone());
+                    }
                     self.push(view);
                 }
             }

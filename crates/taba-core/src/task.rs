@@ -6,12 +6,35 @@ use std::{
     },
     time::{Duration, Instant},
 };
+/// A folder caption is a message. A file description or caller-supplied
+/// text is opaque, even if it happens to match that caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollisionInfo {
+    Folder(String),
+    Text(String),
+}
+
+impl From<&str> for CollisionInfo {
+    fn from(s: &str) -> Self {
+        Self::Text(s.to_owned())
+    }
+}
+
+impl CollisionInfo {
+    pub fn render(&self, lang: crate::Language) -> String {
+        match self {
+            Self::Folder(time) => lang.format("task.folder_time", &[("time", time)]),
+            Self::Text(description) => description.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collision {
     pub path: String,
     pub source: String,
-    pub incoming: String,
-    pub existing: String,
+    pub incoming: CollisionInfo,
+    pub existing: CollisionInfo,
     pub type_mismatch: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +149,7 @@ impl Default for Control {
             Mutex::new(State {
                 p: Progress {
                     id,
-                    stage: "准备".into(),
+                    stage: crate::Language::Chinese.text("operation.prepare").into(),
                     stage_id: Some("operation.prepare"),
                     item: String::new(),
                     phase: Phase::Running,

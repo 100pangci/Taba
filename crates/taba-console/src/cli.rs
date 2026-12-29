@@ -20,7 +20,7 @@ pub fn set_help_language(json: bool) {
     });
 }
 
-fn help_text(id: &'static str) -> &'static str {
+pub(crate) fn help_text(id: &'static str) -> &'static str {
     HELP_LANGUAGE
         .get()
         .copied()

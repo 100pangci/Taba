@@ -585,8 +585,8 @@ impl Ui {
         }
     }
     pub(super) fn display_preview(&mut self, p: Preview) {
-        let mut d = Dialog::new(Sheet::Preview, "纯文本", &[Button::Ok, Button::Copy]);
-        d.title_message = Some(Message::new(
+        let mut d = Dialog::new(Sheet::Preview, "", &[Button::Ok, Button::Copy]);
+        d.title(Message::new(
             "archive.preview",
             [
                 ("name", Argument::Raw(p.name.to_string())),
@@ -1329,11 +1329,12 @@ impl Ui {
         let result = match rx.try_recv() {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => (
-                serde_json::json!({"available":false,"message":"RAR 检测线程异常退出"}),
-                None,
-            )
-                .into(),
+            Err(mpsc::TryRecvError::Disconnected) => rar::ProbeInfo {
+                value: serde_json::json!({"available":false}),
+                identity: None,
+                source_id: None,
+                error: Some(Error::msg(Code::Internal, "rar.thread")),
+            },
         };
         self.rar_pending = None;
         self.rar_checked = Some(Instant::now());
@@ -1464,9 +1465,8 @@ pub(super) fn delete_plan(
         &buttons,
     );
     d.lines = lines;
-    for (row, message) in &messages {
-        d.lines[*row] = message.render(Language::Chinese);
+    for (row, message) in messages {
+        d.set_message(row, message);
     }
-    d.messages = messages;
     Ok(d)
 }

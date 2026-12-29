@@ -383,7 +383,13 @@ impl Item {
             v["rate"] = json!(p.rate);
             v["elapsed"] = json!(p.elapsed.as_secs());
             if let Some(x) = p.collision {
-                v["collision"] = json!({"path":x.path,"incoming":x.incoming,"existing":x.existing,"type_mismatch":x.type_mismatch})
+                // Preserve the v1 string fields and their locale-independent values.
+                v["collision"] = json!({
+                    "path": x.path,
+                    "incoming": x.incoming.render(Language::Chinese),
+                    "existing": x.existing.render(Language::Chinese),
+                    "type_mismatch": x.type_mismatch,
+                })
             }
         }
         v

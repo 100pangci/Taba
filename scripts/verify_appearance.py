@@ -122,6 +122,85 @@ def cli(exe, cfg, env, work):
     return ['help', 'diagnostic', 'usage', 'list', 'test', 'missing', 'create', 'invalid_extension', 'extract', 'exit_codes', 'sha256']
 
 
+
+def queue_contract(exe, cfg, env, root):
+    """Compare the original wire data, excluding only per-submission identity."""
+    def request(*args):
+        p = subprocess.run([exe, *args, '--json'], env=env, cwd=root, input=b'',
+                           capture_output=True, timeout=15)
+        v = json.loads(p.stdout)
+        assert p.returncode == 0 and not p.stderr and v['schema_version'] == 1
+        assert v['command'] == args[0] and v['status'] == 'ok'
+        return v
+
+    def switch(language):
+        cfg.write_text(json.dumps(dict(language=language)))
+
+    def wait_status(job, expected):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            reply = request('jobs', 'show', job)
+            if reply['data']['status'] == expected:
+                return reply
+            time.sleep(.04)
+        raise AssertionError('worker did not reach ' + expected)
+
+    def stable(reply):
+        data = reply['data']
+        assert data['query'] == f"taba jobs show {data['job_id']} --json"
+        return dict(reply, data={k: v for k, v in data.items()
+                                if k not in ('job_id', 'query', 'request_id', 'created')})
+
+    archive = root / 'literal.zip'
+    dest = root / 'delivered'
+    answers = []
+    runtime = Path(env['XDG_RUNTIME_DIR']) / 'taba'
+    with subprocess.Popen([exe, '__worker'], env=env, cwd=root, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
+        try:
+            deadline = time.monotonic() + 12
+            while not any(runtime.glob('v1-*.sock')):
+                assert worker.poll() is None and time.monotonic() < deadline
+                time.sleep(.02)
+            for language in ('zh-CN', 'en'):
+                switch(language)
+                submit = request('extract', archive, '--dest', dest, '--background')
+                job = submit['data']['job_id']
+                done = wait_status(job, 'completed')
+                child, = done['data']['children']
+                assert child['status'] == 'completed' and child['error'] is None
+                assert child['result']['completed'] == 5
+                hashes = fingerprints(dest)
+                assert hashes == fingerprints(root / ('opaque-' + language))
+                answers.append((stable(done), hashes))
+                dest.rename(root / ('worker-' + language))
+                switch('en' if language == 'zh-CN' else 'zh-CN')
+                # The very same job must match byte-for-field, including IDs.
+                assert request('jobs', 'show', job) == done
+            assert answers[0] == answers[1]
+            # Conflict labels may switch in the UI. JSON v1 remains a string.
+            dest.mkdir()
+            (dest/'刷新').mkdir()
+            job = request('extract', archive, '--dest', dest, '--background',
+                          '--entry', '刷新', '--on-conflict', 'ask')['data']['job_id']
+            record = wait_status(job, 'conflict')
+            child, = record['data']['children']
+            side = child['collision']
+            assert side['path'].endswith('刷新') and side['type_mismatch']
+            assert side['existing'].startswith('文件夹  ') and isinstance(side['incoming'], str)
+            switch('en')
+            check = wait_status(job, 'conflict')['data']['children'][0]
+            assert check['collision'] == side and check['request_id'] == child['request_id']
+            request('jobs', 'cancel', job)
+            wait_status(job, 'cancelled')
+            assert (dest/'刷新').is_dir() and not fingerprints(dest)
+            assert worker.poll() is None
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+                worker.wait(timeout=10)
+
+
 def terminal(exe, cfg, root, work, output):
     spec = importlib.util.spec_from_file_location('pty_linux', HERE / 'pty_linux.py')
     ui = importlib.util.module_from_spec(spec)
@@ -268,6 +347,12 @@ def main():
         for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL'):
             env.pop(key, None)
         result['cli'] = cli(exe, cfg, env, root)
+        # Keep worker sockets, state and process groups private to this test.
+        qenv = dict(env, XDG_RUNTIME_DIR=str(root / 'worker-runtime'),
+                    XDG_STATE_HOME=str(root / 'worker-state'))
+        Path(qenv['XDG_RUNTIME_DIR']).mkdir()
+        queue_contract(exe, cfg, qenv, root)
+        result['cli'].extend(['update', 'jobs', 'conflict', 'worker_sha256'])
         if not opts.cli_only:
             result['terminal'] = terminal(exe, cfg, root, work, output)
     (output / 'appearance.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')

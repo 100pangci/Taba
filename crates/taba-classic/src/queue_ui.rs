@@ -558,15 +558,12 @@ impl Ui {
                 d.message(Message::text("form.empty"));
             } else {
                 d.buttons.push(Button::Details);
-                d.lines = self
-                    .history
-                    .iter()
-                    .rev()
-                    .map(|task| {
-                        let object = task.get(1).map_or("", String::as_str);
-                        format!("{}  ·  {object}", task[0])
-                    })
-                    .collect();
+                for task in self.history.iter().rev() {
+                    d.message(Message::value(Argument::Series(
+                        task.iter().take(2).cloned().collect(),
+                        "  ·  ",
+                    )));
+                }
             }
             self.queue_manager_open = false;
             self.queue_rows.clear();
@@ -822,10 +819,22 @@ impl Ui {
                         view.message(Message::pair("queue.request", req));
                     }
                     if let Some(stage) = &child.stage {
-                        view.message(Message::pair("queue.phase", stage));
+                        view.message(Message::new(
+                            "display.pair",
+                            [
+                                ("label", Text("queue.phase")),
+                                ("value", Argument::WorkerStage(stage.clone())),
+                            ],
+                        ));
                     }
                     if let Some(phase) = &child.phase {
-                        view.message(Message::pair("queue.progress", phase));
+                        view.message(Message::new(
+                            "display.pair",
+                            [
+                                ("label", Text("queue.progress")),
+                                ("value", Argument::WorkerStage(phase.clone())),
+                            ],
+                        ));
                     }
                     if let Some(rate) = child.rate.filter(|r| *r > 0.0) {
                         view.message(Message::pair(
@@ -843,7 +852,13 @@ impl Ui {
                         ));
                     }
                     if let Some(err) = &child.error {
-                        view.message(Message::pair("queue.error", err));
+                        view.message(Message::new(
+                            "display.pair",
+                            [
+                                ("label", Text("queue.error")),
+                                ("value", Argument::WorkerError(err.clone())),
+                            ],
+                        ));
                     }
                     if let Some(collision) = &child.collision {
                         view.message(Message::pair("button.resolve", collision));

@@ -357,7 +357,7 @@ impl InputCounts {
     fn header(&self, terminal: bool, mouse: bool, lang: Language) -> [String; 4] {
         let size = match self.surface {
             Some((w, h)) if w > 0 && h > 0 => format!("{w} × {h}"),
-            _ => "尺寸更新中".to_owned(),
+            _ => lang.text("help.size").to_owned(),
         };
         [
             format!(
@@ -454,7 +454,7 @@ pub struct Ui {
     stats: stats::SelectionStats,
     readers: Vec<std::thread::JoinHandle<()>>,
     job: Option<Job>,
-    history: Vec<Vec<String>>,
+    history: Vec<Vec<Message>>,
     pending_exit: bool,
     return_focus: Focus,
     last_open: Option<PathBuf>,
