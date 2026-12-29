@@ -378,6 +378,21 @@ pub(crate) fn list_with(
     ) {
         fill_single_stream_names(&mut index.entries, &path);
     }
+    // PE stubs, app packages, JAR signatures and APK metadata must never
+    // be stripped by the ordinary ZIP/7z writers, even under a renamed file.
+    index.metadata_lock |= signature.starts_with(b"MZ")
+        || Format::executable_hint(&path)
+        || Format::package_hint(&path)
+        || format == Format::Zip
+            && index.entries.iter().any(|e| {
+                let n = e.path.to_ascii_uppercase();
+                n == "ANDROIDMANIFEST.XML"
+                    || n == "APPXMANIFEST.XML"
+                    || n.starts_with("META-INF/")
+                        && [".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF"]
+                            .iter()
+                            .any(|ext| n.ends_with(ext))
+            });
     let arc = Archive {
         backing: None,
         path,

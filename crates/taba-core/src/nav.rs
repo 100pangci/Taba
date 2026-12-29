@@ -125,6 +125,11 @@ impl Row {
     pub fn name(&self) -> &str {
         leaf(&self.id)
     }
+    pub fn archive_candidate(&self) -> bool {
+        !self.dir
+            && !self.link
+            && (self.archive.is_some() || Format::executable_hint(Path::new(&self.id)))
+    }
     pub fn kind(&self) -> String {
         self.kind_in(Language::Chinese)
     }
@@ -634,7 +639,7 @@ impl Browser {
                 .at(self.view.pos(self.pos.marked.iter().next()?)?)?,
             _ => return None,
         };
-        (row.archive.is_some() && !row.link).then_some(row)
+        row.archive_candidate().then_some(row)
     }
     pub fn count(&self) -> usize {
         self.view.order.len()
@@ -752,7 +757,7 @@ impl Browser {
                     .is_some_and(|row| {
                         !row.link
                             && !row.staging
-                            && (row.dir || (row.archive.is_some() && self.pos.marked.len() > 1))
+                            && (row.dir || (row.archive_candidate() && self.pos.marked.len() > 1))
                     })
             });
         self.pos.marked_bytes = self.pos.marked.iter().try_fold(0u64, |total, id| {
@@ -921,10 +926,17 @@ impl Browser {
         let archive = self
             .archive()
             .ok_or_else(|| Error::option("error.archive"))?;
-        if let Some(reason) = &self.view.catalog.unsafe_reason {
-            return Err(reason.clone());
-        }
         let selection = self.selection(scope)?;
+        if let Some(reason) = &self.view.catalog.unsafe_reason {
+            if selection.entries.is_empty() {
+                return Err(reason.clone());
+            }
+            return Ok(ExtractionScope {
+                scope,
+                selection: Arc::new(selection),
+                summary: None,
+            });
+        }
         let complete = selection.base.is_empty()
             && (selection.entries.is_empty()
                 || (self.view.location.filter.is_none()

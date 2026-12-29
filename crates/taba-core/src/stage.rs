@@ -31,6 +31,64 @@ pub(crate) struct Stage {
     guard: Option<DirGuard>,
     members: Mutex<HashMap<OsString, Member>>,
     preserve: AtomicBool,
+    lease: Mutex<Option<Reservation>>,
+}
+
+/// A reservation is owned by its stage. An Arc clone of a nested archive,
+/// a preview or a background reader never double-counts that stage.
+const MAX_TEMP: u64 = 8 * 1024 * 1024 * 1024;
+static RESERVED: Mutex<(u64, usize)> = Mutex::new((0, 0));
+struct Reservation(u64);
+impl Reservation {
+    fn acquire(dir: &Path, known: Option<u64>) -> Result<Self> {
+        let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
+        let mut used = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = MAX_TEMP.min(free / 2).saturating_sub(used.0);
+        let need = known.unwrap_or(limit);
+        if limit == 0 || need > limit || used.1 >= 64 {
+            return Err(Error::localized(
+                Code::Limit,
+                "error.compound",
+                [("size", size(limit))],
+            ));
+        }
+        used.0 += need;
+        used.1 += 1;
+        Ok(Self(need))
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut used = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
+        used.0 -= self.0;
+        used.1 -= 1;
+    }
+}
+impl Stage {
+    /// Call before handing the limit to the SDK. It enforces this for both
+    /// streamed writes and SetSize, including entries without a known size.
+    pub(crate) fn reserve(&self, known: Option<u64>) -> Result<u64> {
+        let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = lease.as_ref() {
+            return Ok(active.0);
+        }
+        let reservation = Reservation::acquire(&self.dir, known)?;
+        let limit = reservation.0;
+        *lease = Some(reservation);
+        Ok(limit)
+    }
+    pub(crate) fn measured(&self, bytes: u64) -> Result<()> {
+        let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
+        let item = lease
+            .as_mut()
+            .ok_or_else(|| Error::msg(Code::Internal, "compound.size"))?;
+        if bytes > item.0 {
+            return Err(Error::msg(Code::Limit, "compound.size"));
+        }
+        RESERVED.lock().unwrap_or_else(|e| e.into_inner()).0 -= item.0 - bytes;
+        item.0 = bytes;
+        Ok(())
+    }
 }
 fn changed(p: &Path) -> Error {
     Error::msg(Code::Changed, "stage.changed").at(p)
@@ -82,6 +140,7 @@ impl Stage {
             guard: Some(guard),
             members: Mutex::default(),
             preserve: AtomicBool::new(false),
+            lease: Mutex::default(),
         };
         // Fixed, non-sensitive instructions survive abrupt process termination.
         // No user-supplied paths, input names or secrets are stored here.

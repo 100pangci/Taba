@@ -420,7 +420,10 @@ pub fn batch(
             continue;
         }
         seen.extend(plan.members.iter().cloned());
-        if plan.diagnostic.is_none() && Format::for_path(&plan.source).is_none() {
+        if plan.diagnostic.is_none()
+            && Format::for_path(&plan.source).is_none()
+            && !Format::executable_hint(&plan.source)
+        {
             use std::io::Read;
             use std::os::unix::fs::OpenOptionsExt;
             let mut header = [0; 8];

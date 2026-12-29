@@ -68,6 +68,71 @@ pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Resul
     }
     Ok(())
 }
+pub(crate) fn ambiguous_names(a: &Archive, c: &Control) -> Result<HashSet<String>> {
+    let mut names = HashMap::new();
+    let mut bad = HashSet::new();
+    let mut budget = IndexBudget::default();
+    for entry in &a.entries {
+        c.check()?;
+        if entry.link {
+            bad.insert(key(&entry.path));
+        }
+        let mut path = entry.path.as_str();
+        let mut explicit = true;
+        loop {
+            budget.charge(path.len())?;
+            let name = key(path);
+            let dir = entry.dir() || !explicit;
+            let (original, is_dir, seen) = names.entry(name.clone()).or_insert((path, dir, false));
+            if *original != path || *is_dir != dir || *seen && explicit {
+                bad.insert(name);
+            }
+            *seen |= explicit;
+            if let Some((ancestor, _)) = path.rsplit_once('/') {
+                path = ancestor;
+                explicit = false;
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(bad)
+}
+
+/// A safe file can be requested explicitly from an installer that also
+/// contains links or repeated private resources. Never relax a whole-tree
+/// request, or silently filter a problematic member out of a selection.
+fn check_scope(a: &Archive, s: &Selection, c: Option<&Control>) -> Result<()> {
+    let Err(original) = check_index(a, c) else {
+        return Ok(());
+    };
+    if s.entries.is_empty() || !matches!(original.code, Code::Ambiguous | Code::UnsafePath) {
+        return Err(original);
+    }
+    let local = Control::default();
+    let ambiguous = ambiguous_names(a, c.unwrap_or(&local))?;
+    let mut problem = None;
+    visit_selection(a, s, c, |id, _| {
+        if problem.is_some() {
+            return;
+        }
+        let entry = &a.entries[id as usize];
+        if entry.link || relative(&entry.path).is_err() {
+            problem = Some(Error::msg(Code::UnsafePath, "extract.link").at(&entry.path));
+            return;
+        }
+        let mut path = entry.path.as_str();
+        while !path.is_empty() {
+            if ambiguous.contains(&key(path)) {
+                problem = Some(Error::msg(Code::Ambiguous, "extract.ambiguity").at(path));
+                return;
+            }
+            path = parent_entry(path);
+        }
+    })?;
+    problem.map_or(Ok(()), Err)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MappingSummary {
     pub count: usize,
@@ -104,6 +169,7 @@ fn summarize(
     if selection.entries.is_empty() && selection.base.is_empty() {
         return Ok(MappingSummary::all(archive));
     }
+    check_scope(archive, selection, control)?;
     let mut summary = MappingSummary::default();
     visit_selection(archive, selection, control, |_, path| {
         summary.count += 1;
@@ -121,7 +187,7 @@ pub(crate) fn map_with_control(
     selection: &Selection,
     c: Option<&Control>,
 ) -> Result<Vec<Mapping>> {
-    check_index(archive, c)?;
+    check_scope(archive, selection, c)?;
     let mut mapped = Vec::new();
     visit_selection(archive, selection, c, |index, path| {
         mapped.push(Mapping {
@@ -537,6 +603,7 @@ pub(crate) fn unpack_with(
     salvage: bool,
 ) -> Result<()> {
     let mut items = Vec::new();
+    let mut unknown = Vec::new();
     let mut total = 0_u64;
     for (i, &id) in ids.iter().enumerate() {
         if i % 256 == 0 {
@@ -546,9 +613,14 @@ pub(crate) fn unpack_with(
         if e.dir() {
             continue;
         }
-        let bytes = e
-            .size
-            .ok_or_else(|| Error::msg(Code::Limit, "extract.unknown").at(&e.path))?;
+        let bytes = match e.size {
+            Some(bytes) => bytes,
+            None if archive.format == Format::Nsis && !salvage => {
+                unknown.push(items.len());
+                0
+            }
+            None => return Err(Error::msg(Code::Limit, "extract.unknown").at(&e.path)),
+        };
         total = total
             .checked_add(bytes)
             .filter(|v| *v <= 1_u64 << 40)
@@ -567,10 +639,20 @@ pub(crate) fn unpack_with(
     if items.is_empty() {
         return Ok(());
     }
-    items.sort_unstable_by_key(|v| v.index);
     check_space(stage.path(), total)?;
+    if !unknown.is_empty() {
+        let available = stage.reserve(None)?;
+        let limit = available.saturating_sub(total) / unknown.len() as u64;
+        if limit == 0 {
+            return Err(Error::msg(Code::Limit, "extract.unknown"));
+        }
+        for &index in &unknown {
+            items[index].size = limit;
+        }
+    }
+    items.sort_unstable_by_key(|v| v.index);
     archive.check_source_with(c)?;
-    c.begin("stage.extract", Some(total))?;
+    c.begin("stage.extract", unknown.is_empty().then_some(total))?;
     Run {
         mode: if salvage {
             Mode::SalvageExtract
@@ -592,8 +674,14 @@ pub(crate) fn unpack_with(
         c.check()?;
         let owned = stage.open_owned(&it.disk, it.mtime > 0)?;
         let m = owned.metadata().map_err(|e| Error::io(e, &it.disk))?;
-        if !m.is_file() || m.len() != it.size {
+        let known = archive.entries[it.index as usize].size;
+        if !m.is_file() || m.len() > it.size || known.is_some_and(|len| len != m.len()) {
             return Err(Error::msg(Code::Corrupt, "extract.length").at(&it.path));
+        }
+        if known.is_none() {
+            total = total
+                .checked_add(m.len())
+                .ok_or_else(|| Error::msg(Code::Limit, "extract.limit"))?;
         }
         if it.mtime > 0 {
             let time = filetime::FileTime::from_unix_time(
@@ -604,6 +692,9 @@ pub(crate) fn unpack_with(
         }
         drop(owned);
         stage.seal(&it.disk)?;
+    }
+    if !unknown.is_empty() {
+        stage.measured(total)?;
     }
     archive.check_source_with(c)
 }

@@ -3,45 +3,9 @@ use crate::{
     engine::{FileItem, Mode, Run},
     *,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-
-// 预留量跟随暂存文件生命周期，克隆 Archive 不重复记账。
-static RESERVED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
-struct Reservation(u64);
-impl Reservation {
-    fn acquire(dir: &Path, known: Option<u64>) -> Result<Self> {
-        let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
-        let mut used = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
-        let available = (free / 2).saturating_sub(*used);
-        // 限制异常展开，未知大小流也必须经过 SDK 的实际写入计数。
-        let limit = available.min(8 * 1024 * 1024 * 1024);
-        let need = known.unwrap_or(limit);
-        if limit == 0 || need > limit {
-            return Err(Error::localized(
-                Code::Limit,
-                "error.compound",
-                [("size", size(limit))],
-            ));
-        }
-        *used += need;
-        Ok(Self(need))
-    }
-    fn shrink(&mut self, actual: u64) {
-        *RESERVED.lock().unwrap_or_else(|e| e.into_inner()) -= self.0 - actual;
-        self.0 = actual;
-    }
-}
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.shrink(0);
-    }
-}
+use std::{path::PathBuf, sync::Arc};
 
 pub(crate) struct Backing {
-    _reservation: Reservation,
     _stage: Stage,
     part: PathBuf,
     stamp: Stamp,
@@ -102,8 +66,7 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
         return Ok(outer);
     }
     let stage = Stage::open(&std::env::temp_dir())?;
-    let mut reservation = Reservation::acquire(stage.path(), entry.size)?;
-    let size = reservation.0;
+    let size = stage.reserve(entry.size)?;
     c.begin("stage.stream", entry.size)?;
     let part = stage.path().join("inner.tar");
     let item = FileItem {
@@ -126,14 +89,14 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
         settings: None,
     }
     .execute(c)?;
-    outer.check_source()?;
+    outer.check_source_with(c)?;
     stage.seal(&part)?;
     let info = stamp(&part)?;
     if info.size > size || entry.size.is_some_and(|n| n != info.size) {
         return Err(Error::msg(Code::Corrupt, "compound.size"));
     }
     // 只采用受写入上限约束的实际字节数，不用估计大小替代校验。
-    reservation.shrink(info.size);
+    stage.measured(info.size)?;
     outer.entries[0].size = Some(info.size);
     if !try_tar {
         return Ok(outer);
@@ -164,10 +127,9 @@ pub(crate) fn open(mut outer: Archive, c: &Control) -> Result<Archive> {
     outer.metadata_lock = true;
     outer.backing = Some(Arc::new(Backing {
         _stage: stage,
-        _reservation: reservation,
         part,
         stamp: info,
     }));
-    outer.check_source()?;
+    outer.check_source_with(c)?;
     Ok(outer)
 }

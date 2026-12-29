@@ -714,7 +714,11 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
                 return other;
             return v.num(other);
         };
-        row.size = number(kpidSize, UINT64_MAX);
+        // Solid NSIS reports distance to the next compressed record as
+        // EstimatedSize. It can include unrelated padding. Never publish
+        // this estimate as an exact length or use it for integrity checks.
+        row.size = (job.r.format == 9 && number(kpidSolid))
+                       ? UINT64_MAX : number(kpidSize, UINT64_MAX);
         row.packed = number(kpidPackSize, UINT64_MAX);
         row.mtime = number(kpidMTime);
         row.attributes = (D)number(kpidAttrib);

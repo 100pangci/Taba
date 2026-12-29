@@ -1,0 +1,41 @@
+# 特殊格式复验
+
+Linux x86_64，内置 7-Zip SDK。GUI、TUI 和 CLI 均以核心的 Format 表及试读结果决定容器类型。扩展名只是提示。EXE 只交给解码器，不调用安装程序，也不执行提取物。下表均按只读容器验收。APK、JAR、带签名或自解压前缀的 ZIP/7z 不能按普通压缩包修改。解码器不能识别的容器或压缩方法将报告错误。
+
+[准备脚本](../scripts/prepare_format_samples.py) 固定了所有下载 URL、版本及 SHA-256。生成的五个样本只含合成数据。安装 xorriso、cpio、wimlib-imagex 1.14、pycdlib 1.14、curl 和 7z，在仓库外新建私有样本目录。已有原始样本可用 `--local` 指定其所在目录，校验摘要后重建本地生成的样本。
+
+```sh
+umask 077
+lab=$(mktemp -d)
+python3 scripts/prepare_format_samples.py "$lab/samples"
+python3 -I scripts/verify_formats.py target/release/taba "$lab/samples" > "$lab/results.jsonl"
+```
+
+每个样本对列举、整包测试、选提、全提分别记录结果。选提优先取 CAT 和 INF，其余取单文件。校验实际写出路径、长度、目录和选提与全提内容摘要，同时确认输入未变。表内「通过」限本样本和该层容器，不能推断其他压缩方法、安装逻辑或签名有效性。测试时两项全提失败，脚本因此返回非零。拒绝时另检查目标目录不存在。
+
+|来源及容器|方法或内容|条目|列举|测试|选提|全提|
+|---|---|---:|---|---|---|---|
+|Microsoft Update HP LaserJet 1020 CAB|LZX:21|185|通过|通过|通过|通过|
+|Microsoft Update HP 36.1 CAB|LZX:21|45|通过|通过|通过|通过|
+|libarchive CAB 2|MSZip|4|通过|通过|通过|通过|
+|Python 3.13.2 core.msi|Compound 流|23|通过|通过|通过|通过|
+|xorriso ISO|Joliet|3|通过|通过|通过|通过|
+|pycdlib UDF|2.60|3|通过|通过|通过|通过|
+|wimlib WIM|LZX:15|3|通过|通过|通过|通过|
+|wimlib ESD|固实 LZMS:26|3|通过|通过|通过|通过|
+|Notepad++ 8.7.5 NSIS|LZMA:23|248|通过|通过|通过|拒绝重名|
+|7-Zip 9.20 NSIS|固实 LZMA:22|95|通过|通过|通过|通过|
+|SharpCompress SFX EXE|7z BCJ、LZMA2:17|5|通过|通过|通过|通过|
+|7-Zip 26.06 SFX EXE|7z BCJ2、LZMA|107|通过|通过|通过|通过|
+|Debian hello 2.10-3 DEB|AR，有压缩 TAR 流|2|通过|通过|通过|通过|
+|libarchive RPM|gzip CPIO 流|1|通过|通过|通过|通过|
+|Androguard 签名 APK|ZIP Deflate、Store|10|通过|通过|通过|通过|
+|JUnit 4.13.2 JAR|ZIP Deflate、Store|389|通过|通过|通过|通过|
+|SharpCompress ARJ|method 1|5|通过|通过|通过|通过|
+|SharpCompress ARJ|Store|3|通过|通过|通过|通过|
+|Lhasa LZH|LH5|1|通过|通过|通过|通过|
+|libarchive LZH|LH7、目录与链接|6|通过|通过|通过|拒绝链接|
+|cpio CPIO|newc|3|通过|通过|通过|通过|
+|7-Zip 26.06 帮助 CHM|LZX:17|103|通过|通过|通过|通过|
+
+固实 NSIS 的部分长度是 SDK 估计值。按未知大小设置写出上限，随后按实际大小计费。9.20 的 95 项还逐个与系统 7z 的独立输出比较 SHA-256。整包含歧义路径或不安全类型时不自动跳过，不自动改名。只允许用户明确选择安全且唯一的成员，选择目录仍需检查全部后代。

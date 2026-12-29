@@ -2,11 +2,7 @@
 use crate::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{HashMap, HashSet},
-    io::Read,
-    path::Path,
-};
+use std::{collections::HashSet, io::Read, path::Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,34 +21,6 @@ pub struct SalvageItem {
     pub reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-}
-
-fn ambiguous_names(a: &Archive, c: &Control) -> Result<HashSet<String>> {
-    let mut names = HashMap::new();
-    let mut bad = HashSet::new();
-    let mut budget = IndexBudget::default();
-    for entry in &a.entries {
-        c.check()?;
-        let mut path = entry.path.as_str();
-        let mut explicit = true;
-        loop {
-            budget.charge(path.len())?;
-            let name = key(path);
-            let dir = entry.dir() || !explicit;
-            let (original, is_dir, seen) = names.entry(name.clone()).or_insert((path, dir, false));
-            if *original != path || *is_dir != dir || *seen && explicit {
-                bad.insert(name);
-            }
-            *seen |= explicit;
-            if let Some((ancestor, _)) = path.rsplit_once('/') {
-                path = ancestor;
-                explicit = false;
-            } else {
-                break;
-            }
-        }
-    }
-    Ok(bad)
 }
 
 fn check(
@@ -125,7 +93,7 @@ pub fn salvage(
     let output = normal(output)?;
     let target = delivery::Target::new(&output, 0)?;
     let archive = engine::list_with(&source, password, c, true)?;
-    let ambiguous = ambiguous_names(&archive, c)?;
+    let ambiguous = extract::ambiguous_names(&archive, c)?;
     let verify_source = || {
         if stamp(&source)? != before {
             return Err(Error::msg(Code::Changed, "model.changed").at(&source));

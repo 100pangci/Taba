@@ -361,3 +361,52 @@ fn salvage_is_explicit_and_does_not_publish_bad_crc_data() {
     assert_eq!(std::fs::read(out.join("helloworld.txt")).unwrap(), good);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn signatures_override_hints_and_app_containers_reject_destructive_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["demo.apk", "demo.JAR", "demo.ExE"] {
+        let p = dir.path().join(name);
+        std::fs::copy(sample("打印机驱动.zip"), &p).unwrap();
+        let index = list(&p, None, &control()).unwrap();
+        assert_eq!(index.format, Format::Zip);
+        assert!(index.delete_block().is_some());
+        assert!(CreateOptions::default().validate(&p).is_err());
+        std::fs::copy(sample("libarchive/test_read_format_rar5_stored.rar"), &p).unwrap();
+        assert_eq!(list(&p, None, &control()).unwrap().format, Format::Rar5);
+    }
+    let catalog = Catalog::read(dir.path(), None, &control()).unwrap();
+    assert_eq!(catalog.rows.len(), 3);
+    assert!(catalog.rows.iter().all(|r| r.archive_candidate()));
+    let unsupported = dir.path().join("unrecognized.exe");
+    std::fs::write(&unsupported, b"MZ neither a package nor a program").unwrap();
+    assert_eq!(
+        list(&unsupported, None, &control()).unwrap_err().code,
+        Code::Unsupported
+    );
+}
+
+#[test]
+fn selected_files_are_independent_but_a_collision_never_filters_out_a_requested_entry() {
+    let mut archive = list(&sample("打印机驱动.zip"), None, &control()).unwrap();
+    let mut entry = archive.entries.iter().find(|e| !e.dir()).unwrap().clone();
+    let choice = Selection {
+        base: String::new(),
+        entries: vec![entry.path.clone()],
+    };
+    entry.path = "../off-limits".into();
+    entry.index = archive.entries.len() as u32;
+    archive.entries.push(entry.clone());
+    assert_eq!(
+        mapping(&archive, &Selection::all()).unwrap_err().code,
+        Code::UnsafePath
+    );
+    assert_eq!(mapping(&archive, &choice).unwrap().len(), 1);
+    entry.path = choice.entries[0].clone();
+    entry.index += 1;
+    archive.entries.push(entry);
+    assert_eq!(
+        mapping(&archive, &choice).unwrap_err().code,
+        Code::Ambiguous
+    );
+}

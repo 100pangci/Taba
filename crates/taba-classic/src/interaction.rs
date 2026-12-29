@@ -176,7 +176,7 @@ impl Ui {
                 .into(),
                 None,
             );
-        } else if b.archive().is_none() && (r.dir || r.archive.is_some()) {
+        } else if b.archive().is_none() && (r.dir || r.archive_candidate()) {
             self.travel(Place::disk(self.current_dir().join(&r.id)).into(), None);
         } else {
             self.execute(Cmd::Preview);
@@ -607,8 +607,12 @@ impl Ui {
                     }
                 }
                 let filtered = from_view && self.browser.view.location.filter.is_some();
-                if !filtered {
+                if !filtered && !(from_view && self.browser.view.catalog.unsafe_reason.is_some()) {
                     scopes.push(ExtractionScope::archive(&arc));
+                }
+                if scopes.is_empty() {
+                    self.fail(Error::option("hint.range"));
+                    return;
                 }
                 let choice = Field::choice(
                     "scope",

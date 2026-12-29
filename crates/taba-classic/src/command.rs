@@ -264,7 +264,7 @@ impl Ui {
         let archive = b.archive().is_some();
         let package = archive || b.package_row().is_some();
         let empty = b.row().is_none();
-        if matches!(cmd, Extract | Delete)
+        if (cmd == Delete || cmd == Extract && empty)
             && let Some(reason) = &b.view.catalog.unsafe_reason
         {
             return Some(self.language().diagnostic(reason));

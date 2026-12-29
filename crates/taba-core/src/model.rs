@@ -271,6 +271,7 @@ pub enum Format {
     Cpio = 0xed,
     Chm = 0xe9,
 }
+const APP_PACKAGES: &[&str] = &["apk", "jar", "aab", "xpi", "appx", "msix"];
 impl Format {
     pub(crate) const ALL: [Self; 21] = [
         Self::Zip,
@@ -325,7 +326,8 @@ impl Format {
     /// a few more spellings; unknown names are refused instead of guessed.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "zip" | "apk" | "jar" => Some(Self::Zip),
+            "zip" => Some(Self::Zip),
+            ext if APP_PACKAGES.contains(&ext) => Some(Self::Zip),
             "7z" | "7zip" | "seven" => Some(Self::Seven),
             "rar" | "rar4" => Some(Self::Rar),
             "rar5" | "r5" => Some(Self::Rar5),
@@ -481,22 +483,27 @@ impl Format {
     pub fn writable(self) -> bool {
         self.capabilities(Level::Normal).create
     }
+    /// An executable extension is only a read-only probe hint. It never
+    /// names a decoder, permits launching code or selects a writer.
+    pub fn executable_hint(p: &Path) -> bool {
+        p.extension().is_some_and(|v| v.eq_ignore_ascii_case("exe"))
+    }
+    pub fn package_hint(p: &Path) -> bool {
+        p.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| APP_PACKAGES.iter().any(|s| ext.eq_ignore_ascii_case(s)))
+    }
     pub fn for_path(p: &Path) -> Option<Self> {
         match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "zip" | "apk" | "jar" => Some(Self::Zip),
-            "rar" => Some(Self::Rar),
             ext if ext.len() == 3
                 && (b'r'..=b'z').contains(&ext.as_bytes()[0])
                 && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit) =>
             {
                 Some(Self::Rar)
             }
-            "7z" => Some(Self::Seven),
-            "tar" => Some(Self::Tar),
-            "gz" | "tgz" => Some(Self::Gzip),
-            "bz2" | "tbz2" => Some(Self::Bzip2),
-            "xz" | "txz" => Some(Self::Xz),
-            "zst" | "tzst" => Some(Self::Zstd),
+            "tbz2" => Some(Self::Bzip2),
+            "txz" => Some(Self::Xz),
+            "tzst" => Some(Self::Zstd),
             ext if ext.len() >= 3
                 && ext.bytes().all(|b| b.is_ascii_digit())
                 && p.file_stem()?
@@ -725,7 +732,11 @@ impl CreateOptions {
         if self.format == Format::Rar && self.volume.is_some_and(|v| v < 65536) {
             return Err(Error::option("model.minimum"));
         }
-        if path.extension().is_some() && Format::for_path(path) != Some(self.format)
+        if Format::package_hint(path)
+            || path.extension().is_some()
+                && !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(self.format.extension()))
             || crate::is_volume(path)
         {
             return Err(Error::localized(

@@ -42,7 +42,7 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             }
             let path = entry.path();
             let format = Format::for_path(&path);
-            if !(meta.is_dir() || open && format.is_some()) {
+            if !(meta.is_dir() || open && (format.is_some() || Format::executable_hint(&path))) {
                 continue;
             }
             let name = entry
@@ -52,7 +52,7 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             let kind = if meta.is_dir() {
                 "[+]"
             } else {
-                format.unwrap().name()
+                format.map_or("EXE", Format::name)
             };
             items.push((
                 !meta.is_dir(),
