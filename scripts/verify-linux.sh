@@ -75,6 +75,12 @@ for archive in "$@"; do
         dest=$(mktemp -d "$log/中文 部署.XXXXXXXX")
         tar --no-same-owner -xzf "$archive" -C "$dest"
         exe=$dest/$(basename "$archive" .tar.gz)/taba
+        # 完整包必须带桌面界面，终端包必须没有。
+        name=$(basename "$archive" .tar.gz)
+        case $name in
+            *terminal*) python3 -I scripts/feature_gate.py "$exe" --variant terminal;;
+            *) python3 -I scripts/feature_gate.py "$exe" --variant full;;
+        esac
     else exe=$archive; fi
     env -u DISPLAY -u WAYLAND_DISPLAY python3 -I scripts/verify_linux.py "$exe" | tee "$log/$(basename "$archive").json"
 done
