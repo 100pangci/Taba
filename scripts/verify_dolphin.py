@@ -50,8 +50,22 @@ def validate(dest):
     lab.wait(lambda: files(dest) == expected, 'selected file and empty directory hashes', timeout=12)
 
 
+def read_selection(*args):
+    # Request from the same private X server as Dolphin. Never take
+    # ownership or acknowledge a copy on the file manager's behalf.
+    lab.sp.run([sys.executable, '-I', Path(__file__).with_name('read_x_selection.py'), *args],
+               env=t.dolphin_env or t.env, timeout=45, check=True)
+
+
 def take_over():
+    if case == 'clipboard-large':
+        # KDirLister may still be filling the view in batches after the
+        # paths exist. Refresh before selecting and verify the actual offer.
+        t.key('F5')
+        time.sleep(3)
     offset = press('Control_L+a', 'Control_L+c')
+    if case == 'clipboard-large' and t.backend in ('xwayland', 'native-xwayland', 'x11'):
+        read_selection('--dolphin')
     if t.backend == 'xwayland-native':
         # KWin only offers a native selection to X clients after focus
         # enters Xwayland. Require ownership loss before Taba asks to paste.
@@ -78,10 +92,7 @@ def long_clipboard():
              'all clipboard files arrived', timeout=45)
     lab.wait(lambda: files(recipient) == wanted, 'long clipboard hashes')
     if t.backend in ('xwayland', 'native-xwayland', 'x11'):
-        # Request from the same private X server as Dolphin. Never take
-        # ownership or acknowledge a copy on the file manager's behalf.
-        lab.sp.run([sys.executable, '-I', Path(__file__).with_name('read_x_selection.py')],
-                   env=t.dolphin_env or t.env, timeout=32, check=True)
+        read_selection()
     take_over()
     offset = press('Control_L+v')
     t.offers('read', offset)
@@ -210,7 +221,24 @@ def many():
 
 def make_many(wanted):
     target = t.work/'many.zip'
-    t.key('Control_L+a', *'many', 'period', *'zip', 'Return')
+    if 'WAYLAND_DISPLAY' in t.env:
+        # KWin on the synthetic X monitor can batch several key presses
+        # before emitting wl_keyboard.modifiers. Wait for its actual state,
+        # or the client receives an unmodified 'a' in place of Ctrl+A.
+        code = t.d.keysym_to_keycode(lab.XK.string_to_keysym('Control_L'))
+        offset = t.trace.stat().st_size
+        lab.xtest.fake_input(t.d, lab.X.KeyPress, code)
+        t.d.sync()
+        try:
+            t.frame('active=true', kind='modifiers', offset=offset)
+            t.key('a')
+        finally:
+            lab.xtest.fake_input(t.d, lab.X.KeyRelease, code)
+            t.d.sync()
+        t.frame('active=false', kind='modifiers', offset=offset)
+    else:
+        t.key('Control_L+a')
+    t.key(*'many', 'period', *'zip', 'Return')
     lab.wait(target.exists, 'many-file archive', timeout=30)
     t.frame('loading=false', 'busy=false', 'depth=1')
     t.key('Escape')
@@ -551,10 +579,10 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         with zipfile.ZipFile(recipient / 'open.zip', 'w') as z:
             z.writestr('first', b'data')
             z.writestr('second', b'data')
-    if case == 'clipboard-incr':
+    if case in ('clipboard-incr', 'clipboard-large'):
         source = t.work/'outer.zip'
         with zipfile.ZipFile(source, 'w') as z:
-            for n in range(1024):
+            for n in range(1024 if case == 'clipboard-incr' else 8500):
                 name = '中文 # % ' + 'c' * 36 + str(n) + '.txt'
                 z.writestr(name, n.to_bytes(4, 'big'))
     elif case == 'driver':
@@ -577,7 +605,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         driver_delivery()
     elif case in ('many', 'incr'):
         many()
-    elif case == 'clipboard-incr':
+    elif case in ('clipboard-incr', 'clipboard-large'):
         long_clipboard()
     elif case == 'clipboard':
         copy_out()

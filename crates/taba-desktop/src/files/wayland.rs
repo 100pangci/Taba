@@ -378,36 +378,75 @@ fn send_pipe(mut pipe: File, files: Arc<FileSet>, mime: String) {
     let Some(bytes) = encoded(&files, &mime) else {
         return;
     };
-    if nonblocking(&pipe).is_err() {
+    send_bytes(&mut pipe, &bytes);
+}
+
+// KWin converts Wayland selections into 63 KiB X11 INCR blocks. Keep
+// individual writes aligned when the full URI list cannot be buffered.
+// Nothing is added to or removed from the selection.
+const BRIDGE_BLOCK: usize = 63 * 1024;
+fn drained(pipe: &impl AsRawFd, started: Instant) -> bool {
+    let fd = pipe.as_raw_fd();
+    while started.elapsed() < DEADLINE {
+        let mut unread: libc::c_int = 0;
+        // SAFETY: the descriptor stays open for this worker, and FIONREAD
+        // writes one integer. Sockets and regular files need no pipe probe.
+        if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) } < 0 || unread == 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_micros(250));
+    }
+    false
+}
+
+fn send_bytes(pipe: &mut (impl Write + AsRawFd), bytes: &[u8]) {
+    if nonblocking(pipe).is_err() {
         return;
     }
-    // Give the compositor headroom for more than one INCR block. Only
-    // grow this transfer's pipe, never require a larger system pipe limit.
-    if bytes.len() > 64 * 1024 {
-        let wanted = bytes.len().min(1024 * 1024) as i32;
+    let mut capacity = 0;
+    if bytes.len() >= BRIDGE_BLOCK {
+        // One block fits an ordinary Linux pipe. Avoid a smaller partial
+        // write when the compositor is still draining the previous block.
         let fd = pipe.as_raw_fd();
-        // SAFETY: owned transfer descriptor. Both commands apply only to
-        // pipes. Other descriptors and restricted kernels use poll below.
+        // SAFETY: owned transfer descriptor. Other descriptors and
+        // restricted kernels use the same poll loop without resizing.
         unsafe {
             let size = libc::fcntl(fd, libc::F_GETPIPE_SZ);
-            if size > 0 && size < wanted {
-                libc::fcntl(fd, libc::F_SETPIPE_SZ, wanted);
+            if size > 0 && size < 64 * 1024 {
+                libc::fcntl(fd, libc::F_SETPIPE_SZ, 64 * 1024);
             }
+            capacity = libc::fcntl(fd, libc::F_GETPIPE_SZ);
         }
     }
     let start = Instant::now();
-    let mut rest = &bytes[..];
-    while !rest.is_empty() && start.elapsed() < DEADLINE {
-        match pipe.write(rest) {
-            Ok(0) => break,
-            Ok(n) => rest = &rest[n..],
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if !ready(&pipe, libc::POLLOUT, start) {
-                    break;
-                }
+    for (i, mut block) in bytes.chunks(BRIDGE_BLOCK).enumerate() {
+        if !ready(pipe, libc::POLLOUT, start) {
+            return;
+        }
+        if i > 0 && capacity > 0 {
+            if !drained(pipe, start) {
+                return;
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-            Err(_) => break,
+            // KWin can service an X property deletion while the next
+            // pipe read is partial. Leave an acknowledgement interval at
+            // complete INCR boundaries only, never in a partial block.
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        while !block.is_empty() {
+            if start.elapsed() >= DEADLINE {
+                return;
+            }
+            match pipe.write(block) {
+                Ok(0) => return,
+                Ok(n) => block = &block[n..],
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if !ready(pipe, libc::POLLOUT, start) {
+                        return;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(_) => return,
+            }
         }
     }
 }
@@ -500,6 +539,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 s.focused = false;
                 s.epoch += 1;
                 s.serial = None;
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. }
+                if s.focused && std::env::var_os("TABA_UI_PROBE").is_some() =>
+            {
+                // A nested compositor can deliver the modifier state after
+                // the next key. Expose just the transition for XTEST.
+                eprintln!("TABA_UI modifiers active={}", mods_depressed != 0);
             }
             wl_keyboard::Event::Key {
                 serial,
@@ -689,4 +735,35 @@ impl Dispatch<device::WlDataDevice, ()> for State {
     event_created_child!(State,device::WlDataDevice,[
         device::EVT_DATA_OFFER_OPCODE=>(offer::WlDataOffer,()),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_stream_remains_exact_across_partial_reads_and_block_boundaries() {
+        for len in [
+            BRIDGE_BLOCK - 1,
+            BRIDGE_BLOCK,
+            BRIDGE_BLOCK + 1,
+            24 * BRIDGE_BLOCK + 17,
+        ] {
+            let (mut reader, mut writer) = io::pipe().unwrap();
+            let bytes = (0..len).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+            let expected = bytes.clone();
+            let worker = std::thread::spawn(move || send_bytes(&mut writer, &bytes));
+            let mut result = Vec::new();
+            let mut block = [0; 713];
+            loop {
+                let n = reader.read(&mut block).unwrap();
+                if n == 0 {
+                    break;
+                }
+                result.extend_from_slice(&block[..n]);
+            }
+            worker.join().unwrap();
+            assert!(result == expected);
+        }
+    }
 }
