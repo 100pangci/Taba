@@ -27,10 +27,7 @@ fn main() -> ExitCode {
     // Retain Clap's "help <command>" alias without advertising an extra command.
     if args.get(1).is_some_and(|s| s == "help")
         && (args.len() == 2
-            || (args.len() == 3
-                && args[2].to_str().is_some_and(|s| {
-                    matches!(s, "tui" | "create" | "extract" | "list" | "test" | "repair")
-                })))
+            || (args.len() == 3 && args[2].to_str().is_some_and(launch::is_command)))
     {
         args.remove(1);
         args.push("--help".into());
@@ -72,10 +69,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     }
-    let name = match first.as_str() {
-        "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui"
-        | "repair" => first.as_str(),
-        _ => "help",
+    let name = if launch::is_command(&first) {
+        first.as_str()
+    } else {
+        "help"
     };
     // Reject password options before a value-taking parameter (such as
     // --entry) can accidentally treat one as a literal and echo it in an error.

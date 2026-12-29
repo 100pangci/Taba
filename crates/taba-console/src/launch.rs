@@ -50,27 +50,20 @@ pub enum Route {
     Error(&'static str),
 }
 
+pub fn is_command(name: &str) -> bool {
+    use clap::CommandFactory;
+    crate::cli::App::command().find_subcommand(name).is_some()
+}
+
 pub fn route(args: &[OsString], signals: Signals) -> Route {
     let first = args.first().and_then(|v| v.to_str());
     let explicit = matches!(first, Some("--gui" | "--tui" | "tui"));
     if !explicit
-        && (matches!(
-            first,
-            Some(
-                "list"
-                    | "test"
-                    | "extract"
-                    | "create"
-                    | "jobs"
-                    | "engines"
-                    | "batch"
-                    | "help"
-                    | "repair"
-                    | "__worker"
-            )
-        ) || args
-            .first()
-            .is_some_and(|v| v != "--" && v.as_encoded_bytes().starts_with(b"-")))
+        && (first.is_some_and(is_command)
+            || matches!(first, Some("help" | "__worker"))
+            || args
+                .first()
+                .is_some_and(|v| v != "--" && v.as_encoded_bytes().starts_with(b"-")))
     {
         return Route::Cli;
     }
