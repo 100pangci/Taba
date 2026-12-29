@@ -99,6 +99,36 @@ fn system_dirs() -> Vec<PathBuf> {
 #[cfg(windows)]
 fn system_dirs() -> Vec<PathBuf> {
     let mut out = vec![];
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::*;
+    let key: Vec<u16> = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut text = vec![0u16; 32768];
+        let mut bytes = (text.len() * 2) as u32;
+        // 仅读取 App Paths 的默认字符串，不执行 WinRAR.exe 或解释命令行。
+        let status = unsafe {
+            RegGetValueW(
+                hive,
+                key.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status == 0
+            && let Some(end) = text.iter().position(|v| *v == 0)
+        {
+            let path = PathBuf::from(std::ffi::OsString::from_wide(&text[..end]));
+            if path.is_absolute() {
+                out.push(path.with_file_name("Rar.exe"));
+            }
+        }
+    }
     for key in ["ProgramFiles", "ProgramFiles(x86)"] {
         let Some(base) = env::var_os(key) else {
             continue;
@@ -230,6 +260,15 @@ fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
     if !path.is_absolute() {
         return Err(reject("需要 RAR 程序的系统绝对路径"));
     }
+    if !path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("rar.exe"))
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(reject("请选择官方 Rar.exe，不接受 WinRAR.exe 或 UnRAR.exe"));
+    }
     let meta = fs::symlink_metadata(path).map_err(|e| Error::io(e, path))?;
     if !meta.is_file() || reparse(&meta) {
         return Err(reject("RAR 程序不是独立普通文件"));
@@ -238,6 +277,13 @@ fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
         return Err(reject(
             "自动探测只接受受管理员管理的安装目录，请在设置中选择同一程序的绝对路径",
         ));
+    }
+    if !explicit {
+        for ancestor in path.ancestors().skip(1) {
+            if reparse(&fs::symlink_metadata(ancestor)?) {
+                return Err(reject("自动探测不经过重解析目录"));
+            }
+        }
     }
     let (_, stamp) = crate::stamped_metadata(path)?;
     let file = File::options()
@@ -444,6 +490,13 @@ fn inspect(file: &File, program: &Path, force: bool) -> Result<Features> {
     {
         return Err(Error::invalid("RAR 独立读回不符或程序发生变化"));
     }
+    // 帮助声明不等于已验证的安全输入通道。Windows 暂不接受外部 RAR 口令。
+    #[cfg(windows)]
+    let features = Features {
+        password: false,
+        headers: false,
+        ..features
+    };
     *cache = Some((id, features.clone()));
     Ok(features)
 }

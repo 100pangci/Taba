@@ -300,6 +300,13 @@ impl Engine {
         creating: bool,
     ) -> Result<Vec<u8>> {
         c.check()?;
+        #[cfg(windows)]
+        if pass.is_some() {
+            return Err(Error::new(
+                Code::Unsupported,
+                "Windows 外部 RAR 的安全口令输入尚未验证，已禁用",
+            ));
+        }
         // 探测之后程序被替换时立即停止，不再执行。
         self.unchanged()?;
         let mut task = Process::spawn(cmd, &self.path)?;
