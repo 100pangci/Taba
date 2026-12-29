@@ -2739,6 +2739,69 @@ fn stress_randomized_delete_cancel_keeps_the_archive_consistent() {
 }
 
 #[test]
+fn queue_pause_applies_to_active_rows_and_survives_translating_details() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        ui.queue_manager_open = true;
+        ui.push(Dialog::named(
+            Sheet::Tasks,
+            "queue.manager",
+            &[Button::Details, Button::Ok],
+        ));
+        let mut job = queue_ui::QueueJob {
+            job_id: "a".repeat(32),
+            status: "pausing".into(),
+            ..Default::default()
+        };
+        for (n, state) in ["running", "queued", "password", "conflict", "completed"]
+            .iter()
+            .enumerate()
+        {
+            job.children.push(queue_ui::QueueChild {
+                id: (n + 1).to_string(),
+                status: state.to_string(),
+                source: "路径/运行中.7z".into(),
+                ..Default::default()
+            });
+        }
+        ui.queue_jobs.push(job);
+        ui.queue_sync_dialog();
+        assert_eq!(ui.queue_rows[1].status, "pausing");
+        ui.queue_jobs[0].status = "paused".into();
+        ui.queue_sync_dialog();
+        assert_eq!(
+            ui.queue_rows
+                .iter()
+                .map(|r| r.status.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "paused",
+                "paused",
+                "paused",
+                "password",
+                "conflict",
+                "completed"
+            ]
+        );
+        assert!(ui.dialogs[0].lines[0].starts_with("已暂停"));
+        ui.press(Button::Details);
+        ui.prefs.language = Language::English;
+        ui.queue_sync_dialog();
+        assert!(ui.dialogs[0].lines[0].starts_with("Paused"));
+        for dialog in &ui.dialogs {
+            assert!(
+                dialog
+                    .lines
+                    .iter()
+                    .any(|s| s.contains("[1] Paused") && s.contains("路径/运行中.7z"))
+            );
+        }
+        assert_eq!(ui.queue_jobs[0].children[0].status, "running");
+    }
+}
+
+#[test]
 fn queue_clear_binds_finished_parent_and_defaults_to_cancel() {
     let temp = sandbox();
     for terminal in [true, false] {

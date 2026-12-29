@@ -568,7 +568,7 @@
   "task.parts": "请补齐",
   "queue.manager": "后台任务 · F8 管理",
   "queue.details": "后台任务详情",
-  "queue.job": "任务 {id}  ·  {status}  ·  第 {attempt} 次",
+  "queue.job": "{status}  ·  任务 {id}  ·  第 {attempt} 次",
   "queue.request": "请求",
   "queue.clear": "清除后台任务记录",
   "queue.clear_explain": "清除本任务及全部子项的记录和交付清单，保留源文件与成品。",

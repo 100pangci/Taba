@@ -2012,7 +2012,7 @@ fn localized_detail(lang: Language, s: &str) -> String {
                 .trim_end_matches(" 次")
                 .to_string(),
             "子项" => value.trim_end_matches(" 项").to_string(),
-            "阶段" | "错误" => lang.detail(value),
+            "阶段" | "进度" | "错误" => lang.detail(value),
             _ if key.starts_with("子项 #") => {
                 return format!(
                     "{} #{}  {}",

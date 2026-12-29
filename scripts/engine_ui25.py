@@ -263,9 +263,13 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             else:a.key('f8')
             a.wait_for(job);a.capture('reconnected',job)
             if scenario=='141':
-                verify_pause(job);a.wait_for('已暂停');a.capture('reconnected',job)
-                if mouse:a.click_button('继续')
-                else:a.key('tab','tab','tab','enter')
+                verify_pause(job)
+                try:
+                    a.wait_for('[1] 已暂停')
+                    assert a.capture('reconnected',job).count('已暂停') == 2
+                finally:
+                    if mouse:a.click_button('继续')
+                    else:a.key('down','tab','tab','enter')
                 a.capture('resumed',job)
             verify_background(job)
             a.wait_for('已完成');a.capture('completed',job)

@@ -568,7 +568,7 @@
   "task.parts": "Supply the missing volume",
   "queue.manager": "Background jobs · F8 Manager",
   "queue.details": "Background job details",
-  "queue.job": "Job {id}  ·  {status}  ·  Attempt {attempt}",
+  "queue.job": "{status}  ·  Job {id}  ·  Attempt {attempt}",
   "queue.request": "Request",
   "queue.clear": "Clear background job history",
   "queue.clear_explain": "Removes job records and manifests. Sources and output files are kept.",

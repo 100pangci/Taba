@@ -392,13 +392,14 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             wait_frame('depth=1');capture('reconnected')
             if scenario=='141':
                 verify_pause(job)
-                # 任务编号是变宽字体；裁剪需包含两侧分隔符，不能截断状态首字。
+                # 状态在可变宽度的任务编号之前，重连后同时核对子项状态。
                 # 即使截图断言失败，也通过原界面释放自己暂停的任务，避免孤立 worker。
                 try:
-                    require_text('reconnected','85x22+447+293',['已暂停'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
+                    require_text('reconnected','54x22+179+293',['已暂停'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
+                    require_text('reconnected','54x22+206+316',['已暂停'],['-resize','300%','-colorspace','gray','-contrast-stretch','1%x1%'])
                 finally:
                     if mouse:click(431,388)
-                    else:key('Tab','Tab','Tab','Return')
+                    else:key('Down','Tab','Tab','Return')
                 capture('resumed')
             verify_background(job)
             if mouse:click(208,388 if scenario=='141' else 401)

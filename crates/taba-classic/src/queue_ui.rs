@@ -211,23 +211,29 @@ fn short(s: &str) -> String {
 fn fmt_bytes(n: u64) -> String {
     size(n)
 }
-fn child_summary(child: &QueueChild, lang: Language) -> String {
+impl QueueJob {
+    /// The worker pauses a job, leaving the current item in "running" and
+    /// later items in "queued". Keep stored statuses intact, including
+    /// password and conflict requests which are still actionable.
+    fn item_status<'a>(&'a self, child: &'a QueueChild) -> &'a str {
+        match (self.status.as_str(), child.status.as_str()) {
+            (s @ ("paused" | "pausing"), "running" | "queued") => s,
+            (_, s) => s,
+        }
+    }
+}
+fn child_summary(job: &QueueJob, child: &QueueChild, lang: Language) -> String {
     let dest = child
         .dest
         .as_ref()
         .map(|p| format!(" → {}", p.display()))
         .unwrap_or_else(|| format!("  ·  {}", lang.text("cmd.Test")));
     let mut s = format!(
-        "    [{}] {}  {}{}",
+        "    [{}] {}",
         child.id,
-        lang.label(status_label(&child.status)),
-        child.source.display(),
-        dest
+        lang.label(status_label(job.item_status(child))),
     );
     if matches!(child.status.as_str(), "running" | "paused" | "pausing") {
-        if let Some(stage) = &child.stage {
-            s.push_str(&format!("  ·  {}", lang.label(stage)));
-        }
         if let (Some(done), Some(total)) = (child.done, child.total)
             && total > 0
         {
@@ -240,7 +246,11 @@ fn child_summary(child: &QueueChild, lang: Language) -> String {
         } else if let Some(bytes) = child.bytes.filter(|b| *b > 0) {
             s.push_str(&format!("  ·  {}", fmt_bytes(bytes)));
         }
+        if let Some(stage) = &child.stage {
+            s.push_str(&format!("  ·  {}", lang.detail(stage)));
+        }
     }
+    s.push_str(&format!("  {}{dest}", child.source.display()));
     if let Some(err) = &child.error {
         s.push_str(&format!("  ·  {}", lang.detail(err)));
     }
@@ -286,12 +296,12 @@ fn build_rows(jobs: &[QueueJob], lang: Language) -> (Vec<String>, Vec<QueueRow>)
             dest: None,
         });
         for (index, child) in job.children.iter().enumerate() {
-            lines.push(clip(&child_summary(child, lang), 76));
+            lines.push(clip(&child_summary(job, child, lang), 76));
             rows.push(QueueRow {
                 job_id: job.job_id.clone(),
                 child_id: Some(child.id.clone()),
                 child_index: Some(index),
-                status: child.status.clone(),
+                status: job.item_status(child).to_owned(),
                 request_id: child.request_id.clone(),
                 source: Some(child.source.clone()),
                 dest: child.dest.clone(),
@@ -380,15 +390,32 @@ impl Ui {
         if !self.queue_manager_open {
             return;
         }
-        let Some(d) = self.dialogs.last() else {
+        let lang = self.prefs.language.current();
+        // A language change may occur above the task list. Rebuild the child
+        // summaries of that specific job without touching its stored data.
+        for view in &mut self.dialogs {
+            if let Some((id, start)) = &view.queue_children
+                && let Some(job) = self.queue_jobs.iter().find(|j| &j.job_id == id)
+            {
+                view.lines.truncate(*start);
+                view.lines.extend(
+                    job.children
+                        .iter()
+                        .map(|child| child_summary(job, child, lang)),
+                );
+            }
+        }
+        let Some(d) = self
+            .dialogs
+            .iter_mut()
+            .rev()
+            .find(|d| matches!(d.sheet, Sheet::Tasks))
+        else {
             self.queue_manager_open = false;
             self.queue_rows.clear();
             return;
         };
-        if !matches!(d.sheet, Sheet::Tasks) {
-            return;
-        }
-        let (mut lines, rows) = build_rows(&self.queue_jobs, self.prefs.language.current());
+        let (mut lines, rows) = build_rows(&self.queue_jobs, lang);
         if lines.is_empty() {
             lines.push("暂无后台任务。".into());
         }
@@ -403,17 +430,14 @@ impl Ui {
             })
             .unwrap_or_else(|| d.chosen.min(count.saturating_sub(1)));
         self.queue_rows = rows;
-        if let Some(d) = self.dialogs.last_mut() {
-            let old_top = d.top;
-            let focus_button = d.button();
-            d.lines = lines;
-            d.chosen = chosen;
-            d.top = old_top.min(d.lines.len().saturating_sub(1));
-            if let Some(b) = focus_button {
-                d.focus_button(b);
-            }
-            d.error = self.queue_error.clone().unwrap_or_default();
+        let focus_button = d.button();
+        d.lines = lines;
+        d.chosen = chosen;
+        d.top = d.top.min(d.lines.len().saturating_sub(1));
+        if let Some(b) = focus_button {
+            d.focus_button(b);
         }
+        d.error = self.queue_error.clone().unwrap_or_default();
         self.dirty = true;
     }
 
@@ -660,6 +684,8 @@ impl Ui {
                     lines.push(format!("请求 ID  {req}"));
                 }
                 lines.push(format!("子项  {} 项", job.children.len()));
+                let mut view =
+                    Dialog::named(Sheet::Message, "queue.details", &[Button::Ok, Button::Copy]);
                 if let Some(index) = row.child_index
                     && let Some(child) = job.children.get(index)
                 {
@@ -667,7 +693,7 @@ impl Ui {
                     lines.push(format!(
                         "子项 #{}  {}",
                         child.id,
-                        status_label(&child.status)
+                        status_label(job.item_status(child))
                     ));
                     lines.push(format!("来源  {}", child.source.display()));
                     if let Some(dest) = &child.dest {
@@ -701,12 +727,11 @@ impl Ui {
                         lines.push(format!("结果  {result}"));
                     }
                 } else {
+                    view.queue_children = Some((job.job_id.clone(), lines.len()));
                     for child in &job.children {
-                        lines.push(child_summary(child, self.prefs.language.current()));
+                        lines.push(child_summary(job, child, self.prefs.language.current()));
                     }
                 }
-                let mut view =
-                    Dialog::named(Sheet::Message, "queue.details", &[Button::Ok, Button::Copy]);
                 // 只在已结束的父任务详情提供整条记录操作，子项不能代替父任务授权。
                 if row.child_id.is_none()
                     && matches!(
