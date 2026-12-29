@@ -1,12 +1,10 @@
 mod cli;
 mod close;
+mod launch;
 #[cfg(feature = "tui")]
 mod tui;
 use clap::Parser;
-use std::{
-    io::{self, IsTerminal},
-    process::ExitCode,
-};
+use std::process::ExitCode;
 use taba_core::{Code, Error};
 fn password_argument(s: &std::ffi::OsStr) -> bool {
     let arg = s.to_string_lossy();
@@ -46,26 +44,33 @@ fn main() -> ExitCode {
         .skip(1)
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
-    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    if first.is_empty() && (!interactive || !cfg!(feature = "tui")) {
-        println!(
-            "Taba {}  ·  taba {}<list|test|extract|create> …  ·  taba --help",
-            taba_core::VERSION,
-            if cfg!(feature = "tui") {
-                "tui [路径]  /  "
-            } else {
-                ""
+    let signals = launch::Signals::collect();
+    let interactive = signals.interactive;
+    match launch::route(&args[1..], signals) {
+        launch::Route::Gui(path) => return launch::desktop(path),
+        launch::Route::Error(message) => {
+            return cli::output("help", json, Err(Error::new(Code::Usage, message)));
+        }
+        launch::Route::Tui => {
+            if args.get(1).is_some_and(|s| s == "--tui") {
+                args[1] = "tui".into();
+            } else if args.get(1).is_none_or(|s| s != "tui") {
+                args.insert(1, "tui".into());
             }
-        );
-        return ExitCode::SUCCESS;
-    }
-    #[cfg(feature = "tui")]
-    if !matches!(
-        first.as_str(),
-        "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui" | "help"
-    ) && !first.starts_with('-')
-    {
-        args.insert(1, "tui".into());
+        }
+        launch::Route::Cli => (),
+        launch::Route::Usage => {
+            println!(
+                "Taba {}  ·  taba {}<list|test|extract|create> …  ·  taba --help",
+                taba_core::VERSION,
+                if cfg!(feature = "tui") {
+                    "tui [路径]  /  "
+                } else {
+                    ""
+                }
+            );
+            return ExitCode::SUCCESS;
+        }
     }
     let name = match first.as_str() {
         "list" | "test" | "extract" | "create" | "jobs" | "engines" | "batch" | "tui" => {

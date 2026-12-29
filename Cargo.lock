@@ -7308,6 +7308,7 @@ dependencies = [
  "serde_json",
  "taba-classic",
  "taba-core",
+ "taba-desktop",
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
@@ -7338,7 +7339,6 @@ dependencies = [
 name = "taba-desktop"
 version = "0.1.0"
 dependencies = [
- "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit",

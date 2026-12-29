@@ -1,4 +1,3 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod dialog;
 mod icons;
 mod paint;
@@ -303,15 +302,13 @@ impl Desktop {
         }
     }
 }
-fn main() {
+pub fn run(target: Option<PathBuf>) {
     // Opt-in timing for the product binary. It emits no filename or contents.
     let start = std::time::Instant::now();
-    let measure = std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1")
-        && std::env::args_os().nth(1).is_some();
+    let measure =
+        std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1") && target.is_some();
     let prefs = Preferences::load();
-    let path = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
+    let path = target
         .or_else(|| prefs.last.clone().filter(|d| d.is_dir()))
         .or_else(std::env::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
