@@ -1397,7 +1397,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         wait_frame('depth=0','loading=false','busy=false');capture('return')
         if not scenario:
             for stage,expected in [('auto',['RAR引擎可用','PATH']),('explicit',['RAR引擎可用','设置']),('missing',['RAR引擎不可用']),('recheck',['RAR引擎不可用']),('reset',['RAR引擎可用','PATH'])]:
-                require_text(stage,'628x52+165+150',expected,['-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%'],'chi_sim+eng','6')
+                # 只读引擎状态行，避免上方随机缓存目录被识别为状态的一部分。
+                require_text(stage,'625x24+166+173',expected,['-resize','300%'],'chi_sim+eng','7')
             checks=dict(explicit=True,missing=True,reset=True,automatic=True,rechecked=True,read_disabled=True,form_retained=True)
         if mouse:click(25,15);click(75,240)
         else:key('F9',*['Down']*8,'Return')
