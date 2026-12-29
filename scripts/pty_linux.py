@@ -279,7 +279,8 @@ class Terminal:
             self.key('m')
             for _ in range(menu_idx):
                 self.key('right')
-            for _ in range(item_idx):
+            # 工具菜单首项新增 RAR 修复，旧场景仍按原动作名称验收。
+            for _ in range(item_idx + int(menu_idx == 2)):
                 self.key('down')
             self.key('enter')
 

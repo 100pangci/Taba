@@ -27,13 +27,13 @@ flows={1:[1,3],2:[5],51:[5],52:[5],3:[2,4],4:[5,11,12,13],6:[6,16],7:[7],9:[9],9
 
 if args.package_sha:
     flows.update({i:[7] for i in range(70,80)})
-    flows.update({53:[5],54:[5],101:[1],102:[1],111:[11],131:[13],141:[14],142:[14],151:[15],161:[16],201:[2]})
+    flows.update({53:[5],54:[5],101:[1],102:[1],111:[11],131:[13],141:[14],142:[14],151:[15],161:[16],201:[2],202:[2]})
     flows.update({i:[i] for i in (8,10,11,12,13,14,15)})
 
 def driver(route,flow):
     gui=route.startswith('gui')
     mode='mouse' if route.endswith('mouse') else 'keyboard'
-    if flow in range(70,80) or flow in (8,10,12,14,15,101,102,111,131,141,142,151,161,201) or (gui and flow in (3,11,12,13,53,54)):
+    if flow in range(70,80) or flow in (8,10,12,14,15,101,102,111,131,141,142,151,161,201,202) or (gui and flow in (3,11,12,13,53,54)):
         script='gui_engine25.py' if gui else 'engine_ui25.py';params=[mode,str(flow)]
     elif flow in (6,7,9,91,92,93) or (gui and flow in (1,51,52)):
         script='gui_engine25.py' if gui else 'engine_ui25.py'
@@ -84,7 +84,7 @@ for ui in ('tui','gui'):
     if args.only and args.only!=ui:continue
     if ui=='gui' and not args.has_gui:continue
     pairs=[(route,n) for route in (ui+'-mouse',ui+'-keys') if not args.route or route==args.route for n,ids in flows.items() if not args.scenario or args.scenario in ids]
-    if ui=='gui':pairs=[pair for pair in pairs if pair[1] in (1,6,7,8,9,10,14,15,91,92,93,51,52) or (args.package_sha and pair[1] in (*range(70,80),3,11,12,13,53,54,101,102,111,131,141,142,151,161,201))]
+    if ui=='gui':pairs=[pair for pair in pairs if pair[1] in (1,6,7,8,9,10,14,15,91,92,93,51,52) or (args.package_sha and pair[1] in (*range(70,80),3,11,12,13,53,54,101,102,111,131,141,142,151,161,201,202))]
     else:pairs=[pair for pair in pairs if pair[1] not in (11,13,51,52,53,54)]
     if args.package_sha:
         for route in {route for route,_ in pairs}:

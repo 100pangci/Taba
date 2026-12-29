@@ -57,7 +57,10 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
     env=ui.base_env(root);env.pop('TABA_RAR',None)
     scenario=sys.argv[4] if len(sys.argv)>4 else ''
     secret=secrets.token_hex(12)
-    if scenario=='102':
+    if scenario=='202':
+        import runpy
+        verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](cwd, ui.output)
+    elif scenario=='102':
         (cwd/'inside').mkdir()
         (cwd/'inside'/'needle.txt').write_bytes(b'found')
         (cwd/'inside'/'other.txt').write_bytes(b'other')
@@ -269,6 +272,17 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 else:a.key('esc')
                 a.wait_absent('关闭');a.settle()
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='202':
+            a.wait_for('broken.rar')
+            if mouse:a.click_mark('broken.rar');a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
+            else:a.mark_by_name('broken.rar');a.key('m','right','right','enter')
+            a.wait_for('另存为');a.capture('repair')
+            if mouse:a.click_button('确定')
+            else:a.key('enter')
+            a.wait_for('修复 RAR · 完成',timeout=20);a.capture('result')
+            checks=verify_repaired()
+            if mouse:a.click_button('关闭')
+            else:a.key('enter')
         elif scenario=='201':
             cfg=root/'cfg/taba/settings.json'
             a.wait_for('item3.txt');a.capture('start')
@@ -279,7 +293,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             else:a.key('\x1b[21;2~')
             a.wait_for('切换标记');a.capture('context')
             if mouse:a.click_text('切换标记')
-            else:a.key(*['down']*9,'enter')
+            else:a.key(*['down']*4,'enter')
             a.wait_for('已选 0 项');a.capture('toggled')
             if mouse:a.click_text('item0.txt')
             else:a.move_to('item0.txt')

@@ -24,7 +24,10 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     create=bool(fmt)
     batch=len(sys.argv)>4 and sys.argv[4].startswith('batch')
     scenario=sys.argv[4] if len(sys.argv)>4 else ''
-    if scenario=='102':
+    if scenario=='202':
+        import runpy
+        verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](work, out)
+    elif scenario=='102':
         (work/'inside').mkdir()
         (work/'inside'/'needle.txt').write_bytes(b'found')
         (work/'inside'/'other.txt').write_bytes(b'other')
@@ -399,19 +402,32 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 else:key('Escape')
                 wait_frame('depth=0','loading=false')
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='202':
+            if mouse:click(19,194);click(145,15);click(183,41)
+            else:key('space','F9','Right','Right','Return')
+            capture('repair')
+            if mouse:click(703,403)
+            else:key('Return')
+            deadline=time.monotonic()+20
+            while not (work/'broken.repaired.rar').exists() and time.monotonic()<deadline:time.sleep(.1)
+            time.sleep(.3);capture('result')
+            checks=verify_repaired()
+            if mouse:click(792,411)
+            else:key('Return')
         elif scenario=='201':
             cfg=root/'cfg/taba/settings.json'
             def menu(group,index):
+                position=index+int(group==2)
                 if mouse:
                     x=145 if group==2 else 200
-                    click(x,15);capture(f'menu-{group}-{index}');click(x+38,41+26*index)
-                else:key('F9',*['Right']*group,*['Down']*index,'Return')
+                    click(x,15);capture(f'menu-{group}-{index}');click(x+38,41+26*position)
+                else:key('F9',*['Right']*group,*['Down']*position,'Return')
             capture('start')
             if mouse:click(19,194);capture('one');click(882,14)
             else:key('space');capture('one');key('Menu')
             capture('context')
-            if mouse:click(156,406)
-            else:key(*['Down']*9,'Return')
+            if mouse:click(156,276)
+            else:key(*['Down']*4,'Return')
             capture('toggled')
             if mouse:click(120,194)
             else:key('Home','Down')
@@ -433,7 +449,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             menu(3,2);capture('reset')
             assert json.loads(cfg.read_bytes())['widths'][0]==36
             for stage,count in [('one',1),('toggled',0),('range',3),('inverted',1),('all',4),('clear',0)]:
-                require_text(stage,'95x22+4+608',[f'已选{count}项'],['-resize','300%'])
+                require_text(stage,'95x22+4+636',[f'已选{count}项'],['-resize','300%'])
             commands=[line.split()[-1] for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI command ')]
             if commands[-9:]!=['Actions','Select','Anchor','Range','Invert','All','Clear','Layout','Reset']:raise RuntimeError('选区操作顺序不符')
             checks=['marked_one','context_toggle','column_width','layout_reset','selection_counts']
@@ -791,8 +807,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     if mouse:click(85,15);capture('commands');click(121,216)
                     else:key('F9','Right',*['Down']*7,'Return')
                     wait_frame('depth=0','loading=false');capture('located')
-                    if mouse:click(145,15);capture('tools');click(182,216)
-                    else:key('F9','Right','Right',*['Down']*7,'Return')
+                    if mouse:click(145,15);capture('tools');click(182,242)
+                    else:key('F9','Right','Right',*['Down']*8,'Return')
                     search('filtered')
                 if mouse:click(19,194)
                 else:key('space')
@@ -977,6 +993,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             checks.extend(['volume_test','volume_search','volume_selection','missing_volume','wrong_volume_password','volume_corruption','volume_restored'])
         elif scenario=='102':
             def command(menu,item):
+                item+=int(menu==2)
                 if mouse:click(24+57*menu,15);click(66+57*menu,41+26*item)
                 else:key('F9',*['Right']*menu,*['Down']*item,'Return')
             command(0,0);wait_frame('field=path');capture('open-dialog')

@@ -34,9 +34,9 @@ assert commands and len(commands)==len(set(commands))
 if strict:
     import tarfile,subprocess,math
     shared=re.findall(r'^    (\w+),"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
-    if len(shared)!=33 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
+    if len(shared)!=34 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
     requirements[8]+=' 重复来源去重 输出目录不重扫'
-    flows.update({1:[1,101,102],2:[3,201],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8],10:[10],11:[4,11,111],12:[4,12],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
+    flows.update({1:[1,101,102],2:[3,201,202],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8],10:[10],11:[4,11,111],12:[4,12],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
 rows=[]
 summary={}
 links={}
@@ -228,6 +228,16 @@ for package in ['full','terminal']:
                     if checks.get('front_delivery') and set(files)=={'payload.bin','payload.zip','payload/payload.bin'} and all(
                             re.fullmatch('[0-9a-f]{64}',v) for v in files.values()) and files['payload.bin']==files['payload/payload.bin']!=files['payload.zip']:mark(8)
                 if not strict and n==13 and checks.get('foreground_test'):mark(1)
+                if strict and n==2 and f==202:
+                    hashes=read(p.parent/'repair.json')
+                    prefix=('mouse' if route.endswith('mouse') else 'keyboard')
+                    if not gui:prefix='engine-'+prefix
+                    if (checks.get('repair_verified') and checks.get('source_unchanged')
+                            and hashes['repaired']==hashes['original']!=hashes['source']
+                            and all(re.fullmatch('[0-9a-f]{64}',h) for h in hashes.values())
+                            and all((p.parent/(prefix+'-'+stage+('.png' if gui else '.txt'))).is_file() for stage in ('repair','result'))
+                            and (not gui or 'TABA_UI command Repair' in (p.parent/'events.txt').read_text().splitlines())):
+                        links.setdefault('Repair',{})[column]=dict(check='repair_verified',evidence=str(p.relative_to(root)),scenario=n)
                 if strict and n==2 and f==201:
                     mode='mouse' if route.endswith('mouse') else 'keyboard'
                     def selection_stage(stage):
