@@ -110,6 +110,10 @@ fn run_build(mut command: Command, log: &Path, what: &str) {
 }
 
 fn build_linux() {
+    // glibc localtime and gmtime share a buffer. Concurrent ZIP readers can
+    // otherwise disagree about the timestamp of a byte-identical member.
+    const TIME_BIAS: &str = include_str!("../../engine/linux-time.inc");
+    println!("cargo:rerun-if-changed=../../engine/linux-time.inc");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let src = Path::new("../../engine/7z2606-src.tar.xz");
     println!("cargo:rerun-if-changed={}", src.display());
@@ -120,7 +124,11 @@ fn build_linux() {
     let so = build.join("7z.so");
     let stamp = out.join("seven-build.stamp");
     let archive = fs::read(src).expect("读取 7-Zip 源码包");
-    let want = format!("{:016x}\n", fnv1a(&archive));
+    let want = format!(
+        "{:016x}-{:016x}\n",
+        fnv1a(&archive),
+        fnv1a(TIME_BIAS.as_bytes())
+    );
     let makefile = tree.join("CPP/7zip/Bundles/Format7zF/makefile.gcc");
     let fresh = so.is_file()
         && makefile.is_file()
@@ -133,6 +141,24 @@ fn build_linux() {
         let mut tar = Command::new("tar");
         tar.args(["-xf"]).arg(src).arg("-C").arg(&tree);
         run_build(tar, &out.join("seven-tar.log"), "解压 7-Zip 源码包");
+
+        let file = tree.join("CPP/Common/MyWindows.cpp");
+        let source = fs::read_to_string(&file).unwrap();
+        let (before, body) = source
+            .split_once("static LONG TIME_GetBias()")
+            .expect("expected the 7-Zip 26.06 POSIX time implementation");
+        let (bias, rest) = body
+            .split_once("#define TICKS_PER_SEC")
+            .expect("missing end of the POSIX time function");
+        assert!(bias.contains("localtime(&utc)") && bias.contains("gmtime(&utc)"));
+        // The upstream tar stores the original file read-only.
+        let modified = file.with_extension("cpp.new");
+        fs::write(
+            &modified,
+            format!("{before}{TIME_BIAS}\n#define TICKS_PER_SEC{rest}"),
+        )
+        .unwrap();
+        fs::rename(modified, file).unwrap();
 
         fs::create_dir_all(&build).unwrap();
         let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "2".into());

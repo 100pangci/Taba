@@ -108,7 +108,7 @@ JSON v1 保持 `schema_version / command / status / data / error`。退出 0 成
 
 构建基于 Fedora 45、glibc 2.44、x86_64。其他系统要检查 `ldd ./taba`、`ldd ./engine/7z.so`，桌面需 GPUI 支持的图形会话、驱动与中文字体。未声明跨发行版静态便携。
 
-随包的 7-Zip 26.06 动态库从 `engine/7z2606-src.tar.xz` 中未修改的上游源码构建，可用兼容构建替换。版权 Igor Pavlov 等，见 `engine/License.txt`、`COPYING.txt`、`unRarLicense.txt`。含受 unRAR 限制的解码代码，不得用于开发 RAR 兼容压缩程序。Rust 依赖来源、版本、校验值和许可证见 `third-party/cargo-licenses.tsv` 和 `cargo-notices.txt`；相关源码链接为对应版本 crate。HarfRust 许可来自上游提交 efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca。本地测试构建不决定 Taba 自身许可证。
+随包的 7-Zip 26.06 动态库可用兼容构建替换。`engine/7z2606-src.tar.xz` 是上游原包。Linux 版在构建时替换一个函数以修复多个线程同时读取 ZIP 时间的竞争。重建时先解开源码包，用随附 `engine/linux-time.inc` 的全文替换 `CPP/Common/MyWindows.cpp` 中的整个 `static LONG TIME_GetBias()` 函数。转到 `CPP/7zip/Bundles/Format7zF`，执行 `make -f makefile.gcc CXX_WARN_FLAGS=-Wno-error`。版权 Igor Pavlov 等，见 `engine/License.txt`、`COPYING.txt`、`unRarLicense.txt`。含受 unRAR 限制的解码代码，不得用于开发 RAR 兼容压缩程序。Rust 依赖来源、版本、校验值和许可证见 `third-party/cargo-licenses.tsv` 和 `cargo-notices.txt`；相关源码链接为对应版本 crate。HarfRust 许可来自上游提交 efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca。本地测试构建不决定 Taba 自身许可证。
 
 在 F8 后台任务列表中选择已结束的父任务，进入详情后可用“清除记录…”。默认取消，确认只清除该任务及其子项的历史记录和交付清单，保留源文件和成品。进行中或等待口令、冲突的任务不能清除。
 

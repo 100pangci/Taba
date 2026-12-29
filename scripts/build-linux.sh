@@ -36,7 +36,7 @@ package() {
     name=$(python3 -I scripts/distribution.py --stem "$kind")
     dir=$work/$name; mkdir -p "$dir/engine"
     install -m755 "$src/taba" "$dir/"
-    cp "$src/engine/7z.so" engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$dir/engine/"
+    cp "$src/engine/7z.so" engine/{7z2606-src.tar.xz,linux-time.inc,COPYING.txt,License.txt,unRarLicense.txt} "$dir/engine/"
     cp -r "$work/notices" "$dir/third-party"
     cp docs/linux.md "$dir/README.md"
     (cd "$dir"; file taba engine/7z.so; ldd taba; ldd engine/7z.so; sha256sum taba engine/7z.so) >"$work/$name.elf"

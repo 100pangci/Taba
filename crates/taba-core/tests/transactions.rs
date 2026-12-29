@@ -1008,3 +1008,30 @@ fn reject_executables_and_disguised_documents_before_launch_or_retention() {
             .is_empty()
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_zip_directory_reads_keep_identical_timestamps() {
+    let _dir = sandbox();
+    let reference = driver(&Control::default());
+    assert!(reference.entries.iter().all(|v| v.modified.is_some()));
+    const THREADS: usize = 12;
+    let barrier = std::sync::Barrier::new(THREADS);
+    thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..160 {
+                    let actual = driver(&Control::default());
+                    assert_eq!(actual.entries.len(), reference.entries.len());
+                    for (a, b) in actual.entries.iter().zip(&reference.entries) {
+                        assert_eq!(a.modified, b.modified);
+                        assert_eq!(a.created, b.created);
+                        assert_eq!(a.accessed, b.accessed);
+                        assert!(a == b, "directory metadata changed");
+                    }
+                }
+            });
+        }
+    });
+}
