@@ -179,23 +179,8 @@ impl Action {
                     "update.required",
                     [("size", Argument::Raw(size(plan.required())))],
                 ));
-                for item in plan.targets() {
-                    c.check()?;
-                    d.message(Message::new(
-                        "display.status",
-                        [
-                            (
-                                "action",
-                                Argument::Text(if item.replace_index.is_some() {
-                                    "form.replace"
-                                } else {
-                                    "cmd.Add"
-                                }),
-                            ),
-                            ("phase", Argument::Raw(item.path.clone())),
-                        ],
-                    ));
-                }
+                // The scene formats only visible targets from this immutable plan.
+                c.check()?;
                 Ok(Event::Dialog(Box::new(d)))
             }
             Self::Commit(a, plan) => {

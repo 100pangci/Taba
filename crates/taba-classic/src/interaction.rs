@@ -1194,10 +1194,7 @@ impl Ui {
         let records = d.selectable_records();
         if !directory && !records && matches!(k, "pageup" | "pagedown") {
             let step = self.dialog_page as isize;
-            d.top = d
-                .top
-                .saturating_add_signed(if k == "pageup" { -step } else { step })
-                .min(d.scroll_last());
+            d.move_lines(if k == "pageup" { -step } else { step });
             return;
         }
         // A batch destination is previewed live, so every edit has to rebuild
@@ -1217,6 +1214,14 @@ impl Ui {
         if matches!(k, "pageup" | "pagedown" | "home" | "end" | "up" | "down")
             && (directory || d.fields.is_empty())
         {
+            if d.windowed() {
+                match k {
+                    "home" | "end" => d.edge(k == "end"),
+                    "up" => d.move_lines(-1),
+                    _ => d.move_lines(1),
+                }
+                return;
+            }
             let last = d.scroll_last();
             let n = if directory || records {
                 &mut d.chosen
@@ -1620,7 +1625,7 @@ impl Ui {
                             .min(d.scroll_last());
                         d.focus = 1;
                     } else {
-                        d.top = d.top.saturating_add_signed(n as isize).min(d.scroll_last());
+                        d.move_lines(n as isize);
                     }
                     self.dirty = true;
                 }
@@ -1912,7 +1917,7 @@ impl Ui {
                         d.chosen = d.chosen.saturating_add_signed(n).min(d.scroll_last());
                         d.focus = 1;
                     } else {
-                        d.top = d.top.saturating_add_signed(n).min(d.scroll_last());
+                        d.move_lines(n);
                     }
                 }
             }

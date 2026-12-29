@@ -1,6 +1,8 @@
 use crate::*;
+mod window;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+pub(crate) use window::Flow;
 
 // A history row is one hit target. Preserve the tail of long paths for
 // disambiguation. Selection always reads the original, unabridged address.
@@ -1093,36 +1095,6 @@ impl Scene {
         let directory = matches!(d.sheet, Sheet::Directory { .. });
         let records = d.selectable_records();
         let history = matches!(d.sheet, Sheet::History);
-        // Translate complete semantic lines before wrapping. Otherwise a long
-        // source path can displace the scope, and wrapping a progress report
-        // can leave stale fragments of the previous language on screen.
-        let rendered;
-        let lines =
-            if directory || records || matches!(d.sheet, Sheet::Preview | Sheet::Delete { .. }) {
-                &d.lines
-            } else {
-                let width = if t {
-                    (inner - 4).min(66)
-                } else {
-                    ((inner - 36) / 8).min(75)
-                }
-                .max(1) as usize;
-                rendered = d
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(i, line)| {
-                        let translated = localized_line(lang, d, i, line);
-                        if translated.width() > width {
-                            wrap_label(&translated, width)
-                        } else {
-                            vec![translated]
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                &rendered
-            };
-        d.display_lines = lines.len();
         let inline = if t {
             0
         } else {
@@ -1154,6 +1126,38 @@ impl Scene {
         };
         let fixed = top + gap * 2 + nf * r + line + r * button_rows + if t { 1 } else { 12 };
         let max_lines = ((self.h - 2 * gap - fixed) / line).max(1) as usize;
+        // Translate complete semantic lines before wrapping. Otherwise a long
+        // source path can displace the scope, and wrapping a progress report
+        // can leave stale fragments of the previous language on screen.
+        let width = if t {
+            (inner - 4).min(66)
+        } else {
+            ((inner - 36) / 8).min(75)
+        }
+        .max(1) as usize;
+        let window = d.windowed().then(|| d.page(lang, width, max_lines));
+        let rendered;
+        let lines = if let Some(page) = &window {
+            &page.lines
+        } else if directory || records || matches!(d.sheet, Sheet::Preview | Sheet::Delete { .. }) {
+            &d.lines
+        } else {
+            rendered = d
+                .lines
+                .iter()
+                .enumerate()
+                .flat_map(|(i, line)| {
+                    let translated = localized_line(lang, d, i, line);
+                    if translated.width() > width {
+                        wrap_label(&translated, width)
+                    } else {
+                        vec![translated]
+                    }
+                })
+                .collect::<Vec<_>>();
+            &rendered
+        };
+        d.display_lines = window.as_ref().map_or(lines.len(), |p| p.total);
         ui.dialog_page = max_lines;
         let count = if directory {
             max_lines.min(13)
@@ -1236,15 +1240,20 @@ impl Scene {
                 d.top = d.chosen + 1 - count
             }
         }
-        d.top = d.top.min(lines.len().saturating_sub(count));
+        let skip = if window.is_some() {
+            0
+        } else {
+            d.top = d.top.min(lines.len().saturating_sub(count));
+            d.top
+        };
         self.modal_content = Rect {
             x: left,
             y: py,
             w: inner,
             h: line * count as i32,
         };
-        let scroll = lines.len() > count;
-        for (i, s) in lines.iter().enumerate().skip(d.top).take(count) {
+        let scroll = window.as_ref().map_or(lines.len() > count, |p| p.scroll);
+        for (i, s) in lines.iter().enumerate().skip(skip).take(count) {
             let selected = (directory || records) && d.chosen == i;
             let role = if selected {
                 Role::Active
@@ -1500,8 +1509,10 @@ impl Scene {
             format!(
                 "{}–{} / {}  ·  {}",
                 d.top + 1,
-                (d.top + count).min(lines.len()),
-                lines.len(),
+                window
+                    .as_ref()
+                    .map_or((d.top + count).min(lines.len()), |p| p.last + 1),
+                d.display_lines,
                 lang.text("nav.scroll")
             )
         } else if let Sheet::Repair(source) = &d.sheet

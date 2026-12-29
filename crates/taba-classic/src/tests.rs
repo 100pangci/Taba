@@ -3889,3 +3889,88 @@ fn inline_and_full_diagnostics_retranslate_without_touching_the_draft_or_path() 
         assert_eq!(ui.language(), Language::Chinese);
     }
 }
+
+#[test]
+fn large_dialog_keeps_every_path_and_only_wraps_the_viewport() {
+    let dir = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(dir.path(), terminal);
+        let mut d = Dialog::named(Sheet::Message, "cmd.Append", &[Button::Close]);
+        d.message(Message::text("edit.retain"));
+        d.lines
+            .extend((1..100_000).map(|i| format!("{i} · {{刷新}}/取消.txt")));
+        ui.push(d);
+        let start = Instant::now();
+        let first = frame(&mut ui);
+        assert_eq!(ui.dialogs[0].display_lines, 100_000);
+        assert!(
+            first
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("1 · {刷新}/取消.txt"))
+        );
+        keys(&mut ui, "end");
+        let last = frame(&mut ui);
+        assert!(
+            last.tiles
+                .iter()
+                .any(|t| t.text.contains("99999 · {刷新}/取消.txt"))
+        );
+        let anchor = ui.dialogs[0].top;
+        keys(&mut ui, "pageup");
+        frame(&mut ui);
+        assert!(ui.dialogs[0].top < anchor);
+        keys(&mut ui, "home");
+        ui.prefs.language = Language::English;
+        let first = frame(&mut ui);
+        assert!(first.tiles.iter().any(|t| t.text.contains("Plaintext")));
+        assert!(
+            first
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("1 · {刷新}/取消.txt"))
+        );
+        println!(
+            "100000 rows terminal={terminal} four frames {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn append_preview_uses_the_immutable_plan_and_can_reach_its_final_target() {
+    let root = sandbox();
+    let dir = root.path().join("素材");
+    for i in 0..35 {
+        fs::write(dir.join(format!("{i:03} {{刷新}}.txt")), b"entry").unwrap();
+    }
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        let a = ui.browser.archive().unwrap().clone();
+        let base = ui.browser.place().base.clone();
+        ui.plan_append(a, base, vec![dir.canonicalize().unwrap()]);
+        settle(&mut ui);
+        let d = ui.dialogs.last().unwrap();
+        let Sheet::Document(DocumentDialog::Confirm(_, plan)) = &d.sheet else {
+            panic!("expected plan")
+        };
+        let last = plan.targets().last().unwrap().path.clone();
+        let count = plan.targets().len();
+        assert!(count >= 36 && d.lines.len() == 3 && d.windowed());
+        let first = frame(&mut ui);
+        assert_eq!(ui.dialogs.last().unwrap().display_lines, count + 3);
+        assert!(first.tiles.iter().any(|t| t.text.contains("写入")));
+        keys(&mut ui, "end");
+        ui.prefs.language = Language::English;
+        let s = frame(&mut ui);
+        let text = s
+            .tiles
+            .iter()
+            .filter(|t| t.role == Role::Text)
+            .map(|t| t.text.as_str())
+            .collect::<String>();
+        assert!(text.contains(&last), "{last} in {text}");
+        keys(&mut ui, "escape");
+        assert!(ui.dialogs.is_empty());
+    }
+}
