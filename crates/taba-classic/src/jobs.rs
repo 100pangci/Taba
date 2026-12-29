@@ -635,6 +635,7 @@ impl Ui {
         }
     }
     pub fn poll(&mut self) -> bool {
+        self.poll_rar();
         self.readers.retain(|h| !h.is_finished());
         // Exit owns the top layer. In-flight callbacks wait until the user
         // chooses to return or cancel instead of obscuring that decision.
@@ -683,6 +684,17 @@ impl Ui {
                         }
                         let fallback = view.location.place.base != n.loc.place.base;
                         self.browser.install(view, n.travel, n.locate);
+                        if self.browser.archive().is_none()
+                            && self
+                                .browser
+                                .view
+                                .catalog
+                                .rows
+                                .iter()
+                                .any(|r| matches!(r.archive, Some(Format::Rar | Format::Rar5)))
+                        {
+                            self.request_rar();
+                        }
                         self.browser.ensure_visible(self.page);
                         self.address.set(self.browser.address());
                         self.focus = Focus::List;

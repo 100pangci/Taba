@@ -430,6 +430,8 @@ pub struct Ui {
     pending_exit: bool,
     return_focus: Focus,
     last_open: Option<PathBuf>,
+    rar_pending: Option<(Control, mpsc::Receiver<serde_json::Value>)>,
+    rar_checked: Option<Instant>,
     pub(crate) rar_probe: Option<serde_json::Value>,
     pub(crate) queue_jobs: Vec<queue_ui::QueueJob>,
     pub(crate) queue_rows: Vec<queue_ui::QueueRow>,
@@ -475,6 +477,8 @@ impl Ui {
             pending_exit: false,
             return_focus: Focus::List,
             last_open: None,
+            rar_pending: None,
+            rar_checked: None,
             rar_probe: None,
             queue_jobs: Vec::new(),
             queue_rows: Vec::new(),
@@ -613,6 +617,7 @@ impl Ui {
 }
 impl Drop for Ui {
     fn drop(&mut self) {
+        self.reset_rar();
         self.stats.stop();
         self.stop_picker();
         self.stop_batch();

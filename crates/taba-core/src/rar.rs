@@ -16,8 +16,8 @@ mod discovery;
 mod inputs;
 mod repair;
 mod runner;
-pub use discovery::probe;
 use discovery::{Engine, locate};
+pub use discovery::{probe, probe_with};
 pub use repair::repair;
 use runner::Process;
 

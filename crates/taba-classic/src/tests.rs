@@ -2750,3 +2750,52 @@ fn help_identifies_linux_on_both_surfaces() {
         assert!(header[0].ends_with("Linux x64"));
     }
 }
+
+#[test]
+fn rar_menu_remains_interactive_before_reply() {
+    let dir = sandbox();
+    fs::write(dir.path().join("慢.rar"), b"Rar!\x1a\x07\x01\0").unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "慢.rar");
+        ui.reset_rar();
+        let (release, wait) = mpsc::channel();
+        let (started, ready) = mpsc::channel();
+        ui.spawn_rar(move |_| {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            serde_json::json!({"available":true,"repair":true})
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut times = Vec::new();
+        for _ in 0..30 {
+            let start = Instant::now();
+            ui.select_menu(Menu::Context, 1, 1);
+            let _scene = frame(&mut ui);
+            times.push(start.elapsed().as_micros());
+            assert!(ui.menu.is_some());
+            assert!(ui.reason(Cmd::Repair).is_some());
+            ui.key("down", false);
+            assert_ne!(ui.menu_item, 0);
+            ui.key("escape", false);
+            assert!(ui.menu.is_none());
+            assert!(ui.rar_pending.is_some());
+        }
+        let cold = times[0];
+        times.sort();
+        println!(
+            "terminal={terminal} menu_us cold={cold} p50={} p95={} max={}",
+            times[14], times[28], times[29]
+        );
+        ui.select_menu(Menu::Context, 1, 1);
+        release.send(()).unwrap();
+        let start = Instant::now();
+        while ui.rar_pending.is_some() {
+            ui.poll();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        assert!(ui.reason(Cmd::Repair).is_none());
+        assert!(ui.menu.is_none());
+    }
+}

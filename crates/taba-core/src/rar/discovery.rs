@@ -55,7 +55,32 @@ pub(super) struct Features {
     pub repair: bool,
 }
 
-static CACHE: Mutex<Option<(Identity, Features)>> = Mutex::new(None);
+struct Cached {
+    identity: Identity,
+    path: PathBuf,
+    source: &'static str,
+    features: Features,
+}
+static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+
+struct Budget<'a> {
+    control: &'a Control,
+    deadline: Instant,
+    timed_out: std::cell::Cell<bool>,
+}
+impl Budget<'_> {
+    fn check(&self, start: Instant, bytes: usize) -> Result<()> {
+        self.control.check()?;
+        if Instant::now() >= self.deadline || start.elapsed() >= Duration::from_secs(8) {
+            self.timed_out.set(true);
+            return Err(Error::new(Code::Limit, "RAR 探测超时"));
+        }
+        if bytes > 128 * 1024 {
+            return Err(Error::new(Code::Limit, "RAR 探测输出过多"));
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct Engine {
     pub path: PathBuf,
@@ -299,7 +324,8 @@ fn trusted(path: &Path, explicit: bool) -> Result<(PathBuf, File)> {
 }
 
 #[cfg(target_os = "linux")]
-fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
+fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
+    budget.check(Instant::now(), 0)?;
     let (mut rx, tx) = UnixStream::pair()?;
     rx.set_nonblocking(true)?;
     let mut cmd = Command::new(program);
@@ -327,9 +353,7 @@ fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
     let mut b = [0; 8192];
     let mut eof = false;
     loop {
-        if start.elapsed() > Duration::from_secs(8) || data.len() > 128 * 1024 {
-            return Err(Error::new(Code::Limit, "RAR 探测超时或输出过多"));
-        }
+        budget.check(start, data.len())?;
         match rx.read(&mut b) {
             Ok(0) => eof = true,
             Ok(n) => {
@@ -351,7 +375,7 @@ fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
 
 /// Windows 上把标准输出与标准错误合并读取，限时结束，避免探测挂死。
 #[cfg(windows)]
-fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
+fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -371,41 +395,48 @@ fn run(program: &Path, dir: &Path, args: &[&str]) -> Result<String> {
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd.spawn().map_err(|e| Error::io(e, program))?;
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    fn collect<T: Read + Send + 'static>(stream: Option<T>, tx: std::sync::mpsc::Sender<Vec<u8>>) {
+    budget.check(Instant::now(), 0)?;
+    let mut child = Process::spawn(cmd, program)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    fn collect<T: Read + Send + 'static>(
+        stream: Option<T>,
+        tx: std::sync::mpsc::SyncSender<io::Result<Vec<u8>>>,
+    ) {
         if let Some(mut stream) = stream {
             thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = stream.read_to_end(&mut buf);
-                let _ = tx.send(buf);
+                let mut buf = [0; 8192];
+                loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
             });
         }
     }
-    collect(child.stdout.take(), tx.clone());
-    collect(child.stderr.take(), tx.clone());
-    drop(tx);
+    collect(child.stdout(), tx.clone());
+    collect(child.stderr(), tx);
     let start = Instant::now();
     let mut data = Vec::new();
     loop {
-        match child.try_wait().map_err(|e| Error::io(e, program))? {
-            Some(status) => {
-                while let Ok(chunk) = rx.recv() {
-                    data.extend_from_slice(&chunk);
-                }
-                if !status.success() && args[0] != "-?" {
-                    return Err(Error::invalid("RAR 小样创建或测试失败"));
-                }
-                return Ok(String::from_utf8_lossy(&data).into_owned());
-            }
-            None => {
-                while let Ok(chunk) = rx.try_recv() {
-                    data.extend_from_slice(&chunk);
-                }
-                if start.elapsed() > Duration::from_secs(8) || data.len() > 128 * 1024 {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::new(Code::Limit, "RAR 探测超时或输出过多"));
+        budget.check(start, data.len())?;
+        match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(chunk) => data.extend(chunk?),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(status) = child.try_wait()? {
+                    if !status.success() && args[0] != "-?" {
+                        return Err(Error::invalid("RAR 小样创建或测试失败"));
+                    }
+                    return Ok(String::from_utf8_lossy(&data).into_owned());
                 }
                 thread::sleep(Duration::from_millis(5));
             }
@@ -453,16 +484,23 @@ fn parse(help: &str) -> Result<Features> {
     })
 }
 
-fn inspect(file: &File, program: &Path, force: bool) -> Result<Features> {
+fn inspect(
+    file: &File,
+    path: &Path,
+    source: &'static str,
+    force: bool,
+    budget: &Budget,
+) -> Result<Features> {
     let id = identity(file)?;
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if !force
-        && let Some((before, f)) = cache.as_ref()
-        && *before == id
+        && let Some(before) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && before.identity == id
+        && before.path == path
+        && before.source == source
     {
-        return Ok(f.clone());
+        return Ok(before.features.clone());
     }
-    *cache = None;
+    let program = &program_path(file, path);
     #[allow(unused_mut)]
     let mut builder = tempfile::Builder::new();
     #[cfg(target_os = "linux")]
@@ -472,20 +510,21 @@ fn inspect(file: &File, program: &Path, force: bool) -> Result<Features> {
     }
     let tmp = builder.tempdir()?;
     let dir = tmp.path();
-    let features = parse(&run(program, dir, &["-?"])?)?;
+    let features = parse(&run(budget, program, dir, &["-?"])?)?;
     let payload = "Taba RAR probe";
     fs::write(dir.join("probe.txt"), payload)?;
     run(
+        budget,
         program,
         dir,
         &["a", "-cfg-", "-@", "-o-", "--", "probe.rar", "probe.txt"],
     )?;
-    run(program, dir, &["t", "-cfg-", "--", "probe.rar"])?;
-    let c = Control::default();
-    let a = list(&dir.join("probe.rar"), None, &c)?;
+    run(budget, program, dir, &["t", "-cfg-", "--", "probe.rar"])?;
+    let c = budget.control;
+    let a = list(&dir.join("probe.rar"), None, c)?;
     if !matches!(a.format, Format::Rar | Format::Rar5)
         || a.entries.len() != 1
-        || preview_entry(&a, "probe.txt", None, &c)?.text != payload
+        || preview_entry(&a, "probe.txt", None, c)?.text != payload
         || identity(file)? != id
     {
         return Err(Error::invalid("RAR 独立读回不符或程序发生变化"));
@@ -497,7 +536,13 @@ fn inspect(file: &File, program: &Path, force: bool) -> Result<Features> {
         headers: false,
         ..features
     };
-    *cache = Some((id, features.clone()));
+    budget.check(Instant::now(), 0)?;
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cached {
+        identity: id,
+        path: path.to_owned(),
+        source,
+        features: features.clone(),
+    });
     Ok(features)
 }
 
@@ -518,12 +563,27 @@ pub(super) fn program_path(file: &File, path: &Path) -> PathBuf {
 }
 
 pub(super) fn locate(force: bool) -> Result<Engine> {
+    locate_with(force, &Control::default(), &mut "failed")
+}
+fn locate_with(force: bool, control: &Control, state: &mut &'static str) -> Result<Engine> {
+    let budget = Budget {
+        control,
+        timed_out: std::cell::Cell::new(false),
+        deadline: Instant::now() + Duration::from_secs(15),
+    };
     let mut problem = None;
     for (p, source) in candidates() {
+        if let Err(e) = budget.check(Instant::now(), 0) {
+            if budget.timed_out.get() {
+                *state = "timeout";
+            }
+            return Err(e);
+        }
         let explicit = matches!(source, "设置" | "TABA_RAR");
         let (path, file) = match trusted(&p, explicit) {
             Ok(pair) => pair,
             Err(e) if explicit => {
+                *state = "invalid_path";
                 return Err(Error::new(
                     e.code,
                     format!(
@@ -535,7 +595,7 @@ pub(super) fn locate(force: bool) -> Result<Engine> {
             }
             Err(_) => continue,
         };
-        match inspect(&file, &program_path(&file, &path), force) {
+        match inspect(&file, &path, source, force, &budget) {
             Ok(features) => {
                 let identity = identity(&file)?;
                 return Ok(Engine {
@@ -547,6 +607,10 @@ pub(super) fn locate(force: bool) -> Result<Engine> {
                 });
             }
             Err(e) => {
+                if budget.timed_out.get() {
+                    *state = "timeout";
+                    return Err(e);
+                }
                 problem = Some(Error::new(
                     e.code,
                     format!(
@@ -559,6 +623,7 @@ pub(super) fn locate(force: bool) -> Result<Engine> {
         }
     }
     Err(problem.unwrap_or_else(|| {
+        *state = "not_found";
         Error::new(
             Code::NotFound,
             "找不到可信的系统 rar，请独立安装 RARLAB rar 或在设置中选择绝对路径",
@@ -567,13 +632,17 @@ pub(super) fn locate(force: bool) -> Result<Engine> {
 }
 
 pub fn probe() -> Value {
-    match locate(true) {
+    probe_with(&Control::default(), true)
+}
+pub fn probe_with(control: &Control, force: bool) -> Value {
+    let mut state = "failed";
+    match locate_with(force, control, &mut state) {
         Ok(e) => {
             let f = e.features;
-            json!({"path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"delete":false})
+            json!({"state":"available","path":e.path,"source":e.source,"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"delete":false})
         }
         Err(e) => {
-            json!({"available":false,"create":false,"official":false,"error":e.code,"message":e.message})
+            json!({"state":state,"available":false,"create":false,"official":false,"error":e.code,"message":e.message})
         }
     }
 }

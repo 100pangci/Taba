@@ -41,6 +41,10 @@ impl Process {
     pub fn stdin(&mut self) -> Option<std::process::ChildStdin> {
         self.child.as_mut()?.stdin.take()
     }
+    #[cfg(windows)]
+    pub fn stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.as_mut()?.stderr.take()
+    }
     pub fn stdout(&mut self) -> Option<std::process::ChildStdout> {
         self.child.as_mut()?.stdout.take()
     }

@@ -64,11 +64,8 @@ impl Ui {
         if self.menu.is_none() {
             self.return_focus = self.focus
         }
-        if matches!(menu, Menu::Context | Menu::Main(2))
-            && self.repair_source().is_some()
-            && self.rar_probe.is_none()
-        {
-            self.rar_probe = Some(rar::probe());
+        if matches!(menu, Menu::Context | Menu::Main(2)) && self.repair_source().is_some() {
+            self.request_rar();
         }
         self.menu_snapshot = self.commands(menu);
         if self.menu_snapshot.is_empty() {

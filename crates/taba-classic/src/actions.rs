@@ -456,11 +456,11 @@ impl Ui {
                     "默认压缩格式、等级、冲突处理与预设在两个界面间共享。".into(),
                     Preferences::path().display().to_string(),
                 ];
-                self.rar_probe = None;
-                let status = self.rar_status();
-                d.lines.push(status);
+
                 d.lines
                     .push(format!("默认缓存目录 {}", default_cache_dir().display()));
+                d.lines.push(self.rar_status());
+                d.rar_pending = self.rar_pending.is_some();
                 let mut policy = conflict_choice(self.prefs.conflict);
                 if let Value::Option(choices, selected) = &mut policy.value {
                     choices.pop();
@@ -664,7 +664,9 @@ impl Ui {
                         .map(options_text)
                         .unwrap_or_else(|e| e.message.clone()),
                 ];
+                d.rar_pending = false;
                 if let Some(note) = rar_note {
+                    d.rar_pending = self.rar_pending.is_some();
                     d.lines.push(note);
                 }
                 d.error = validation.unwrap_or_default();
@@ -834,6 +836,7 @@ impl Ui {
                 ];
                 if format == Format::Rar {
                     lines.push(self.rar_status());
+                    adv.rar_pending = self.rar_pending.is_some();
                 }
                 adv.lines = lines;
                 self.push(adv)
@@ -998,17 +1001,13 @@ impl Ui {
             (Sheet::Add { .. } | Sheet::Extract { .. }, Button::Ok)
             | (Sheet::ConfirmOverwrite, Button::Overwrite) => {
                 let op = self.form_operation()?;
-                // 设置页的缓存可能已过期。提交前重新检查，失败时保留表单。
+                // 此处只看快照，工作线程在写入前复核引擎身份。
                 #[cfg(any(windows, target_os = "linux"))]
                 if let Operation::Create(_, _, options) = &op
                     && options.format == Format::Rar
+                    && !self.rar_probe.as_ref().is_some_and(|p| p["create"] == true)
                 {
-                    let probe = taba_core::rar::probe();
-                    let available = probe["create"].as_bool() == Some(true);
-                    self.rar_probe = Some(probe);
-                    if !available {
-                        return Err(Error::invalid(self.rar_status()));
-                    }
+                    return Err(Error::invalid(self.rar_status()));
                 }
                 let background = self
                     .dialogs
@@ -1170,8 +1169,14 @@ impl Ui {
                     Some(normal(&raw)?)
                 };
                 prefs.save(SaveGroup::Business)?;
+                let changed = self.prefs.rar_engine != prefs.rar_engine;
                 self.prefs = prefs;
-                self.rar_probe = None;
+                if changed {
+                    self.reset_rar();
+                }
+                if self.rar_pending.is_none() {
+                    self.spawn_rar(|c| rar::probe_with(c, true));
+                }
                 self.pop();
                 self.message = "已保存设置".into()
             }
@@ -1216,13 +1221,74 @@ impl Ui {
         self.queue_open_tasks();
         self.message = format!("已提交后台任务 #{id}  ·  F8 管理");
     }
+    pub(crate) fn reset_rar(&mut self) {
+        if let Some((control, _)) = self.rar_pending.take() {
+            control.cancel();
+        }
+        self.rar_probe = None;
+        self.rar_checked = None;
+    }
+    pub(crate) fn request_rar(&mut self) {
+        if self.rar_pending.is_some() {
+            return;
+        }
+        if let Some(value) = &self.rar_probe {
+            let ttl = if value["available"] == true { 60 } else { 10 };
+            if self
+                .rar_checked
+                .is_none_or(|t| t.elapsed() < Duration::from_secs(ttl))
+            {
+                return;
+            }
+        }
+        self.spawn_rar(|c| rar::probe_with(c, false));
+    }
+    pub(crate) fn spawn_rar(
+        &mut self,
+        probe: impl FnOnce(&Control) -> serde_json::Value + Send + 'static,
+    ) {
+        let control = Control::default();
+        let worker = control.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rar_probe = None;
+        self.rar_pending = Some((control, rx));
+        self.readers.push(std::thread::spawn(move || {
+            let _ = tx.send(probe(&worker));
+        }));
+    }
+    pub(crate) fn poll_rar(&mut self) {
+        let Some((_, rx)) = &self.rar_pending else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(v) => v,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                serde_json::json!({"available":false,"message":"RAR 检测线程异常退出"})
+            }
+        };
+        self.rar_pending = None;
+        self.rar_checked = Some(Instant::now());
+        let text = engine_probe_text(&result);
+        self.rar_probe = Some(result);
+        self.dirty = true;
+        self.menu_changed();
+        for d in &mut self.dialogs {
+            if std::mem::take(&mut d.rar_pending)
+                && let Some(line) = d.lines.last_mut()
+            {
+                line.clone_from(&text);
+                d.wrap_lines(self.terminal);
+            }
+        }
+    }
     pub(crate) fn rar_status(&mut self) -> String {
         #[cfg(any(windows, target_os = "linux"))]
         {
-            if self.rar_probe.is_none() {
-                self.rar_probe = Some(taba_core::rar::probe());
-            }
-            let value = self.rar_probe.as_ref().unwrap();
+            self.request_rar();
+            let Some(value) = &self.rar_probe else {
+                return "RAR 引擎检测中…".into();
+            };
             engine_probe_text(value)
         }
         #[cfg(not(any(windows, target_os = "linux")))]
