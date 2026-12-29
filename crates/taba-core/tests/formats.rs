@@ -9,7 +9,26 @@ fn sample(name: &str) -> PathBuf {
         .join("tests/data")
         .join(name)
 }
+// Cargo 可把每个集成测试放入独立的 build/<crate>/<hash>/out。
+// 仅在测试进程内布置已校验的随包 DLL，保持发行程序的加载边界。
+fn setup_engine() {
+    #[cfg(windows)]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let dll = backend_path();
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/7z.dll");
+            std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
+            if !dll.exists() {
+                std::fs::copy(&source, &dll).unwrap();
+            }
+            assert_eq!(std::fs::read(dll).unwrap(), std::fs::read(source).unwrap());
+        });
+    }
+}
+
 fn control() -> Control {
+    setup_engine();
     Control::default()
 }
 
@@ -188,6 +207,7 @@ fn unsupported_and_broken_inputs_get_clear_codes() {
 
 #[test]
 fn engine_reports_the_formats_it_can_use() {
+    setup_engine();
     let support = engine_support();
     eprintln!("engine: {support:?}");
     for format in [
