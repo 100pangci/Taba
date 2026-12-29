@@ -29,3 +29,38 @@ def prepare(work, evidence):
         return {'source_unchanged': True, 'repair_verified': True}
 
     return verify
+
+
+def prepare_recovery(work, evidence):
+    """The sole REV is part1. Only the middle data volume is missing."""
+    import os
+    import random
+    import shutil
+    root = work.parent
+    payload = root / 'letters.bin'
+    payload.write_bytes(random.Random(502).randbytes(300000))
+    subprocess.run(['rar', 'a', '-cfg-', '-m0', '-idq', '-v128k', '-rv1', '--',
+                    'Archive.rar', payload.name], cwd=root, env=dict(os.environ, HOME=str(root)),
+                   timeout=30, input=b'', capture_output=True, check=True)
+    for member in ('Archive.part1.rar', 'Archive.part1.rev', 'Archive.part3.rar'):
+        shutil.copyfile(root / member, work / member)
+    (work / 'Archive2.part2.rar').write_bytes(b'other group')
+
+    def digests():
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in work.iterdir()}
+
+    original = digests()
+    missing = 'Archive.part2.rar'
+    repaired = hashlib.sha256((root / missing).read_bytes()).hexdigest()
+
+    def verify(cancelled):
+        now = digests()
+        if cancelled:
+            assert now == original
+            return
+        assert now == {**original, missing: repaired}
+        proof = dict(source_unchanged=True, missing=missing, cancelled_first=True, sha256=now)
+        (evidence / 'recovery.json').write_text(json.dumps(proof, indent=2) + '\n')
+        return proof
+
+    return verify

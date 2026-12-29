@@ -24,7 +24,14 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     create=bool(fmt)
     batch=len(sys.argv)>4 and sys.argv[4].startswith('batch')
     scenario=sys.argv[4] if len(sys.argv)>4 else ''
-    if scenario=='202':
+    live=scenario=='appearance-job'
+    if live:
+        scenario='141'
+        if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
+    if scenario=='recovery':
+        import runpy
+        verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](work, out)
+    elif scenario=='202':
         import runpy
         verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](work, out)
     elif scenario=='102':
@@ -43,10 +50,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     elif scenario in ('141','142'):
         import zipfile
         jobs=root/'state/taba/jobs-v1'
+        blocks=1024 if live else 256
         if scenario=='141':
             with (work/'payload.bin').open('wb') as stream:
                 block=bytes(range(256))*4096
-                for _ in range(256):stream.write(block)
+                for _ in range(blocks):stream.write(block)
         else:
             for stem in ('first','second'):
                 with zipfile.ZipFile(work/(stem+'.zip'),'w') as archive:archive.writestr('note.txt',stem.encode())
@@ -62,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 time.sleep(.05)
             raise RuntimeError('未观察到原任务暂停',observe_job()[1])
         def verify_background(job):
-            for _ in range(180):
+            for _ in range(600 if live else 180):
                 current,states=observe_job()
                 if current!=job:raise RuntimeError('任务 ID 变化')
                 if all(status=='completed' for status in states):break
@@ -72,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 with zipfile.ZipFile(work/'payload.zip') as archive:
                     assert archive.namelist()==['payload.bin']
                     with archive.open('payload.bin') as stream:
-                        for _ in range(256):assert stream.read(len(block))==block
+                        for _ in range(blocks):assert stream.read(len(block))==block
                         assert not stream.read(1)
             else:
                 assert {str(f.relative_to(work)):f.read_bytes() for f in work.rglob('note.txt')}=={'first/note.txt':b'first','second/note.txt':b'second'}
@@ -316,6 +324,14 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             for _ in range(count):
                 xtest.fake_input(d,X.ButtonPress,1);xtest.fake_input(d,X.ButtonRelease,1);d.sync();clicks+=1;time.sleep(.06)
             time.sleep(.3)
+        def click_control(identifier,group='buttons'):
+            import re
+            layout=[line for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI layout ')][-1]
+            area=layout.split(group+'=',1)[1].split(' ',1)[0]
+            match=re.search(r'(?:^|[|])'+re.escape(identifier)+r'@(\d+),(\d+),(\d+),(\d+)[|]',area)
+            if not match:raise RuntimeError('控件未出现',identifier)
+            x,y,width,height=map(int,match.groups())
+            click(x+width//2,y+height//2)
         mouse=mode=='mouse'
         mixed=mode=='mixed' and scenario in ('driver','appearance')
         if not mixed and mode not in ('keyboard','mouse'):raise RuntimeError('无效输入路线')
@@ -344,6 +360,18 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if mouse:click(181,474);click(580,577)
                 else:key(*['Tab']*4,'space','Tab','Tab','Return')
             wait_frame('depth=1','field=-');capture('submitted');job,_=observe_job()
+            if live:
+                for _ in range(100):
+                    if observe_job()==(job,['running']):break
+                    time.sleep(.03)
+                assert observe_job()==(job,['running'])
+                key('F11','F12');wait_frame('depth=1','language=English','dark=true')
+                capture('running-en')
+                prefs=json.loads(config.read_bytes())
+                assert (prefs['theme'],prefs['language'])==('dark','en')
+                key('F12','F12');wait_frame('depth=1','language=Chinese','dark=true')
+                key('F11','F11');wait_frame('dark=false')
+                assert observe_job()==(job,['running'])
             if scenario=='141':
                 if mouse:click(355,388)
                 else:key('Tab','Tab','Return')
@@ -375,6 +403,9 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(800,388 if scenario=='141' else 401)
             else:key('Escape')
             checks=['create_reconnected','resume_after_exit'] if scenario=='141' else ['batch_reconnected']
+            if live:
+                assert observe_job()==(job,['completed'])
+                checks=dict(job=job,switched_while_running=True,reconnected=True,completed_bytes=blocks*len(block))
         elif scenario=='111':
             if mouse:click(110,218,2)
             else:key('Down','Return')
@@ -406,6 +437,25 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 else:key('Escape')
                 wait_frame('depth=0','loading=false')
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='recovery':
+            if mouse:click(19,218)
+            else:key('Down','space')
+            for cancel in (True,False):
+                if mouse:click(145,15);click(183,41)
+                else:key('F9','Right','Right','Return')
+                wait_frame('field=output');capture('suggestion-'+str(cancel))
+                if mouse:click_control('Close' if cancel else 'Ok')
+                else:key('Escape' if cancel else 'Return')
+                if cancel:
+                    wait_frame('depth=0')
+                    verify_recovery(True)
+            deadline=time.monotonic()+20
+            while not (work/'Archive.part2.rar').exists() and time.monotonic()<deadline:time.sleep(.1)
+            wait_frame('depth=1','busy=false','field=-')
+            capture('recovered')
+            checks=verify_recovery(False)
+            if mouse:click_control('Ok')
+            else:key('Escape')
         elif scenario=='202':
             if mouse:click(19,194);click(145,15);click(183,41)
             else:key('space','F9','Right','Right','Return')
@@ -1201,7 +1251,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
             wait_frame('marked=2','menu=Some(Context)');capture('context')
             require_text('context','139x25+141+245',['Extract','(2)'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
-            click(165,256)
+            click_control('Extract','entries')
             wait_frame('field=path','depth=1','marked=2')
             ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))
             xtest.fake_input(d,X.KeyPress,ctrl);key('a');xtest.fake_input(d,X.KeyRelease,ctrl);d.sync()

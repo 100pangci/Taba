@@ -56,8 +56,18 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             if level is not None or advanced_rar:(cwd/'b.txt').write_bytes(b'taba'*65536)
     env=ui.base_env(root);env.pop('TABA_RAR',None)
     scenario=sys.argv[4] if len(sys.argv)>4 else ''
+    live=scenario=='appearance-job'
+    if live:
+        scenario='141'
+        if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
+        cfg=root/'cfg/taba/settings.json'
+        cfg.parent.mkdir(parents=True,exist_ok=True)
+        cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
     secret=secrets.token_hex(12)
-    if scenario=='202':
+    if scenario=='recovery':
+        import runpy
+        verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](cwd, ui.output)
+    elif scenario=='202':
         import runpy
         verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](cwd, ui.output)
     elif scenario=='102':
@@ -76,10 +86,11 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
     elif scenario in ('141','142'):
         import zipfile
         jobs=root/'state/taba/jobs-v1'
+        blocks=1024 if live else 256
         if scenario=='141':
             with (cwd/'payload.bin').open('wb') as stream:
                 block=bytes(range(256))*4096
-                for _ in range(256):stream.write(block)
+                for _ in range(blocks):stream.write(block)
         else:
             for stem in ('first','second'):
                 with zipfile.ZipFile(cwd/(stem+'.zip'),'w') as archive:archive.writestr('note.txt',stem.encode())
@@ -95,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 time.sleep(.05)
             raise RuntimeError('未观察到原任务暂停',observe_job()[1])
         def verify_background(job):
-            for _ in range(180):
+            for _ in range(600 if live else 180):
                 current,states=observe_job()
                 if current!=job:raise RuntimeError('任务 ID 变化')
                 if all(status=='completed' for status in states):break
@@ -105,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 with zipfile.ZipFile(cwd/'payload.zip') as archive:
                     assert archive.namelist()==['payload.bin']
                     with archive.open('payload.bin') as stream:
-                        for _ in range(256):assert stream.read(len(block))==block
+                        for _ in range(blocks):assert stream.read(len(block))==block
                         assert not stream.read(1)
             else:
                 assert {str(f.relative_to(cwd)):f.read_bytes() for f in cwd.rglob('note.txt')}=={'first/note.txt':b'first','second/note.txt':b'second'}
@@ -226,6 +237,17 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 if mouse:a.click_text('后台提交');a.click_button('确定')
                 else:a.key(*['tab']*4,'space','tab','tab','enter')
             a.wait_for('后台任务 · F8');job,_=observe_job();a.capture('submitted',job)
+            if live:
+                for _ in range(100):
+                    if observe_job()==(job,['running']):break
+                    time.sleep(.03)
+                assert observe_job()==(job,['running'])
+                a.key('f11','f12');a.capture('running-en',job)
+                a.wait_for('F8 Manager')
+                prefs=json.loads(cfg.read_bytes())
+                assert (prefs['terminal_theme'],prefs['language'])==('dark','en')
+                a.key('f12','f12');a.wait_for('后台任务 · F8')
+                assert observe_job()==(job,['running'])
             if scenario=='141':
                 if mouse:a.click_button('暂停')
                 else:a.key('tab','tab','enter')
@@ -246,6 +268,9 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             if mouse:a.click_button('关闭')
             else:a.key('esc')
             checks=['create_reconnected','resume_after_exit'] if scenario=='141' else ['batch_reconnected']
+            if live:
+                assert observe_job()==(job,['completed'])
+                checks=dict(job=job,switched_while_running=True,reconnected=True,completed_bytes=blocks*len(block))
         elif scenario=='111':
             if mouse:a.open_row('pair.zip')
             else:a.key('down','enter')
@@ -272,6 +297,22 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 else:a.key('esc')
                 a.wait_absent('关闭');a.settle()
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='recovery':
+            a.wait_for('Archive.part1.rev')
+            if mouse:a.click_mark('Archive.part1.rev')
+            else:a.mark_by_name('Archive.part1.rev')
+            for cancel in (True,False):
+                if mouse:a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
+                else:a.key('m','right','right','enter')
+                a.wait_for('Archive.part2.rar')
+                a.capture('suggestion-'+str(cancel),'Archive.part2.rar')
+                if mouse:a.click_button('取消' if cancel else '确定')
+                else:a.key('esc' if cancel else 'enter')
+                if cancel:verify_recovery(True)
+            a.wait_for('修复 RAR · 完成',timeout=20);a.capture('recovered')
+            checks=verify_recovery(False)
+            if mouse:a.click_button('关闭')
+            else:a.key('enter')
         elif scenario=='202':
             a.wait_for('broken.rar')
             if mouse:a.click_mark('broken.rar');a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
