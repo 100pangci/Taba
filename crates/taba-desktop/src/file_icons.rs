@@ -2,13 +2,14 @@
 //! passed to a system service. The UI always has a synchronous built-in fallback.
 use gpui::{App, RenderImage};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, mpsc},
 };
 use taba_classic::{Decoration, Glyph, Scene, ThemeChoice};
 
 type Image = Arc<RenderImage>;
 const LIMIT: usize = 128;
+const IN_FLIGHT: usize = 32;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     // The empty value is reserved for directories. Regular extensions are
@@ -26,14 +27,43 @@ fn extension(name: &str) -> Option<String> {
 pub struct FileIcons {
     request: mpsc::SyncSender<Key>,
     replies: mpsc::Receiver<(Key, Option<Image>)>,
-    cache: HashMap<Key, Option<Image>>,
-    pending: std::collections::HashSet<Key>,
+    cache: TypeCache,
+    pending: HashSet<Key>,
     theme: ThemeChoice,
     side: u32,
 }
+
+#[derive(Default)]
+struct TypeCache {
+    items: HashMap<Key, Option<Image>>,
+    visible: HashSet<Key>,
+}
+
+impl TypeCache {
+    // Never evict another visible type to make room for a reply. In a full
+    // hash table that can otherwise bounce between two keys on every frame.
+    fn accept(&mut self, key: Key, value: Option<Image>) -> Option<Image> {
+        if !self.visible.contains(&key) {
+            return None;
+        }
+        let removed = if self.items.len() >= LIMIT {
+            let old = self
+                .items
+                .keys()
+                .find(|k| !self.visible.contains(k))?
+                .clone();
+            self.items.remove(&old).flatten()
+        } else {
+            None
+        };
+        self.items.insert(key, value);
+        removed
+    }
+}
+
 impl FileIcons {
     pub fn new(cx: &App) -> Self {
-        let (request, rx) = mpsc::sync_channel::<Key>(32);
+        let (request, rx) = mpsc::sync_channel::<Key>(IN_FLIGHT);
         let (tx, replies) = mpsc::channel();
         #[cfg(target_os = "linux")]
         let renderer = cx.svg_renderer();
@@ -55,7 +85,7 @@ impl FileIcons {
         Self {
             request,
             replies,
-            cache: HashMap::new(),
+            cache: TypeCache::default(),
             pending: Default::default(),
             theme: ThemeChoice::Light,
             side: 16,
@@ -63,25 +93,19 @@ impl FileIcons {
     }
     pub fn stats(&self) -> (usize, usize, usize) {
         (
-            self.cache.len(),
+            self.cache.items.len(),
             self.pending.len(),
-            self.cache.values().flatten().count(),
+            self.cache.items.values().flatten().count(),
         )
     }
     pub fn poll(&mut self, window: &mut gpui::Window) -> bool {
         let mut changed = false;
         while let Ok((key, value)) = self.replies.try_recv() {
             self.pending.remove(&key);
-            if key.theme != self.theme || key.side != self.side {
-                continue;
-            }
-            if self.cache.len() >= LIMIT
-                && let Some(old) = self.cache.keys().next().cloned()
-                && let Some(Some(image)) = self.cache.remove(&old)
-            {
+            if let Some(image) = self.cache.accept(key, value) {
                 let _ = window.drop_image(image);
             }
-            self.cache.insert(key, value);
+            // A stale reply also frees a slot for the latest viewport.
             changed = true;
         }
         changed
@@ -100,10 +124,16 @@ impl FileIcons {
     pub fn prepare(&mut self, scene: &Scene, theme: ThemeChoice, scale: f32) {
         self.theme = theme;
         self.side = (16. * scale).round().clamp(16., 64.) as u32;
+        self.cache.visible.clear();
         for tile in &scene.tiles {
+            if self.cache.visible.len() == LIMIT {
+                break;
+            }
             if let Decoration::File(glyph) = tile.decoration
                 && let Some(key) = self.key(&tile.text, glyph)
-                && !self.cache.contains_key(&key)
+                && self.cache.visible.insert(key.clone())
+                && !self.cache.items.contains_key(&key)
+                && self.pending.len() < IN_FLIGHT
                 && !self.pending.contains(&key)
                 && self.request.try_send(key.clone()).is_ok()
             {
@@ -113,7 +143,7 @@ impl FileIcons {
     }
     pub fn get(&self, name: &str, glyph: Glyph) -> Option<&Image> {
         // Recompute the type from the *current* row, never from an old row index.
-        self.cache.get(&self.key(name, glyph)?)?.as_ref()
+        self.cache.items.get(&self.key(name, glyph)?)?.as_ref()
     }
 }
 #[cfg(target_os = "linux")]
@@ -336,6 +366,39 @@ fn windows_icon(key: &Key) -> Option<Image> {
         let _ = DestroyIcon(icon);
         let buffer = image::RgbaImage::from_raw(key.side, key.side, pixels?)?;
         Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    }
+}
+
+#[test]
+fn full_cache_keeps_the_current_page_and_ignores_stale_replies() {
+    let key = |n: usize| Key {
+        extension: format!("ext{n}"),
+        theme: ThemeChoice::Light,
+        side: 16,
+    };
+    let mut cache = TypeCache::default();
+    for page in 0..40 {
+        let first = page * 19;
+        cache.visible = (first..first + 19).map(key).collect();
+        for n in first..first + 19 {
+            cache.accept(key(n), None);
+        }
+        assert_eq!(cache.items.len(), (first + 19).min(LIMIT));
+        assert!(cache.visible.iter().all(|k| cache.items.contains_key(k)));
+    }
+    for stale in [
+        key(9999),
+        Key {
+            theme: ThemeChoice::Dark,
+            ..key(741)
+        },
+        Key {
+            side: 32,
+            ..key(741)
+        },
+    ] {
+        cache.accept(stale.clone(), None);
+        assert!(!cache.items.contains_key(&stale));
     }
 }
 
