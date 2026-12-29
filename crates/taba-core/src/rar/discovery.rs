@@ -29,7 +29,10 @@ fn identity(file: &File) -> Result<Identity> {
     use windows_sys::Win32::Storage::FileSystem::*;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(Error::io(std::io::Error::last_os_error(), "RAR 引擎"));
+        return Err(Error::io(
+            std::io::Error::last_os_error(),
+            crate::Language::Chinese.text("discovery.engine"),
+        ));
     }
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
@@ -530,7 +533,7 @@ fn parse(help: &str) -> Result<Features> {
                 && v.chars()
                     .all(|c| c.is_ascii_alphanumeric() || ".-,".contains(c))
         })
-        .unwrap_or("未知")
+        .unwrap_or_else(|| crate::Language::Chinese.text("form.unknown"))
         .to_string();
     Ok(Features {
         version,
@@ -816,7 +819,7 @@ pub fn probe_info(control: &Control, force: bool) -> ProbeInfo {
     match locate_with(force, control, &mut state) {
         Ok(e) => {
             let f = e.features;
-            let value = json!({"state":"available","path":e.path,"source":crate::Language::Chinese.text(e.source.id()),"available":true,"version":f.version,"official":false,"message":"小样创建、测试与独立读回通过，未验证发行签名","create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"reconstruct_multiple":f.reconstruct_multiple,"recovery_volumes":f.recovery_volumes,"delete":false});
+            let value = json!({"state":"available","path":e.path,"source":crate::Language::Chinese.text(e.source.id()),"available":true,"version":f.version,"official":false,"message":crate::Language::Chinese.text("rar.message"),"create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"reconstruct_multiple":f.reconstruct_multiple,"recovery_volumes":f.recovery_volumes,"delete":false});
             ProbeInfo {
                 value,
                 source_id: Some(e.source.id()),

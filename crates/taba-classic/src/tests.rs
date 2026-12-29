@@ -4189,3 +4189,32 @@ fn batch_issue_can_be_relocalized_without_translating_user_or_backend_text() {
     assert!(english.contains(Language::English.text("batch.waiting")));
     assert!(english.contains("刷新"));
 }
+
+#[test]
+fn preview_encoding_warning_switches_language_without_changing_the_document() {
+    let root = sandbox();
+    let name = "刷新{encoding}.txt";
+    let path = root.path().join(name);
+    let literal = "取消 {limit} · 存在替换字符";
+    let mut bytes = literal.as_bytes().to_vec();
+    bytes.push(0xff);
+    fs::write(&path, bytes).unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, name);
+        ui.execute(Cmd::Preview);
+        settle(&mut ui);
+        let dialog = ui.dialogs.last().unwrap();
+        assert!(matches!(dialog.sheet, Sheet::Preview));
+        let title = dialog.title_message.as_ref().unwrap();
+        for lang in [Language::English, Language::Chinese] {
+            let label = title.render(lang);
+            assert!(label.contains(name) && label.contains(lang.text("preview.replacement")));
+        }
+        assert!(!title.render(Language::English).contains("存在替换字符"));
+        assert_eq!(
+            dialog.copy_text.as_ref().unwrap(),
+            &format!("{literal}\u{fffd}")
+        );
+    }
+}

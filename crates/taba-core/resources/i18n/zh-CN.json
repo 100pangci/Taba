@@ -989,7 +989,7 @@
   "archive.check_delete": "勾选 {marked} 项  ·  含目录后代共 {entries} 项，磁盘源文件不变。",
   "archive.first_five": "清单共 {count} 项，默认显示前 5 项。",
   "archive.destination": "目的地  {path}",
-  "archive.preview": "纯文本 · {name}   {encoding}{limit}",
+  "archive.preview": "纯文本 · {name}   {encoding}{replacement}{limit}",
   "archive.paths": "{path} · 查找“{query}”",
   "task.create": "{sources} → {path}",
   "task.inspect": "勾选 {count} 项，正在核对目录后代",
@@ -1230,5 +1230,7 @@
   "task.history": "#{id}  {title}    {seconds}s",
   "task.folder_time": "文件夹  {time}",
   "task.file_info": "      {description}",
-  "batch.issue": "失败  {source}  ·  {reason}"
+  "batch.issue": "失败  {source}  ·  {reason}",
+  "stage.instructions": "Taba · 任务暂存区\r\n\r\n请先确认所有 Taba 进程的任务已经结束。任务仍可能在使用这里的文件。\r\n如果任务意外中断，请保留原件与本目录，在副本上测试压缩包并核对内容。\r\n数字文件可能是部分解压的数据。original、restore 和 saved 开头的文件可能是原件或备份。\r\n内容可能未加密。请勿直接执行、分享或把此目录加入新包。\r\nTaba 不会在下次启动时自动清理本目录。\r\n\r\n",
+  "usage.arguments": "参数无效或缺少必填参数，请运行 taba {command} --help"
 }

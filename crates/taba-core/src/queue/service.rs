@@ -518,7 +518,7 @@ impl Job {
                 // 单项无法建立交付记录时只终止该项，不拖垮整个后台任务。
                 let i = &mut self.children[idx];
                 i.status = "failed".into();
-                i.error = Some(format!("无法建立交付记录：{}", e.message));
+                i.error = Some(Language::Chinese.format("error.record", &[("reason", &e.message)]));
                 self.save(dir)?;
                 return Ok(());
             }
@@ -957,10 +957,14 @@ pub fn worker() -> Result<()> {
                 if i.pending() {
                     i.status = "partial".into();
                 }
-                let error = format!(
-                    "进程中断：已确认交付 {} 项，{} 项待复核",
-                    rec.confirmed,
-                    i.review.len() + rec.unresolved
+                // v1 workers persist a language-invariant message. Clients only
+                // localize this historical field at presentation time.
+                let error = Language::Chinese.format(
+                    "error.stopped",
+                    &[
+                        ("done", &rec.confirmed.to_string()),
+                        ("pending", &(i.review.len() + rec.unresolved).to_string()),
+                    ],
                 );
                 if i.error.as_deref() != Some(error.as_str()) {
                     i.error = Some(error);

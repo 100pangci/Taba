@@ -138,7 +138,9 @@ impl Process {
             return Ok(None);
         };
         #[cfg(windows)]
-        return child.try_wait().map_err(|e| Error::io(e, "RAR 引擎"));
+        return child
+            .try_wait()
+            .map_err(|e| Error::io(e, crate::Language::Chinese.text("discovery.engine")));
         #[cfg(target_os = "linux")]
         {
             // Leave the leader waitable until the last group signal. Reaping it

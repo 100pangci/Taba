@@ -989,7 +989,7 @@
   "archive.check_delete": "{marked} selected · {entries} with descendants. Disk files stay intact.",
   "archive.first_five": "Showing the first 5 of {count} items.",
   "archive.destination": "Destination  {path}",
-  "archive.preview": "Text · {name}   {encoding}{limit}",
+  "archive.preview": "Text · {name}   {encoding}{replacement}{limit}",
   "archive.paths": "{path} · Find “{query}”",
   "task.create": "{sources} → {path}",
   "task.inspect": "Checking descendants of {count} selected items",
@@ -1230,5 +1230,7 @@
   "task.history": "#{id}  {title}    {seconds}s",
   "task.folder_time": "Folder  {time}",
   "task.file_info": "      {description}",
-  "batch.issue": "Failed  {source}  ·  {reason}"
+  "batch.issue": "Failed  {source}  ·  {reason}",
+  "stage.instructions": "Taba · Temporary work area\r\n\r\nCheck that all Taba jobs have stopped. A running job may still need these files.\r\nAfter an interruption, keep the originals and this folder. Test the archive and verify its contents on a copy.\r\nNumbered files may contain partial data. Files starting with original, restore or saved may be originals or backups.\r\nThe contents may be unencrypted. Do not execute or share them, or add this folder to another archive.\r\nTaba will keep this folder when it starts again.\r\n",
+  "usage.arguments": "Invalid or missing arguments. Run taba {command} --help."
 }

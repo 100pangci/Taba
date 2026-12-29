@@ -6,6 +6,7 @@ pub struct Preview {
     pub name: String,
     pub text: String,
     pub encoding: String,
+    pub replacements: bool,
     pub truncated: bool,
 }
 fn allowed(path: &Path) -> Result<()> {
@@ -69,24 +70,23 @@ fn decode(name: String, file: File, c: &Control) -> Result<Preview> {
     Ok(Preview {
         name,
         text,
-        encoding: format!(
-            "{}{}",
-            encoding.name(),
-            if errors { " · 存在替换字符" } else { "" }
-        ),
+        encoding: encoding.name().into(),
+        replacements: errors,
         truncated,
     })
 }
 pub fn preview_disk(path: &Path, c: &Control) -> Result<Preview> {
     allowed(path)?;
-    if !existing(path)?.is_some_and(|m| m.is_file()) {
+    let (metadata, before) = stamped_metadata(path)?;
+    if !metadata.is_file() {
         return Err(Error::option("preview.regular"));
     }
-    decode(
-        path.display().to_string(),
-        File::open(path).map_err(|e| Error::io(e, path))?,
-        c,
-    )
+    let preview = decode(path.display().to_string(), open_snapshot(path, &before)?, c)?;
+    if stamp(path)? != before {
+        return Err(Error::msg(Code::Changed, "engine.changed").at(path));
+    }
+    c.check()?;
+    Ok(preview)
 }
 pub fn preview_entry(
     a: &Archive,

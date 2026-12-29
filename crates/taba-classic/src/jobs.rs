@@ -274,7 +274,11 @@ impl Operation {
                 )?)))
             }
             Self::Delete(a, request) => Ok(Outcome::Written(delete(a, request, c)?)),
-            Self::PreviewDisk(p) => Ok(Outcome::Text(preview_disk(p, c)?)),
+            Self::PreviewDisk(p) => {
+                let text = preview_disk(p, c)?;
+                binding.verify(c)?;
+                Ok(Outcome::Text(text))
+            }
             Self::PreviewEntry(a, path) => Ok(Outcome::Text(preview_entry(a, path, pass, c)?)),
             Self::Read(p, cmd) => {
                 let archive = Arc::new(list(p, pass, c)?);

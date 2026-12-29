@@ -411,8 +411,11 @@ impl Serialize for Format {
 impl<'de> Deserialize<'de> for Format {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let name = String::deserialize(d)?;
-        Format::from_name(&name)
-            .ok_or_else(|| serde::de::Error::custom(format!("未知的压缩格式：{name}")))
+        Format::from_name(&name).ok_or_else(|| {
+            serde::de::Error::custom(
+                crate::Language::Chinese.format("error.format", &[("name", &name)]),
+            )
+        })
     }
 }
 /// Declared engine capabilities. All formats here are readable and testable.

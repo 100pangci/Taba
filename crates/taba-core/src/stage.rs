@@ -17,7 +17,6 @@ use std::{
 };
 
 const NOTICE: &str = "Taba 暂存说明.txt";
-const MESSAGE: &str = "Taba · 任务暂存区\r\n\r\n请先确认所有 Taba 进程的任务已经结束。任务仍可能在使用这里的文件。\r\n如果任务意外中断，请保留原件与本目录，在副本上测试压缩包并核对内容。\r\n数字文件可能是部分解压的数据。original、restore 和 saved 开头的文件可能是原件或备份。\r\n内容可能未加密。请勿直接执行、分享或把此目录加入新包。\r\nTaba 不会在下次启动时自动清理本目录。\r\n";
 
 struct Member {
     id: u128,
@@ -152,7 +151,14 @@ impl Stage {
         // No user-supplied paths, input names or secrets are stored here.
         let note = stage.dir.join(NOTICE);
         let mut file = stage.create(&note)?;
-        file.write_all(MESSAGE.as_bytes())?;
+        static INSTRUCTIONS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            [
+                Language::Chinese.text("stage.instructions"),
+                Language::English.text("stage.instructions"),
+            ]
+            .concat()
+        });
+        file.write_all(INSTRUCTIONS.as_bytes())?;
         file.sync_all()?;
         drop(file);
         stage.seal(&note)?;

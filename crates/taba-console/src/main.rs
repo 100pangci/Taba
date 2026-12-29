@@ -112,17 +112,21 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            let reason = if std::env::args_os().any(|s| {
+            let error = if std::env::args_os().any(|s| {
                 (s.to_string_lossy().starts_with("--password") && s != "--password-stdin")
                     || s.to_string_lossy().starts_with("-p")
             }) {
-                "禁止在参数中传入密码。请使用 --password-stdin 和重定向的标准输入。".into()
+                Error::msg(Code::Usage, "usage.passarg")
             } else if json {
-                format!("参数无效或缺少必填参数，请运行 taba {name} --help")
+                Error::localized(
+                    Code::Usage,
+                    "usage.arguments",
+                    [("command", name.to_owned())],
+                )
             } else {
                 return cli::usage_error(name, &e);
             };
-            return cli::output(name, json, Err(Error::new(Code::Usage, reason)));
+            return cli::output(name, json, Err(error));
         }
     };
     #[cfg(feature = "tui")]

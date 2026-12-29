@@ -589,8 +589,16 @@ impl Ui {
         d.title(Message::new(
             "archive.preview",
             [
-                ("name", Argument::Raw(p.name.to_string())),
-                ("encoding", Argument::Raw(p.encoding.to_string())),
+                ("name", Argument::Raw(p.name)),
+                ("encoding", Argument::Raw(p.encoding)),
+                (
+                    "replacement",
+                    if p.replacements {
+                        Argument::Text("preview.replacement")
+                    } else {
+                        Argument::Raw(String::new())
+                    },
+                ),
                 (
                     "limit",
                     if p.truncated {
