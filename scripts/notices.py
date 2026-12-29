@@ -44,7 +44,7 @@ def collect():
     )
     deps = {}
     # 统一入口由 taba-console 的 gui 特性引入 taba-desktop。
-    for pkg, extra in (("taba-console", "--features gui"), ("taba-desktop", ())):
+    for pkg in ("taba-console", "taba-desktop"):
         for row in cargo(
             "tree",
             "--locked",

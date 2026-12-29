@@ -108,12 +108,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --release --workspace --locked
+          cargo build --release --workspace --locked --features taba-console/gui
           if ($LASTEXITCODE) { throw 'Release build failed' }
           ./scripts/package.ps1
           $zip = Get-Item dist/*.zip
           $out = Join-Path $env:RUNNER_TEMP 'portable-check'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out
+          $apps = @(Get-ChildItem -Path $out -Recurse -File -Filter '*.exe')
+          if ($apps.Count -ne 1 -or $apps[0].Name -ne 'taba.exe') { throw 'Unexpected Windows application layout' }
+          python -I scripts/feature_gate.py "$out/taba.exe" --variant full
+          if ($LASTEXITCODE) { throw 'Missing front end' }
           foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
