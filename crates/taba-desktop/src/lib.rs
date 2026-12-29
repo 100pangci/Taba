@@ -405,14 +405,9 @@ fn desktop(target: Option<PathBuf>) {
     let start = std::time::Instant::now();
     let measure =
         std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1") && target.is_some();
-    let prefs = Preferences::load();
-    let path = target
-        .or_else(|| prefs.last.clone().filter(|d| d.is_dir()))
-        .or_else(std::env::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    // Begin the read-only initial listing while GPUI brings up the device.
-    // The reader never touches GPUI and delivers its result through Ui::poll.
-    let mut ui = Ui::new(&path, false, prefs);
+    // The directory remembered by settings may live on an unavailable share.
+    // Start its probe and listing while GPUI brings up the window.
+    let mut ui = Ui::desktop(target, Preferences::load());
     ui.resume_edits();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

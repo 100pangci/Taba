@@ -474,7 +474,22 @@ pub struct Ui {
     pub(crate) batch: Option<batch::BatchState>,
 }
 impl Ui {
+    /// Start the previous-directory check on the listing thread. An explicit
+    /// target always wins, even when the saved location is offline.
+    pub fn desktop(target: Option<PathBuf>, prefs: Preferences) -> Self {
+        if let Some(path) = target {
+            return Self::new(&path, false, prefs);
+        }
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        match prefs.last.clone().filter(|p| p.is_absolute() && p != &home) {
+            Some(path) => Self::initial_view(&path, false, prefs, OpenFrom::Recent { home }),
+            None => Self::new(&home, false, prefs),
+        }
+    }
     pub fn new(path: &Path, terminal: bool, prefs: Preferences) -> Self {
+        Self::initial_view(path, terminal, prefs, OpenFrom::Direct)
+    }
+    fn initial_view(path: &Path, terminal: bool, prefs: Preferences, origin: OpenFrom) -> Self {
         let mut s = Self {
             browser: Browser::default(),
             focus: Focus::List,
@@ -535,7 +550,14 @@ impl Ui {
             queue_tick: None,
             batch: None,
         };
-        s.navigate(Place::disk(path).into(), Travel::Visit, None);
+        s.load_from(
+            Place::disk(path).into(),
+            Travel::Visit,
+            None,
+            None,
+            false,
+            origin,
+        );
         s
     }
     pub fn is_loading(&self) -> bool {

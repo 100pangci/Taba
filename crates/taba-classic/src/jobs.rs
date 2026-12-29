@@ -1,8 +1,17 @@
 use crate::*;
+#[derive(Clone, Default)]
+pub(super) enum OpenFrom {
+    #[default]
+    Direct,
+    Incoming(Arc<transfer::Incoming>),
+    Recent {
+        home: PathBuf,
+    },
+}
 pub(super) struct Navigation {
     pub control: Control,
     pub loc: Location,
-    external: Option<Arc<transfer::Incoming>>,
+    origin: OpenFrom,
     travel: Travel,
     locate: Option<String>,
     rx: mpsc::Receiver<Result<View>>,
@@ -463,11 +472,17 @@ impl Ui {
     }
     /// After a failed or cancelled first open, the containing folder is a
     /// usable starting position. A later failed address edit must stay editable.
-    fn recover_startup(&mut self, loc: &Location) {
+    fn recover_startup(&mut self, n: &Navigation) {
         if !self.browser.place().source.as_os_str().is_empty() || !self.dialogs.is_empty() {
             return;
         }
-        let Ok(source) = std::path::absolute(&loc.place.source) else {
+        if let OpenFrom::Recent { home } = &n.origin {
+            // A saved mount and its parent can both be unavailable. Do not
+            // issue another request to the same mount after the user cancels.
+            self.load(Place::disk(home).into(), Travel::Visit, None, None, true);
+            return;
+        }
+        let Ok(source) = std::path::absolute(&n.loc.place.source) else {
             return;
         };
         let Some(parent) = source.parent().filter(|p| !p.as_os_str().is_empty()) else {
@@ -513,7 +528,7 @@ impl Ui {
                 );
             }
             if recover {
-                self.recover_startup(&n.loc);
+                self.recover_startup(&n);
             }
         }
     }
@@ -550,12 +565,15 @@ impl Ui {
         secret: Option<Secret>,
         fresh: bool,
     ) {
-        let external = if secret.is_some() {
-            self.nav.as_ref().and_then(|n| n.external.clone())
+        let origin = if secret.is_some() {
+            self.nav
+                .as_ref()
+                .map(|n| n.origin.clone())
+                .unwrap_or_default()
         } else {
-            None
+            OpenFrom::Direct
         };
-        self.load_from(loc, travel, locate, secret, fresh, external)
+        self.load_from(loc, travel, locate, secret, fresh, origin)
     }
     pub(super) fn load_from(
         &mut self,
@@ -564,7 +582,7 @@ impl Ui {
         locate: Option<String>,
         secret: Option<Secret>,
         fresh: bool,
-        external: Option<Arc<transfer::Incoming>>,
+        origin: OpenFrom,
     ) {
         self.stop_preflight();
         let retry = secret.is_some();
@@ -597,7 +615,7 @@ impl Ui {
         let sort = self.browser.sort_for(&loc.place, self.prefs.sort);
         self.message = self.language().text("nav.read").into();
         self.nav = Some(Navigation {
-            external: external.clone(),
+            origin: origin.clone(),
             control: control.clone(),
             loc: loc.clone(),
             travel,
@@ -611,8 +629,17 @@ impl Ui {
                 if let Some(source) = binding {
                     source.verify(&control)?;
                 }
-                if let Some(input) = &external {
-                    input.verify(&control)?;
+                let mut loc = loc;
+                match &origin {
+                    OpenFrom::Incoming(input) => input.verify(&control)?,
+                    OpenFrom::Recent { home } => {
+                        // last is optional and never authorizes opening a file.
+                        if !loc.place.source.is_dir() {
+                            loc = Place::disk(home).into();
+                        }
+                        control.check()?;
+                    }
+                    OpenFrom::Direct => {}
                 }
                 let cat = Catalog::navigate(
                     &loc.place,
@@ -620,7 +647,7 @@ impl Ui {
                     secret.as_ref().map(|p| p.as_str()),
                     &control,
                 )?;
-                if let Some(input) = &external {
+                if let OpenFrom::Incoming(input) = &origin {
                     input.verify(&control)?;
                 }
                 let mut destination = loc;
@@ -1076,8 +1103,13 @@ impl Ui {
                     Ok(view) => {
                         n.control.finish(Phase::Completed);
                         let title = status(n.label_id(), "phase.done");
+                        let object = if matches!(n.origin, OpenFrom::Recent { .. }) {
+                            Message::raw(view.location.place.address(false))
+                        } else {
+                            n.object()
+                        };
                         let summary = [
-                            n.object(),
+                            object,
                             Message::new(
                                 "display.list",
                                 [
@@ -1165,7 +1197,7 @@ impl Ui {
                                 &[n.object(), Message::error(e.clone())],
                             );
                         }
-                        self.recover_startup(&n.loc);
+                        self.recover_startup(&n);
                         self.fail(e)
                     }
                 }

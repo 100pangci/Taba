@@ -9,6 +9,7 @@ wl_surface, wl_keyboard, wl_pointer and wl_data_device directly.
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import shutil
@@ -29,6 +30,23 @@ def wait(check, label, timeout=10):
             return result
         time.sleep(.07)
     raise AssertionError('timeout ' + label)
+
+
+def statx_delay(source, log):
+    # Keep concurrent system calls on separate streams so one thread's
+    # "unfinished" marker cannot split another thread's event.
+    return ['strace', '-qq', '-ff', '--kill-on-exit', '--seccomp-bpf', '-ttt', '-T', '-P', source,
+            '-o', log, '-e', 'trace=statx', '-e', 'inject=statx:delay_enter=5000ms']
+
+
+def delayed_calls(log):
+    for stream in log.parent.glob(log.name+'.*'):
+        if not stream.stat().st_size:
+            continue
+        for line in stream.read_text(errors='replace').splitlines():
+            found = re.search(r'(\d{10}\.\d+) statx\(AT_FDCWD, .* \(DELAYED\) <([\d.]+)>', line)
+            if found:
+                yield tuple(map(float, found.groups()))
 
 
 class Desktop:

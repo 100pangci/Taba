@@ -4072,3 +4072,42 @@ fn task_records_keep_ids_and_do_not_interpret_literals_after_language_switch() {
         assert_eq!(ui.clipboard.as_deref(), Some(en.as_str()));
     }
 }
+
+#[test]
+fn desktop_resume_is_cancellable_and_never_opens_a_replaced_last_directory_as_an_archive() {
+    let dir = sandbox();
+    let root = std::path::absolute(dir.path()).unwrap();
+    let home = root.join("输出");
+    let last = root.join("素材");
+    let make = |path: &Path| {
+        Ui::initial_view(
+            path,
+            false,
+            Preferences {
+                last: Some(path.to_path_buf()),
+                ..Preferences::default()
+            },
+            OpenFrom::Recent { home: home.clone() },
+        )
+    };
+    for target in [root.join("打印机驱动.zip"), root.join("not-here")] {
+        let mut ui = make(&target);
+        settle(&mut ui);
+        assert_eq!(ui.browser.place().source, home);
+        assert!(ui.browser.archive().is_none() && ui.dialogs.is_empty());
+    }
+    let mut ui = make(&last);
+    ui.key("escape", false);
+    settle(&mut ui);
+    assert_eq!(ui.browser.place().source, home);
+    let prefs = Preferences {
+        last: Some(last.clone()),
+        ..Preferences::default()
+    };
+    let mut explicit = Ui::desktop(Some(home.clone()), prefs.clone());
+    settle(&mut explicit);
+    assert_eq!(explicit.browser.place().source, home);
+    let mut restored = Ui::desktop(None, prefs);
+    settle(&mut restored);
+    assert_eq!(restored.browser.place().source, last);
+}

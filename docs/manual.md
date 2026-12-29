@@ -38,6 +38,7 @@ python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 ```sh
 bash scripts/isolated-kde.sh python -I scripts/measure_menu_io.py "$exe" "$lab/menu" wayland --require-responsive
 bash scripts/isolated-kde.sh python -I scripts/verify_slow_io.py "$exe" "$lab/concurrent" wayland
+bash scripts/isolated-kde.sh python -I scripts/verify_startup_io.py "$exe" "$lab/startup" wayland
 bash scripts/isolated-kde.sh python -I scripts/verify_stage_io.py "$exe" "$lab/cleanup" wayland
 python3 -I scripts/verify_storage.py "$exe"
 ```

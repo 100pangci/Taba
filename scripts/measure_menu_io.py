@@ -25,12 +25,7 @@ def key(name):
 
 
 def delay(start):
-    for line in trace.read_text(errors='replace').splitlines():
-        found = re.search(r'(\d{10}\.\d+) statx\(AT_FDCWD, .* \(DELAYED\) <([\d.]+)>', line)
-        if found:
-            when, elapsed = map(float, found.groups())
-            if when >= start:
-                return when, elapsed
+    return next(((when, elapsed) for when, elapsed in lab.delayed_calls(trace) if when >= start), None)
 
 
 def measure():
@@ -102,8 +97,7 @@ with lab.Desktop(args.exe, args.out, args.backend) as t:
         (t.work/f'item{i:03d}.txt').write_bytes(b'synthetic')
     trace = t.home/'statx'
     source = t.work/'item005.txt'
-    t.launch(['strace', '-qq', '-f', '--seccomp-bpf', '-ttt', '-T', '-P', source,
-              '-o', trace, '-e', 'trace=statx', '-e', 'inject=statx:delay_enter=5000ms'])
+    t.launch(lab.statx_delay(source, trace))
     if not t.wayland:
         t.win.configure(x=0, y=0, width=990, height=760)
         t.d.sync()

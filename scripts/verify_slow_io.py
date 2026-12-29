@@ -96,12 +96,9 @@ def interrupted():
     print('pending, icon refresh, palette and language repaint, worker progress, Esc and navigation observed', flush=True)
 
     def delayed():
-        for line in trace.read_text(errors='replace').splitlines():
-            found = re.search(r'(\d{10}\.\d+) statx\(AT_FDCWD, .* \(DELAYED\) <([\d.]+)>', line)
-            if found:
-                when, elapsed = map(float, found.groups())
-                if when <= events['pending'] < when + elapsed:
-                    return when, elapsed
+        for when, elapsed in lab.delayed_calls(trace):
+            if when <= events['pending'] < when + elapsed:
+                return when, elapsed
     when, duration = lab.wait(delayed, 'source statx still blocked during repaint')
     assert duration >= 4.99 and all(when <= value < when + duration for value in events.values())
     time.sleep(.2)
@@ -124,8 +121,7 @@ with lab.Desktop(*sys.argv[1:]) as t:
         f.write_bytes(b'synthetic')
     trace = t.home / 'statx'
     source = t.work / 'item005.txt'
-    t.launch(['strace', '-qq', '-f', '--seccomp-bpf', '-ttt', '-T', '-P', source,
-              '-o', trace, '-e', 'trace=statx', '-e', 'inject=statx:delay_enter=5000ms'])
+    t.launch(lab.statx_delay(source, trace))
     if not t.wayland:
         t.win.configure(x=0, y=0, width=990, height=760)
         t.d.sync()

@@ -468,7 +468,7 @@ impl Ui {
                         None,
                         None,
                         true,
-                        Some(input),
+                        OpenFrom::Incoming(input),
                     );
                 } else {
                     let directory = input.directory();
