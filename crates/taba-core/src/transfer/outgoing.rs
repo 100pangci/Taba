@@ -171,6 +171,16 @@ struct Pin {
     bytes: u64,
     _budget: Option<stage::Reservation>,
 }
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        // flock is tied to the open file description. In a multithreaded
+        // program even CLOEXEC descriptors can survive briefly in a forked
+        // child. Release the lock when the *last* offer goes away.
+        let _ = self.file.unlock();
+    }
+}
+
 /// Immutable set for a file-list selection or copy-only native drag.
 /// The system gets only the selected relative roots, never the parent cache.
 pub struct FileSet {
@@ -550,8 +560,14 @@ mod tests {
             set.export(&only_empty, &Control::default()).unwrap();
             assert!(only_empty.join("tree/empty").is_dir());
             assert!(!only_empty.join("tree/#.txt").exists());
+            // A concurrent fork duplicates the open description until exec.
+            // The lease belongs to the offer, not a copy of that descriptor.
+            #[cfg(target_os = "linux")]
+            let inherited = set.pin.as_ref().unwrap().file.try_clone().unwrap();
             drop(set);
             assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
+            #[cfg(target_os = "linux")]
+            drop(inherited);
             assert!(FileSet::prepare_at(&root, &a, &Selection::all(), None, &c).is_err());
             let abort = Control::default();
             abort.cancel();
