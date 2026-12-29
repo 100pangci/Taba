@@ -1,13 +1,14 @@
 use crate::*;
 pub const MENUS: [&str; 5] = ["文件", "命令", "工具", "选项", "帮助"];
 macro_rules! commands {
-    ($($id:ident,$name:literal,$menu:literal,$shortcut:literal,[$($key:literal),*];)*)=>{
+    ($($id:ident,$menu:literal,$shortcut:literal,[$($key:literal),*];)*)=>{
         #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
         pub enum Cmd {$($id),*}
         pub const COMMANDS:&[Cmd]=&[$(Cmd::$id),*];
         impl Cmd {
             pub fn id(self)->&'static str {match self {$(Self::$id=>stringify!($id)),*}}
-            pub fn label(self)->&'static str {match self {$(Self::$id=>$name),*}}
+            pub fn label(self)->&'static str {self.localized(Language::Chinese)}
+            pub fn localized(self,lang:Language)->&'static str {match self {$(Self::$id=>lang.text(concat!("cmd.",stringify!($id)))),*}}
             pub fn menu(self)->usize {match self {$(Self::$id=>$menu),*}}
             pub fn hint(self)->&'static str {match self {$(Self::$id=>$shortcut),*}}
             pub fn keys(self)->&'static [&'static str] {match self {$(Self::$id=>&[$($key),*]),*}}
@@ -15,40 +16,40 @@ macro_rules! commands {
     }
 }
 commands! {
-    Open,"打开…",0,"Ctrl+O",["ctrl-o"];
-    Enter,"进入或预览",0,"Enter",["enter"];
-    Up,"上一级",0,"Backspace",["backspace"];
-    Back,"后退",0,"Alt+←",["alt-left"];
-    Next,"前进",0,"Alt+→",["alt-right"];
-    Address,"编辑地址",0,"Ctrl+L",["ctrl-l"];
-    History,"地址历史",0,"Alt+↓",["alt-down"];
-    Refresh,"刷新",0,"F5",["f5"];
-    Exit,"退出",0,"",[];
-    Add,"添加",1,"Alt+A / F2",["alt-a","f2"];
-    Extract,"解压到",1,"Alt+E / F6",["alt-e","f6"];
-    Test,"测试",1,"Alt+T / F7",["alt-t","f7"];
-    Preview,"查看",1,"Alt+V / F4",["alt-v","f4"];
-    Delete,"删除",1,"Delete",["delete"];
-    Find,"查找",1,"Ctrl+F / F3",["ctrl-f","f3"];
-    Info,"信息",1,"Alt+Enter",["alt-enter"];
-    Locate,"定位所在目录",1,"",[];
-    Actions,"操作菜单",1,"Shift+F10",["shift-f10","menu"];
-    Repair,"修复 RAR…",2,"",[];
-    Tasks,"任务列表",2,"F8",["f8"];
-    Select,"切换标记",2,"Space",["space"];
-    All,"全选",2,"Ctrl+A",["ctrl-a"];
-    Clear,"取消全选",2,"",[];
-    Invert,"反选",2,"",[];
-    Anchor,"设置范围起点",2,"",[];
-    Range,"选择至当前行",2,"",[];
-    Filter,"当前目录过滤",2,"",[];
-    Unfilter,"返回查找前",2,"",[];
-    Settings,"设置…",3,"",[];
-    Layout,"显示与排序…",3,"",[];
-    Reset,"恢复默认布局",3,"",[];
-    Mouse,"捕获鼠标",3,"Ctrl+G",["ctrl-g"];
-    Help,"按键与帮助",4,"F1",["f1"];
-    About,"关于 Taba",4,"",[];
+    Open,0,"Ctrl+O",["ctrl-o"];
+    Enter,0,"Enter",["enter"];
+    Up,0,"Backspace",["backspace"];
+    Back,0,"Alt+←",["alt-left"];
+    Next,0,"Alt+→",["alt-right"];
+    Address,0,"Ctrl+L",["ctrl-l"];
+    History,0,"Alt+↓",["alt-down"];
+    Refresh,0,"F5",["f5"];
+    Exit,0,"",[];
+    Add,1,"Alt+A / F2",["alt-a","f2"];
+    Extract,1,"Alt+E / F6",["alt-e","f6"];
+    Test,1,"Alt+T / F7",["alt-t","f7"];
+    Preview,1,"Alt+V / F4",["alt-v","f4"];
+    Delete,1,"Delete",["delete"];
+    Find,1,"Ctrl+F / F3",["ctrl-f","f3"];
+    Info,1,"Alt+Enter",["alt-enter"];
+    Locate,1,"",[];
+    Actions,1,"Shift+F10",["shift-f10","menu"];
+    Repair,2,"",[];
+    Tasks,2,"F8",["f8"];
+    Select,2,"Space",["space"];
+    All,2,"Ctrl+A",["ctrl-a"];
+    Clear,2,"",[];
+    Invert,2,"",[];
+    Anchor,2,"",[];
+    Range,2,"",[];
+    Filter,2,"",[];
+    Unfilter,2,"",[];
+    Settings,3,"",[];
+    Layout,3,"",[];
+    Reset,3,"",[];
+    Mouse,3,"Ctrl+G",["ctrl-g"];
+    Help,4,"F1",["f1"];
+    About,4,"",[];
 }
 impl Cmd {
     /// The chord the interface shows. A function key wins because it works on
@@ -68,11 +69,11 @@ impl Cmd {
             _ => self.primary_key().map(chord_label).unwrap_or_default(),
         }
     }
-    pub fn footer(self) -> String {
+    pub fn footer(self, lang: Language) -> String {
         let label = match self {
-            Self::Help => "帮助",
-            Self::Tasks => "任务",
-            _ => self.label(),
+            Self::Help => lang.text("menu.help"),
+            Self::Tasks => lang.text("nav.task"),
+            _ => self.localized(lang),
         };
         let keys = self.displayed_keys(true);
         let key = keys.split(" / ").find(|k| k.starts_with('F')).unwrap_or("");
@@ -189,13 +190,15 @@ impl Ui {
         let b = &self.browser;
         let batch = self.batch_targets();
         let scan = batch.as_ref().is_some_and(|p| p.len() == 1);
+        let lang = self.prefs.language.current();
         let name = match cmd {
             Cmd::Extract if scan => "扫描目录中的压缩包并解压",
             Cmd::Test if scan => "扫描目录中的压缩包并测试",
             Cmd::Extract if batch.is_some() => "批量解压到",
             Cmd::Test if batch.is_some() => "批量测试",
-            _ => cmd.label(),
+            _ => cmd.localized(lang),
         };
+        let name = lang.label(name);
         if menu != Menu::Context {
             return name.into();
         }
@@ -206,6 +209,12 @@ impl Ui {
         } else {
             b.pos.marked.len()
         };
+        if lang == Language::English
+            && n > 0
+            && (matches!(cmd, Cmd::Add | Cmd::Extract | Cmd::Delete) || (cmd == Cmd::Test && n > 1))
+        {
+            return lang.format("scope", &[("name", name), ("count", &n.to_string())]);
+        }
         match cmd {
             Cmd::Extract | Cmd::Delete if b.archive().is_some() => scoped(name, n, "项"),
             Cmd::Add => scoped(name, n, "个来源"),

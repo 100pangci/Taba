@@ -7,40 +7,95 @@ use taba_classic::{Role, Scene, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-fn style(role: Role) -> Style {
-    use Color::*;
-    use Role::*;
-    let (fg, bg) = match role {
-        Top | Title => (White, Blue),
-        Bar | Menu | Button | Head | Divider => (Black, Gray),
-        Base | Row | Folder => (White, Rgb(13, 32, 70)),
-        Muted | Text | Popup => (Black, White),
-        Marked => (Yellow, Rgb(21, 65, 105)),
-        Cursor | Active => (Black, Cyan),
-        Selected => (Black, Yellow),
-        Tool(_) => (White, Rgb(24, 69, 120)),
-        ToolOff(_) | Off => (DarkGray, Gray),
-        Primary => (White, Blue),
-        Warn | Error => (White, Red),
-        Input => (Black, White),
-        Editing => (Black, LightCyan),
-        Status => (Black, Gray),
-        Hint | Progress => (White, Rgb(21, 82, 107)),
-        Scroll => (DarkGray, Gray),
-        Thumb => (White, Blue),
-        Shade => (White, Black),
-    };
-    let mut s = Style::default().fg(fg).bg(bg);
-    if role == Folder {
-        s = s.fg(LightCyan)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    None,
+    Ansi,
+    Indexed,
+    True,
+}
+impl Depth {
+    fn detect() -> Self {
+        let term = std::env::var("TERM").unwrap_or_default();
+        let color = std::env::var("COLORTERM").unwrap_or_default();
+        if std::env::var_os("NO_COLOR").is_some() || term == "dumb" {
+            Self::None
+        } else if matches!(color.as_str(), "truecolor" | "24bit") || term.contains("direct") {
+            Self::True
+        } else if term.contains("256color") {
+            Self::Indexed
+        } else {
+            Self::Ansi
+        }
     }
-    if matches!(
-        role,
-        Active | Selected | Title | Top | Primary | Folder | Tool(_)
-    ) {
-        s = s.add_modifier(Modifier::BOLD)
+    fn color(self, v: u32) -> Color {
+        let [_, r, g, b] = v.to_be_bytes();
+        if self == Self::True {
+            return Color::Rgb(r, g, b);
+        }
+        let level = |n: u8| ((n as u16 * 5 + 127) / 255) as u8;
+        Color::Indexed(16 + 36 * level(r) + 6 * level(g) + level(b))
     }
-    s
+    fn style(self, role: Role, theme: taba_classic::ThemeChoice) -> Style {
+        use Role::*;
+        use taba_classic::ThemeChoice;
+        let mut s = Style::default();
+        if self == Self::None {
+            if matches!(
+                role,
+                Active | Selected | Cursor | Editing | Title | Top | Thumb
+            ) {
+                s = s.add_modifier(Modifier::REVERSED);
+            }
+            if matches!(role, Marked | Error | Warn | Editing | Head) {
+                s = s.add_modifier(Modifier::UNDERLINED);
+            }
+            if matches!(role, Off | ToolOff(_) | Muted) {
+                s = s.add_modifier(Modifier::DIM);
+            }
+        } else if self == Self::Ansi || theme == ThemeChoice::System {
+            let dark = theme.dark(true);
+            let (fg, bg) = if dark {
+                (Color::White, Color::Black)
+            } else {
+                (Color::Black, Color::White)
+            };
+            let pair = match role {
+                Active | Selected | Cursor | Editing => (
+                    Color::Black,
+                    if role == Selected {
+                        Color::Yellow
+                    } else {
+                        Color::Cyan
+                    },
+                ),
+                Title | Top | Primary | Thumb => (Color::White, Color::Blue),
+                Warn | Error => (Color::White, Color::Red),
+                Marked => (Color::Yellow, Color::Blue),
+                Bar | Head | Menu | Tool(_) | Button | Divider | Status | Scroll => {
+                    (Color::Black, Color::Gray)
+                }
+                Off | ToolOff(_) | Muted => (Color::DarkGray, Color::Gray),
+                Progress => (Color::Black, Color::Green),
+                Folder if theme != ThemeChoice::System => {
+                    (if dark { Color::LightCyan } else { Color::Blue }, bg)
+                }
+                _ if theme == ThemeChoice::System => (Color::Reset, Color::Reset),
+                _ => (fg, bg),
+            };
+            s = s.fg(pair.0).bg(pair.1);
+        } else {
+            let (fg, bg) = taba_classic::Palette::get(theme.dark(true)).colors(role);
+            s = s.fg(self.color(fg)).bg(self.color(bg));
+        }
+        if matches!(
+            role,
+            Active | Selected | Title | Top | Primary | Folder | Tool(_) | Warn | Error
+        ) {
+            s = s.add_modifier(Modifier::BOLD)
+        }
+        s
+    }
 }
 pub fn crop(s: &str, max: usize, end: bool) -> String {
     if s.width() <= max {
@@ -75,6 +130,8 @@ pub fn crop(s: &str, max: usize, end: bool) -> String {
     v
 }
 pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
+    let depth = Depth::detect();
+    let theme = ui.prefs.terminal_theme;
     let bounds = f.area();
     let mut cursor = None;
     for tile in &scene.tiles {
@@ -86,7 +143,7 @@ pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
         if rect.is_empty() {
             continue;
         }
-        let style = style(tile.role);
+        let style = depth.style(tile.role, theme);
         let buf = f.buffer_mut();
         for y in rect.top()..rect.bottom() {
             for x in rect.left()..rect.right() {
@@ -132,8 +189,11 @@ pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
         buf.set_stringn(x, rect.y, &value, w, style);
         if let Some((start, end)) = select {
             for i in start..end.min(w) {
-                buf[(rect.x + i as u16, rect.y)]
-                    .set_style(Style::default().bg(Color::Blue).fg(Color::White));
+                buf[(rect.x + i as u16, rect.y)].set_style(
+                    depth
+                        .style(Role::Selected, theme)
+                        .add_modifier(Modifier::UNDERLINED),
+                );
             }
         }
     }

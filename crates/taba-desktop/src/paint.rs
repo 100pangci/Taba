@@ -9,12 +9,14 @@ const SYMBOL_FONT: &str = "Segoe UI Symbol";
 const UI_FONT: &str = "Noto Sans CJK SC";
 #[cfg(not(windows))]
 const SYMBOL_FONT: &str = UI_FONT;
-fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
-    let fg = if emphasized { 0x195a97 } else { 0xffffff };
-    let bg = if (checked || partial) && !emphasized {
-        0x1762ac
+fn checkbox(p: &taba_classic::Palette, checked: bool, partial: bool, emphasized: bool) -> Div {
+    let fg = if emphasized { p.accent } else { p.on_accent };
+    let bg = if emphasized {
+        p.on_accent
+    } else if checked || partial {
+        p.accent
     } else {
-        0xffffff
+        p.input
     };
     div()
         .flex_none()
@@ -24,7 +26,7 @@ fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
         .justify_center()
         .rounded(px(2.))
         .border_1()
-        .border_color(rgb(if emphasized { 0xffffff } else { 0x7794af }))
+        .border_color(rgb(if emphasized { p.on_accent } else { p.border }))
         .bg(rgb(bg))
         .font_family(SYMBOL_FONT)
         .text_color(rgb(fg))
@@ -38,38 +40,13 @@ fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
             ""
         })
 }
-fn colors(role: Role) -> (u32, u32) {
-    use Role::*;
-    match role {
-        Bar | Tool(_) | Menu => (0x233344, 0xf4f6f9),
-        ToolOff(_) | Off => (0x778390, 0xf4f6f9),
-        Head => (0x30455a, 0xe7edf4),
-        Divider => (0xb8c6d4, 0xd0dbe7),
-        Button => (0x183751, 0xeff4fa),
-        Primary | Active => (0xffffff, 0x1762ac),
-        Warn => (0xa22b24, 0xfff1ed),
-        Input | Editing | Base | Row | Text | Popup => (0x1b2c3c, 0xffffff),
-        Cursor => (0x124475, 0xe1effe),
-        Selected => (0xffffff, 0x245f9f),
-        Marked => (0x133f6e, 0xc8e2ff),
-        Folder => (0x16588d, 0xffffff),
-        Muted => (0x607185, 0xffffff),
-        Status => (0x203d57, 0xe7eff7),
-        Hint => (0x475f75, 0xf5f8fb),
-        Error => (0x9d2b1e, 0xfff1e6),
-        Title | Top => (0xffffff, 0x194b7b),
-        Scroll => (0x506174, 0xf1f3f6),
-        Thumb => (0x30465a, 0x9dabb9),
-        Progress => (0x124e35, 0xd4f1e1),
-        Shade => (0, 0),
-    }
-}
 impl Desktop {
     fn tile(&self, t: &Tile) -> AnyElement {
         use Role::*;
         let a = t.area;
         let role = t.role;
-        let (fg, bg) = colors(role);
+        let p = taba_classic::Palette::get(self.dark);
+        let (fg, bg) = p.colors(role);
         let mut node = div()
             .absolute()
             .left(px(a.x as f32))
@@ -83,7 +60,7 @@ impl Desktop {
             .bg(rgb(bg))
             .whitespace_nowrap();
         if role == Shade {
-            return node.bg(rgba(0x0b203447)).into_any_element();
+            return node.bg(rgba(p.shade)).into_any_element();
         }
         if role == Editing
             && let Some((_, _, edit)) = &self.edit
@@ -117,7 +94,7 @@ impl Desktop {
                             .text_size(px(16.))
                             .child(flag),
                     )
-                    .child(checkbox(selected, partial, role == Selected))
+                    .child(checkbox(p, selected, partial, role == Selected))
                     .into_any_element();
             }
             Decoration::File(glyph) => {
@@ -135,11 +112,11 @@ impl Desktop {
             Decoration::Check(checked) => {
                 let focused = role == Active;
                 return node
-                    .bg(rgb(if focused { 0x1762ac } else { 0xffffff }))
+                    .bg(rgb(if focused { p.accent } else { p.input }))
                     .cursor_pointer()
                     .px(px(8.))
                     .gap(px(9.))
-                    .child(checkbox(checked, false, focused))
+                    .child(checkbox(p, checked, false, focused))
                     .child(t.text.clone())
                     .into_any_element();
             }
@@ -148,7 +125,7 @@ impl Desktop {
                     .cursor_pointer()
                     .px(px(8.))
                     .border_1()
-                    .border_color(rgb(0xb1c2d4))
+                    .border_color(rgb(p.border))
                     .rounded(px(2.))
                     .justify_between()
                     .child(t.text.clone())
@@ -168,10 +145,10 @@ impl Desktop {
                 .top_0()
                 .h_full()
                 .w(px(a.w as f32 * ratio as f32))
-                .bg(rgb(0x82cda4));
+                .bg(rgb(p.fill));
             return node
                 .border_1()
-                .border_color(rgb(0x85bfa2))
+                .border_color(rgb(p.fill))
                 .rounded(px(2.))
                 .justify_center()
                 .child(fill)
@@ -187,9 +164,9 @@ impl Desktop {
             node = node
                 .border_1()
                 .border_color(rgb(if matches!(role, Primary | Active) {
-                    0x15508b
+                    p.focus
                 } else {
-                    0xc7d3df
+                    p.divider
                 }))
                 .rounded(px(3.));
         }
@@ -203,17 +180,20 @@ impl Desktop {
                         | taba_classic::Button::Quit
                 )
             ) {
-                node = node.bg(rgb(0xA22B24)).border_color(rgb(0x7F231D));
+                node = node
+                    .bg(rgb(p.alert))
+                    .text_color(rgb(p.error))
+                    .border_color(rgb(p.error));
             }
         }
         if matches!(t.target, Target::Item(_)) {
             node = node.cursor_pointer();
             if role == Text {
-                node = node.hover(|s| s.bg(rgb(0xe1effe)));
+                node = node.hover(|s| s.bg(rgb(p.hover)));
             }
         }
         if matches!(role, Popup) {
-            node = node.border_1().border_color(rgb(0x738ba4)).shadow_lg()
+            node = node.border_1().border_color(rgb(p.border)).shadow_lg()
         }
         if matches!(role, Title | Selected | Primary) {
             node = node.font_weight(FontWeight::SEMIBOLD)
@@ -237,13 +217,21 @@ impl Desktop {
             node = node.cursor_pointer()
         }
         if matches!(role, Menu | Button | Head | Tool(_)) {
-            node = node.hover(|style| style.bg(rgb(0xdceafa)))
+            node = node.hover(|style| style.bg(rgb(p.hover)));
+            if self
+                .ui
+                .capture
+                .as_ref()
+                .is_some_and(|c| !c.moved && c.target == t.target)
+            {
+                node = node.bg(rgb(p.pressed));
+            }
         }
         if role == Divider {
             node = node.cursor(CursorStyle::ResizeLeftRight)
         }
         if matches!(t.target, Target::Row(_) | Target::Mark(_)) && role == Role::Row {
-            node = node.hover(|s| s.bg(rgb(0xf0f6fe)))
+            node = node.hover(|s| s.bg(rgb(p.hover)))
         }
         if let Decoration::Tool(i, disabled) = t.decoration {
             node = node
@@ -252,7 +240,7 @@ impl Desktop {
                 .justify_center()
                 .items_center()
                 .border_r_1()
-                .border_color(rgb(0xdce3eb))
+                .border_color(rgb(p.divider))
                 .child(
                     img(self.icons[i].clone())
                         .size(px(32.))

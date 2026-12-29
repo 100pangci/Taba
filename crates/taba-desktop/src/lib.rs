@@ -12,6 +12,8 @@ struct Desktop {
     ui: Ui,
     scene: Scene,
     scale: f32,
+    dark: bool,
+    language: taba_classic::Language,
     focus: FocusHandle,
     icons: Vec<Arc<RenderImage>>,
     edit: Option<(u64, usize, Entity<InputState>)>,
@@ -21,7 +23,6 @@ struct Desktop {
 }
 impl Desktop {
     fn new(ui: Ui, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        gpui_component::set_locale("zh-CN");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut ui = ui;
@@ -30,6 +31,8 @@ impl Desktop {
             ui,
             scene,
             scale: window.scale_factor(),
+            dark: false,
+            language: taba_classic::Language::System,
             focus,
             icons: icons::icons(cx),
             edit: None,
@@ -37,6 +40,12 @@ impl Desktop {
             startup: None,
             change: None,
         };
+        view.appearance(window, cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.appearance(window, cx);
+            cx.notify();
+        })
+        .detach();
         view.ui.poll();
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -145,7 +154,37 @@ impl Desktop {
             }
         }
     }
+    fn appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_component::{Theme, ThemeMode};
+        let dark = self
+            .ui
+            .prefs
+            .theme
+            .dark(ThemeMode::from(window.appearance()).is_dark());
+        let lang = self.ui.prefs.language.current();
+        if self.dark != dark || self.language == taba_classic::Language::System {
+            self.dark = dark;
+            Theme::change(
+                if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                Some(window),
+                cx,
+            );
+        }
+        if self.language != lang {
+            self.language = lang;
+            gpui_component::set_locale(if lang == taba_classic::Language::English {
+                "en"
+            } else {
+                "zh-CN"
+            });
+        }
+    }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance(window, cx);
         if self.ui.exit {
             window.remove_window();
             return;
@@ -267,7 +306,12 @@ impl Desktop {
             let history = self.ui.dialogs.is_empty()
                 && self.ui.focus == taba_classic::Focus::Address
                 && matches!(k.as_str(), "down" | "alt-down");
-            if !history && !matches!(k.as_str(), "enter" | "escape" | "tab" | "shift-tab" | "f1") {
+            if !history
+                && !matches!(
+                    k.as_str(),
+                    "enter" | "escape" | "tab" | "shift-tab" | "f1" | "f11" | "f12"
+                )
+            {
                 return;
             }
         }

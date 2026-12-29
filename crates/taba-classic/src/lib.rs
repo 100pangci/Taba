@@ -5,6 +5,10 @@ use std::{
     time::Instant,
 };
 pub use taba_core::*;
+mod appearance;
+mod palette;
+pub use appearance::ThemeChoice;
+pub use palette::Palette;
 mod batch;
 mod command;
 mod queue_ui;
@@ -55,6 +59,9 @@ pub struct Preset {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub theme: ThemeChoice,
+    pub terminal_theme: ThemeChoice,
+    pub language: Language,
     pub version: u32,
     pub format: Format,
     pub level: Level,
@@ -77,6 +84,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            theme: ThemeChoice::System,
+            terminal_theme: ThemeChoice::System,
+            language: Language::System,
             format: Format::Zip,
             level: Level::Normal,
             conflict: Conflict::Ask,
@@ -98,6 +108,11 @@ impl Default for Preferences {
 }
 #[derive(Copy, Clone)]
 enum SaveGroup {
+    Appearance {
+        terminal: bool,
+        theme: bool,
+        language: bool,
+    },
     Presets,
     Business,
     Layout,
@@ -162,6 +177,18 @@ impl Preferences {
             return Err(Error::new(Code::ReadOnly, "设置文件为只读，未替换原件").at(path));
         }
         match group {
+            SaveGroup::Appearance {
+                terminal,
+                theme,
+                language,
+            } => {
+                if theme {
+                    *v.theme_mut(terminal) = self.theme_for(terminal);
+                }
+                if language {
+                    v.language = self.language;
+                }
+            }
             SaveGroup::Presets => v.presets.clone_from(&self.presets),
             SaveGroup::Business => {
                 v.format = self.format;

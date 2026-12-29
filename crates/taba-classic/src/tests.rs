@@ -29,7 +29,14 @@ fn sandbox() -> tempfile::TempDir {
     temp
 }
 fn run(path: &Path, terminal: bool) -> Ui {
-    let mut v = Ui::new(path, terminal, Preferences::default());
+    let mut v = Ui::new(
+        path,
+        terminal,
+        Preferences {
+            language: Language::Chinese,
+            ..Preferences::default()
+        },
+    );
     settle(&mut v);
     v.prefs.last = v.last_open.clone();
     v
@@ -319,6 +326,8 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "cache",
                             "rar",
                             "solid",
+                            "theme",
+                            "language",
                         ],
                     ),
                     Layout => fields(
@@ -2846,5 +2855,67 @@ fn delayed_rev_suggestion_respects_user_edits_and_dismissal() {
         ui.close_dialog();
         ui.poll();
         assert!(ui.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn appearance_compatibility_and_independent_writers() {
+    let path = sandbox();
+    let config = path.path().join("settings.json");
+    fs::write(
+        &config,
+        r#"{"theme":"future","language":"unknown","widths":[42,14,16,21,14,11]}"#,
+    )
+    .unwrap();
+    let mut a = Preferences::read(&config).unwrap().0;
+    assert_eq!(a.theme, ThemeChoice::System);
+    assert_eq!(a.language, Language::System);
+    let mut b = a.clone();
+    a.language = Language::English;
+    a.theme = ThemeChoice::Dark;
+    b.terminal_theme = ThemeChoice::Light;
+    for (prefs, terminal) in [(&a, false), (&b, true)] {
+        prefs
+            .save_at(
+                &config,
+                SaveGroup::Appearance {
+                    terminal,
+                    theme: true,
+                    language: !terminal,
+                },
+            )
+            .unwrap();
+    }
+    let prefs = Preferences::read(&config).unwrap().0;
+    assert_eq!(prefs.widths[0], 42);
+    assert_eq!(prefs.language, Language::English);
+    assert_eq!(prefs.theme, ThemeChoice::Dark);
+    assert_eq!(prefs.terminal_theme, ThemeChoice::Light);
+    assert!(prefs.theme.dark(false));
+    assert!(!prefs.terminal_theme.dark(true));
+}
+#[test]
+fn english_view_keeps_selected_archive_names_and_form_input() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        keys(&mut ui, "space down space f6");
+        let marked = ui.browser.pos.marked.clone();
+        ui.dialogs[0].set("path", "文件/设置/输出".to_owned());
+        ui.prefs.language = Language::English;
+        let screen = frame(&mut ui);
+        assert!(screen.tiles.iter().any(|t| t.text.contains("Destination")));
+        assert!(
+            screen
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("Selected items"))
+        );
+        assert_eq!(ui.dialogs[0].get("path"), "文件/设置/输出");
+        assert_eq!(ui.browser.pos.marked, marked);
+        ui.close_dialog();
+        ui.select_menu(Menu::Context, 10, 8);
+        let screen = frame(&mut ui);
+        assert!(screen.tiles.iter().any(|t| t.text.contains("Extract (2)")));
     }
 }

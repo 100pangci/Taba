@@ -167,6 +167,7 @@ impl Scene {
     pub fn build(ui: &mut Ui, w: i32, h: i32) -> Self {
         ui.menu_changed();
         let t = ui.terminal;
+        let lang = ui.prefs.language.current();
         if ui
             .events
             .surface
@@ -197,7 +198,7 @@ impl Scene {
                 w,
                 h,
                 Role::Top,
-                "请调整终端至 80 × 24，操作状态已保留",
+                lang.text("nav.small"),
                 Target::None,
                 true,
             );
@@ -238,6 +239,7 @@ impl Scene {
     fn main(&mut self, ui: &mut Ui) {
         use Role::*;
         let (w, h, u, r, t) = (self.w, self.h, self.unit, self.row, self.terminal);
+        let lang = ui.prefs.language.current();
         let b = &ui.browser;
         let a = b.archive().is_some();
         let mut y = 0;
@@ -288,7 +290,7 @@ impl Scene {
                 7 * u,
                 bar,
                 if hot { Active } else { Menu },
-                *label,
+                lang.label(label),
                 Target::Menu(i),
                 true,
             );
@@ -300,7 +302,7 @@ impl Scene {
             10 * u,
             bar,
             Menu,
-            if t { "操作 ▾" } else { "操作  ▾" },
+            lang.text("menu.action"),
             Target::Command(Cmd::Actions),
             true,
         );
@@ -315,11 +317,11 @@ impl Scene {
                 Menu
             },
             if ui.busy() || ui.nav.is_some() {
-                "● 任务"
+                lang.text("nav.busy")
             } else if !t {
-                "任务"
+                lang.text("nav.task")
             } else {
-                "任务 F8"
+                lang.text("nav.taskkey")
             },
             Target::Command(Cmd::Tasks),
             true,
@@ -335,11 +337,11 @@ impl Scene {
             let disabled = ui.reason(cmd).is_some();
             let hot = ui.focus == Focus::Tools && ui.active == i;
             let text = if t && disabled {
-                format!("·{}·", cmd.label())
+                format!("·{}·", cmd.localized(lang))
             } else if t {
-                format!("[{}]", cmd.label())
+                format!("[{}]", cmd.localized(lang))
             } else {
-                cmd.label().into()
+                cmd.localized(lang).into()
             };
             self.put(
                 x,
@@ -367,7 +369,7 @@ impl Scene {
                 9 * u,
                 tool,
                 Button,
-                "更多 ▾",
+                lang.text("menu.more"),
                 Target::More,
                 true,
             );
@@ -407,7 +409,7 @@ impl Scene {
             } else {
                 Button
             },
-            "历史",
+            lang.text("nav.history"),
             Target::Command(Cmd::History),
             true,
         );
@@ -433,19 +435,32 @@ impl Scene {
                 5 * u,
                 addr,
                 Button,
-                "清空",
+                lang.text("nav.clear"),
                 Target::ClearAddress,
                 true,
             )
         }
-        self.put(end, y, 6 * u, addr, Button, "转到", Target::Go, true);
+        self.put(
+            end,
+            y,
+            6 * u,
+            addr,
+            Button,
+            lang.text("nav.go"),
+            Target::Go,
+            true,
+        );
         self.put(
             end + 6 * u,
             y,
             5 * u,
             addr,
             Button,
-            if editing { "取消" } else { "刷新" },
+            if editing {
+                lang.text("button.cancel")
+            } else {
+                lang.text("cmd.Refresh")
+            },
             if editing {
                 Target::Restore
             } else {
@@ -593,7 +608,7 @@ impl Scene {
                 } else {
                     Head
                 },
-                format!(" {}{arrow}", col.name()),
+                format!(" {}{arrow}", lang.label(col.name())),
                 Target::Header(i),
                 false,
             );
@@ -703,8 +718,21 @@ impl Scene {
                     };
                     if t { format!("{symbol} {name}") } else { name }
                 } else {
-                    row.map(|v| format!(" {}", v.value(COLUMNS[i])))
-                        .unwrap_or_default()
+                    row.map(|v| {
+                        let value = v.value(COLUMNS[i]);
+                        if i == 2 && lang == Language::English {
+                            if let Some(ext) = value.strip_suffix(" 文件") {
+                                format!(" {ext} file")
+                            } else if let Some(ext) = value.strip_suffix(" 压缩包") {
+                                format!(" {ext} archive")
+                            } else {
+                                format!(" {}", lang.label(&value))
+                            }
+                        } else {
+                            format!(" {value}")
+                        }
+                    })
+                    .unwrap_or_default()
                 };
                 self.put(
                     xx,
@@ -758,18 +786,34 @@ impl Scene {
         y = h - footer;
         let count = b.pos.marked.len();
         let selected_bytes = ui.selected_size_label();
-        let status = format!(
-            " 已选 {count} 项  {selected_bytes}    │    {} 文件夹   {} 文件   {}     {}/{}",
-            b.view.dirs,
-            b.view.files,
-            if b.view.unknown_sizes {
-                "–".into()
-            } else {
-                size(b.view.bytes)
-            },
-            b.pos.cursor,
-            b.count()
-        );
+        let status = if lang == Language::English {
+            format!(
+                " {}  {selected_bytes}    │    {}   {}   {}     {}/{}",
+                lang.format("menu.scope", &[("count", &count.to_string())]),
+                lang.count("folders", b.view.dirs),
+                lang.count("files", b.view.files),
+                if b.view.unknown_sizes {
+                    "–".into()
+                } else {
+                    size(b.view.bytes)
+                },
+                b.pos.cursor,
+                b.count()
+            )
+        } else {
+            format!(
+                " 已选 {count} 项  {selected_bytes}    │    {} 文件夹   {} 文件   {}     {}/{}",
+                b.view.dirs,
+                b.view.files,
+                if b.view.unknown_sizes {
+                    "–".into()
+                } else {
+                    size(b.view.bytes)
+                },
+                b.pos.cursor,
+                b.count()
+            )
+        };
         let sh = if t { 1 } else { 27 };
         self.put(0, y, w, sh, Status, status, Target::Background, false);
         y += sh;
@@ -818,7 +862,7 @@ impl Scene {
             w,
             sh,
             Hint,
-            format!(" {message}"),
+            format!(" {}", lang.label(&message)),
             if address_edit {
                 Target::Popup
             } else if ui.busy() || ui.nav.is_some() {
@@ -839,7 +883,7 @@ impl Scene {
             let count = FOOTER.len() as i32;
             for (i, cmd) in FOOTER.into_iter().enumerate() {
                 let disabled = ui.reason(cmd).is_some();
-                let label = cmd.footer();
+                let label = cmd.footer(lang);
                 let start = i as i32 * w / count;
                 self.put(
                     start,
@@ -861,6 +905,7 @@ impl Scene {
 }
 impl Scene {
     fn menu(&mut self, ui: &Ui, menu: Menu) {
+        let lang = ui.prefs.language.current();
         let commands = &ui.menu_snapshot;
         let u = self.unit;
         let r = if self.terminal { 1 } else { 26 };
@@ -871,7 +916,7 @@ impl Scene {
                 let right = ui.menu_reasons[i]
                     .clone()
                     .unwrap_or_else(|| cmd.displayed_keys(self.terminal));
-                ui.menu_label(menu, *cmd).width() + right.width() + 8
+                ui.menu_label(menu, *cmd).width() + lang.label(&right).width() + 8
             })
             .max()
             .unwrap_or(0)
@@ -902,7 +947,7 @@ impl Scene {
                     _ => " ",
                 },
                 ui.menu_label(menu, *cmd),
-                why.as_deref().unwrap_or(&hint)
+                lang.label(why.as_deref().unwrap_or(&hint))
             );
             self.put(
                 x,
@@ -923,12 +968,28 @@ impl Scene {
         }
         // The footer of the popup states what the menu works on, so the scope
         // is never left to the label of a single entry.
-        let status = match menu {
-            Menu::Context => match ui.context_scope() {
-                Some(scope) => format!(" 关闭菜单 · {scope}"),
-                None => " 关闭菜单".into(),
-            },
-            _ => " 关闭菜单".into(),
+        let status = if lang == Language::English {
+            let mut status = lang.text("menu.close").to_string();
+            if menu == Menu::Context
+                && let Some(scope) = ui.context_scope()
+            {
+                let n = ui.browser.pos.marked.len();
+                status.push_str(" · ");
+                status.push_str(&if n > 1 {
+                    lang.format("menu.scope", &[("count", &n.to_string())])
+                } else {
+                    scope
+                });
+            }
+            status
+        } else {
+            match menu {
+                Menu::Context => match ui.context_scope() {
+                    Some(scope) => format!(" 关闭菜单 · {scope}"),
+                    None => " 关闭菜单".into(),
+                },
+                _ => " 关闭菜单".into(),
+            }
         };
         self.put(
             x,
@@ -942,6 +1003,7 @@ impl Scene {
         );
     }
     fn dialog(&mut self, ui: &mut Ui) {
+        let lang = ui.prefs.language.current();
         let progress = match ui.dialogs.last().map(|d| &d.sheet) {
             Some(Sheet::Details | Sheet::Reading(_)) => Some(ui.progress_details()),
             Some(Sheet::Progress) => Some(ui.progress_lines()),
@@ -1020,7 +1082,7 @@ impl Scene {
             w - 6 * u,
             top,
             Role::Title,
-            format!("  {}", d.title),
+            format!("  {}", localized_title(lang, &d.title)),
             Target::Popup,
             false,
         );
@@ -1089,7 +1151,7 @@ impl Scene {
             } else if directory || records {
                 format!("{} {s}", if selected { ">" } else { " " })
             } else {
-                s.to_owned()
+                localized_line(lang, d, i, s)
             };
             self.put(
                 left,
@@ -1133,6 +1195,19 @@ impl Scene {
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
             let mut value = f.render(d.show);
+            let field_label = lang.label(&f.label);
+            if lang == Language::English {
+                match &f.value {
+                    Value::Option(items, n) if f.id != "preset" || *n == 0 => {
+                        value = format!("‹ {} ›", lang.label(&items[*n]))
+                    }
+                    Value::Check(v) => {
+                        value = format!("[{}] {field_label}", if *v { "x" } else { " " })
+                    }
+                    Value::Link(b) => value = lang.label(b.name()).into(),
+                    _ => (),
+                }
+            }
             let hot = d.focus == i;
             let target = Target::Field(i);
             if !t && let Value::Link(btn @ (Button::Browse | Button::ChooseFile)) = f.value {
@@ -1180,11 +1255,15 @@ impl Scene {
             } else {
                 match &f.value {
                     Value::Check(v) => {
-                        value = f.label.clone();
+                        value = field_label.to_owned();
                         Decoration::Check(*v)
                     }
                     Value::Option(items, n) => {
-                        value = items[*n].clone();
+                        value = if f.id == "preset" && *n > 0 {
+                            items[*n].clone()
+                        } else {
+                            lang.label(&items[*n]).to_owned()
+                        };
                         Decoration::Choice
                     }
                     _ => Decoration::None,
@@ -1197,18 +1276,22 @@ impl Scene {
                     label_width,
                     r,
                     Role::Text,
-                    format!("{}{}", if hot { "› " } else { "" }, f.label),
+                    format!("{}{}", if hot { "› " } else { "" }, field_label),
                     target.clone(),
                     false,
                 );
             }
             let action = if matches!(f.value, Value::Edit(_)) {
-                Some((if t { 6 } else { 7 } * u, Target::ClearField(i), "清空"))
+                Some((
+                    if t { 6 } else { 7 } * u,
+                    Target::ClearField(i),
+                    lang.text("nav.clear"),
+                ))
             } else if f.id == "scope"
                 && let Sheet::Extract { scopes, .. } = &d.sheet
                 && scopes.iter().any(|s| s.scope == Scope::Current)
             {
-                Some((13 * u, Target::OnlyCurrent, "仅当前项"))
+                Some((13 * u, Target::OnlyCurrent, lang.text("form.current")))
             } else {
                 None
             };
@@ -1303,7 +1386,7 @@ impl Scene {
             } else {
                 Role::Error
             },
-            status,
+            lang.label(&status),
             Target::Popup,
             false,
         );
@@ -1379,6 +1462,7 @@ impl Scene {
             {
                 label = "返回修改"
             }
+            let label = lang.label(label);
             let bw = ((label.width() as i32 + if t { 3 } else { 5 }) * u)
                 .max(if t { 8 } else { 82 })
                 .min(inner / d.buttons.len() as i32 - u);
@@ -1425,6 +1509,11 @@ impl Scene {
             self.tiles.iter_mut().for_each(|v| v.target = Target::Popup);
             let y = y.min(self.h - options.len() as i32 * r);
             for (i, label) in options.iter().enumerate() {
+                let label = if d.fields[d.focus].id == "preset" && i > 0 {
+                    label.as_str()
+                } else {
+                    lang.label(label)
+                };
                 self.put(
                     left + 14 * u,
                     y + i as i32 * r,
@@ -1442,4 +1531,93 @@ impl Scene {
             }
         }
     }
+}
+
+fn localized_title(lang: Language, s: &str) -> String {
+    s.split(" · ")
+        .map(|part| lang.label(part))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
+    if lang != Language::English {
+        return s.to_owned();
+    }
+    match &d.sheet {
+        Sheet::Preview | Sheet::Directory { .. } | Sheet::History => return s.to_owned(),
+        Sheet::Extract { scopes, .. } => {
+            if i == 0 {
+                return s.to_owned();
+            }
+            if i == 1
+                && let Some(scope) = scopes.get(d.index("scope"))
+            {
+                let mut text = format!(
+                    "{}{}   ·   {}",
+                    lang.text("hint.base"),
+                    scope.selection.base,
+                    lang.label(scope.label())
+                );
+                if let Some(summary) = &scope.summary {
+                    text.push_str(&format!("   {}", lang.count("entries", summary.count)));
+                }
+                return text;
+            }
+            if let Some(rest) = s.strip_prefix("输出  ") {
+                return format!("{}{rest}", lang.text("hint.output"));
+            }
+        }
+        Sheet::Add { sources } => {
+            if i == 0
+                && let Some((_, names)) = s.split_once("   ")
+            {
+                return format!("{} {}   {names}", sources.len(), lang.text("hint.sources"));
+            }
+            if i == 1 {
+                return s.to_owned();
+            }
+            if i == 2 {
+                return s
+                    .split("  ·  ")
+                    .map(|part| {
+                        if let Some((key, value)) = part.split_once(' ') {
+                            format!(
+                                "{} {}",
+                                lang.label(key),
+                                if value == "关闭" {
+                                    lang.text("hint.disabled")
+                                } else {
+                                    lang.label(value)
+                                }
+                            )
+                        } else {
+                            lang.label(part).to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+            }
+        }
+        Sheet::Settings if i == 1 => return s.to_owned(),
+        Sheet::Help if s.contains("  /  ") => {
+            return s
+                .split("  /  ")
+                .map(|part| {
+                    if let Some((key, menu)) = part.rsplit_once("   ") {
+                        format!("{key}   {}", lang.label(menu))
+                    } else {
+                        lang.label(part).to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  /  ");
+        }
+        _ => (),
+    }
+    for id in ["hint.source", "hint.cache"] {
+        if let Some(rest) = s.strip_prefix(Language::Chinese.text(id)) {
+            return format!("{}{rest}", lang.text(id));
+        }
+    }
+    lang.label(s).to_owned()
 }

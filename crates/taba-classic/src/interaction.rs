@@ -413,6 +413,7 @@ impl Ui {
             Help | About => {
                 let mut lines = Vec::from(self.events.header(self.terminal, self.mouse));
                 lines.extend([
+                    "F11 切换外观，F12 切换语言，表单和任务中也可使用。".into(),
                     "右键没反应时点“操作”，快捷键受限时在列表按 m。".into(),
                     format!(
                         "随包 7-Zip 26.06  {}  {}",
@@ -1172,6 +1173,10 @@ impl Ui {
                     | "backspace"
             )
         {
+            return;
+        }
+        if matches!(k, "f11" | "f12") {
+            self.cycle_appearance(k == "f11");
             return;
         }
         // A keyboard action between two clicks starts a new interaction.

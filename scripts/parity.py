@@ -1,6 +1,7 @@
 """Render the Chinese audit table in registration order. No binary is inspected here."""
 
 import argparse
+import json
 import re
 from pathlib import Path
 
@@ -64,7 +65,9 @@ notes = {
 
 def render():
     src = (ROOT / "crates/taba-classic/src/command.rs").read_text(encoding="utf8")
-    registered = re.findall(r'^\s*(\w+),"([^"]+)",(\d),"([^"]*)",\[', src, re.M)
+    labels = json.loads((ROOT / "crates/taba-core/resources/i18n/zh-CN.json").read_text(encoding="utf8"))
+    registered = [(key, labels["cmd." + key], group, hint) for key, group, hint in
+                  re.findall(r'^\s*(\w+),(\d),"([^"]*)",\[', src, re.M)]
     menus = re.findall(
         '"([^"]+)"',
         next(line for line in src.splitlines() if line.startswith("pub const MENUS")),

@@ -502,6 +502,8 @@ impl Ui {
                             .unwrap_or_default(),
                     ),
                     Field::check("solid", "默认固实压缩（RAR）", self.prefs.solid),
+                    self.prefs.theme_field(self.terminal),
+                    self.prefs.language_field(),
                 ];
                 self.push(d)
             }
@@ -1168,6 +1170,11 @@ impl Ui {
                     }
                     Some(normal(&raw)?)
                 };
+                let theme = ThemeChoice::ALL[d.index("theme")];
+                let language = crate::appearance::LANGUAGES[d.index("language")];
+                self.apply_appearance(theme, language)?;
+                prefs.language = language;
+                *prefs.theme_mut(self.terminal) = theme;
                 prefs.save(SaveGroup::Business)?;
                 let changed = self.prefs.rar_engine != prefs.rar_engine;
                 self.prefs = prefs;

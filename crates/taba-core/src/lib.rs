@@ -28,8 +28,10 @@ pub use modify::*;
 mod preview;
 pub use preview::*;
 
+pub mod locale;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod rar;
+pub use locale::Language;
 
 #[cfg(target_os = "linux")]
 pub mod queue;

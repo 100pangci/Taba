@@ -118,7 +118,7 @@ fn settings_path() -> Option<PathBuf> {
     }
 }
 
-fn configured() -> Option<PathBuf> {
+pub(crate) fn settings() -> Option<Value> {
     let path = settings_path()?;
     let mut options = File::options();
     options.read(true);
@@ -139,7 +139,10 @@ fn configured() -> Option<PathBuf> {
     if !f.metadata().ok()?.is_file() {
         return None;
     }
-    let v: Value = serde_json::from_reader(f.take(1024 * 1024)).ok()?;
+    serde_json::from_reader(f.take(1024 * 1024)).ok()
+}
+fn configured() -> Option<PathBuf> {
+    let v = settings()?;
     Some(PathBuf::from(
         v["rar_engine"].as_str().filter(|p| !p.is_empty())?,
     ))
