@@ -165,6 +165,7 @@ fn sidecar_must_not_detach_an_idle_writer() {
     let mut reader = File::open(&path).unwrap();
     save_sidecar(&path, Some(&stamp(&path).unwrap()), b"merged").unwrap();
     assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "other");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     drop(reader);
     assert_eq!(fs::read(&path).unwrap(), b"merged");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -190,7 +191,11 @@ fn extraction_must_not_detach_an_idle_writer() {
     assert_eq!(fs::read(&path).unwrap(), b"other");
     assert_eq!(stamp(&path).unwrap().id, before.id);
     assert!(result.is_err());
+    let mut reader = File::open(&path).unwrap();
     extract(&a, &req, None, &Control::default()).unwrap();
+    assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "other");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(reader);
     assert_eq!(fs::read(&path).unwrap(), b"Taba demo, inert x64 text\r\n");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

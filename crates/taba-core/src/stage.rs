@@ -474,7 +474,7 @@ impl Stage {
                 .sealed
                 .as_ref()
                 .is_some_and(|s| stamp(&entry.path()).as_ref().ok() != Some(s))
-                || !remove_verified(&entry.path(), record.id, false)
+                || !remove_staged_file(&entry.path(), record.id)
             {
                 ok = false;
             }
@@ -503,8 +503,22 @@ impl Drop for Stage {
     }
 }
 
+fn remove_staged_file(path: &Path, expected: u128) -> bool {
+    #[cfg(windows)]
+    {
+        remove_windows(path, expected, false, true)
+    }
+    #[cfg(not(windows))]
+    remove_verified(path, expected, false)
+}
+
 #[cfg(windows)]
 pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+    remove_windows(path, expected, dir, false)
+}
+
+#[cfg(windows)]
+fn remove_windows(path: &Path, expected: u128, dir: bool, staged_file: bool) -> bool {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let Ok(file) = File::options()
@@ -525,6 +539,42 @@ pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     }
     // The same open handle is used for inspection and removal. No path
     // lookup follows the identity check. Directories must already be empty.
+    if staged_file {
+        // ReplaceFileW may have moved a file that still has shared readers.
+        // Classic disposition leaves the backup name pending, preventing the
+        // stage from being removed until the last reader closes. Unlink only
+        // our verified stage entry. Do not override read-only attributes.
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: the checked handle and matching disposition buffer remain
+        // valid for this synchronous call.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        } != 0
+        {
+            return true;
+        }
+        if !std::io::Error::last_os_error()
+            .raw_os_error()
+            .is_some_and(|e| {
+                matches!(
+                    e as u32,
+                    ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED
+                )
+            })
+        {
+            return false;
+        }
+    }
     // windows-sys 0.101 起 DeleteFile 是 BOOL 的原始字节，不再是 bool。
     let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     unsafe {
