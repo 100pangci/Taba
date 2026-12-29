@@ -70,7 +70,7 @@ impl Cmd {
     }
     pub fn displayed_keys(self, terminal: bool) -> String {
         match (self, terminal) {
-            (Self::Exit, true) => "F10 / q".into(),
+            (Self::Exit, true) => "F10".into(),
             (Self::Exit, false) => "Alt+F4".into(),
             _ => self.primary_key().map(chord_label).unwrap_or_default(),
         }

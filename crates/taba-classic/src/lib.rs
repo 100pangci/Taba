@@ -624,6 +624,11 @@ impl Ui {
         self.message = e.to_string();
         if let Some(d) = self.dialogs.last_mut() {
             d.error = self.message.clone();
+            if matches!(d.sheet, Sheet::Extract { .. } | Sheet::Open) && d.get("path").is_empty() {
+                d.invalid_field = Some("path");
+            } else if matches!(d.sheet, Sheet::Repair(_)) && d.get("output").trim().is_empty() {
+                d.invalid_field = Some("output");
+            }
             self.dirty = true
         } else {
             self.tell("操作未完成", vec![self.message.clone()])

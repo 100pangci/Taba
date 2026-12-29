@@ -468,7 +468,9 @@ impl Ui {
                             .map(|c| {
                                 format!(
                                     "{}   {}  /  {}",
-                                    if c.hint().is_empty() {
+                                    if self.terminal && *c == Cmd::Exit {
+                                        "F10 / q".to_owned()
+                                    } else if c.hint().is_empty() {
                                         c.displayed_keys(self.terminal)
                                     } else {
                                         c.hint().to_owned()

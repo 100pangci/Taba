@@ -612,6 +612,7 @@ impl Ui {
         } else {
             d.reveal_until = None;
         }
+        d.invalid_field = None;
         let focus = d.fields.get(d.focus).map(|v| v.id);
         if focus == Some("format") && matches!(d.sheet, Sheet::Add { .. } | Sheet::Settings) {
             let old = d
@@ -703,7 +704,7 @@ impl Ui {
                 };
                 d.lines = vec![
                     format!("{} 个来源   {}", sources.len(), names),
-                    match target {
+                    match &target {
                         Ok(p) => format!("{}{}", p.display(), split_suffix),
                         Err(_) => "尚未确定输出路径".into(),
                     },
@@ -716,6 +717,15 @@ impl Ui {
                     d.rar_pending = self.rar_pending.is_some();
                     d.lines.push(note);
                 }
+                d.invalid_field = if d.get("name").is_empty() {
+                    Some("name")
+                } else if d.get("path").is_empty() {
+                    Some("path")
+                } else if occupied || target.is_err() || (validation.is_some() && opts.is_ok()) {
+                    Some("name")
+                } else {
+                    None
+                };
                 d.error = validation.unwrap_or_else(|| {
                     if occupied {
                         Language::Chinese.text("form.exists").into()
@@ -1196,12 +1206,14 @@ impl Ui {
                     prefs.recovery_percent = if rec_text.is_empty() {
                         None
                     } else {
-                        let n: u8 = rec_text
-                            .parse()
-                            .map_err(|_| Error::invalid("恢复记录应为 1 至 100 的整数"))?;
-                        if !(1..=100).contains(&n) {
+                        let Some(n) = rec_text
+                            .parse::<u8>()
+                            .ok()
+                            .filter(|n| (1..=100).contains(n))
+                        else {
+                            self.dialogs.last_mut().unwrap().invalid_field = Some("recovery");
                             return Err(Error::invalid("恢复记录应为 1 至 100 的整数"));
-                        }
+                        };
                         Some(n)
                     };
                     let cache_text = d.get("cache").trim();
@@ -1222,6 +1234,7 @@ impl Ui {
                 } else {
                     let raw = PathBuf::from(expand_path_text(rar_text));
                     if !raw.is_absolute() {
+                        self.dialogs.last_mut().unwrap().invalid_field = Some("rar");
                         return Err(Error::invalid("请选择官方 rar 的绝对路径"));
                     }
                     Some(normal(&raw)?)

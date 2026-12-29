@@ -612,6 +612,7 @@ impl Ui {
                     self.record(&j.control, "添加 · 目标冲突", &lines);
                     self.message = "添加 · 目标冲突".into();
                     d.error = "目标包或分卷已存在。请修改文件名或取消。".into();
+                    d.invalid_field = Some("name");
                     d.focus = 0;
                     if let Some(ed) = d.edit() {
                         ed.select();

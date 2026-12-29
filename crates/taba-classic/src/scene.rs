@@ -1134,18 +1134,30 @@ impl Scene {
             self.put(0, y, self.w, h, Role::Base, "", Target::Popup, false);
         }
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
+        let title = if matches!(d.sheet, Sheet::Settings) && !t {
+            let group = match d.fields.get(d.focus).map(|f| f.id) {
+                Some("theme" | "language") => "settings.group_theme",
+                Some("rar" | "cache" | "recovery" | "solid") => "settings.group_engine",
+                Some(_) => "settings.group_format",
+                None => "settings.group",
+            };
+            format!(
+                "{} · {}",
+                lang.text("settings.engine_group"),
+                lang.text(group)
+            )
+        } else {
+            d.title_message
+                .as_ref()
+                .map_or_else(|| localized_title(lang, &d.title), |m| m.render(lang))
+        };
         self.put(
             x,
             y,
             w - 6 * u,
             top,
             Role::Title,
-            format!(
-                "  {}",
-                d.title_message
-                    .as_ref()
-                    .map_or_else(|| localized_title(lang, &d.title), |m| m.render(lang))
-            ),
+            format!("  {title}"),
             Target::Popup,
             false,
         );
@@ -1358,13 +1370,21 @@ impl Scene {
                 }
             };
             if label_width > 0 {
+                let invalid = !d.error.is_empty() && d.invalid_field == Some(f.id);
+                let prefix = if invalid {
+                    "! "
+                } else if hot {
+                    "› "
+                } else {
+                    ""
+                };
                 self.put(
                     left,
                     field_y,
                     label_width,
                     r,
-                    Role::Text,
-                    format!("{}{}", if hot { "› " } else { "" }, field_label),
+                    if invalid { Role::Error } else { Role::Text },
+                    format!("{prefix}{field_label}"),
                     target.clone(),
                     false,
                 );

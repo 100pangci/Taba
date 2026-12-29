@@ -3083,3 +3083,43 @@ fn translating_live_dialogs_keeps_data_and_requested_archive_actions() {
         );
     }
 }
+
+#[test]
+fn inline_validation_marks_only_the_invalid_field_in_both_languages() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "打印机驱动.zip");
+        ui.execute(Cmd::Add);
+        for (language, name) in [
+            (Language::Chinese, "文件名"),
+            (Language::English, "File name"),
+        ] {
+            ui.prefs.language = language;
+            let scene = frame(&mut ui);
+            assert!(scene.tiles.iter().any(|t| t.target == Target::Field(0)
+                && t.role == Role::Error
+                && t.text.contains(name)));
+            assert!(
+                scene
+                    .tiles
+                    .iter()
+                    .all(|t| t.target != Target::Field(1) || t.role != Role::Error)
+            );
+        }
+        ui.dialogs[0].set("name", "Print-{items}.zip");
+        ui.changed();
+        assert!(!frame(&mut ui).tiles.iter().any(|t| t.role == Role::Error));
+        keys(&mut ui, "escape");
+        ui.execute(Cmd::Settings);
+        ui.dialogs[0].set("rar", "relative/location");
+        ui.press(Button::Ok);
+        assert_eq!(ui.dialogs[0].get("rar"), "relative/location");
+        assert!(
+            frame(&mut ui)
+                .tiles
+                .iter()
+                .any(|t| t.role == Role::Error && t.text.contains("RAR path"))
+        );
+    }
+}

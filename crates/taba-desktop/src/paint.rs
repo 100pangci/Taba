@@ -93,10 +93,30 @@ impl Desktop {
         if role == Shade {
             return node.bg(rgba(p.shade)).into_any_element();
         }
+        if let Target::Field(i) = t.target
+            && let Some(dialog) = self.ui.dialogs.last()
+            && let Some(field) = dialog.fields.get(i)
+            && role == Text
+        {
+            if matches!(dialog.sheet, taba_classic::Sheet::Settings)
+                && matches!(field.id, "format" | "recovery" | "theme")
+            {
+                node = node
+                    .border_t_1()
+                    .border_color(rgb(p.divider))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.focus));
+            }
+            if dialog.focus == i {
+                node = node.font_weight(FontWeight::SEMIBOLD);
+            }
+        }
         if role == Editing
             && let Some((_, _, edit)) = &self.edit
         {
             return node
+                .border_b_2()
+                .border_color(rgb(p.focus))
                 .px_1()
                 .child(TextBox::new(edit).small())
                 .into_any_element();
@@ -106,13 +126,19 @@ impl Desktop {
         ) = t.target
         {
             let name = cmd.localized(self.language);
-            let tip = format!("{}  {}", name, cmd.displayed_keys(false));
+            let tip = if let Some(reason) = self.ui.reason(cmd) {
+                format!("{name}  ·  {}", self.language.label(&reason))
+            } else {
+                format!("{}  {}", name, cmd.displayed_keys(false))
+            };
             return node
                 .id(cmd.id())
                 .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(p.hover)))
-                .active(|s| s.bg(rgb(p.pressed)))
+                .when(role != Off, |s| {
+                    s.cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)))
+                        .active(|s| s.bg(rgb(p.pressed)))
+                })
                 .when(show_tip, |node| {
                     node.tooltip(move |w, c| {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
@@ -123,6 +149,38 @@ impl Desktop {
                         .size(px(16.))
                         .opacity(if role == Off { 0.45 } else { 1. }),
                 )
+                .into_any_element();
+        }
+        let icon_button = match t.target {
+            Target::Horizontal(n) => Some(if n < 0 { "nav.left" } else { "nav.right" }),
+            Target::ScrollBy(n) => Some(if n < 0 {
+                "nav.scroll_up"
+            } else {
+                "nav.scroll_down"
+            }),
+            Target::Page(n) => Some(if n < 0 {
+                "nav.page_up"
+            } else {
+                "nav.page_down"
+            }),
+            Target::Cancel => Some("button.close"),
+            _ => None,
+        };
+        if let Some(id) = icon_button {
+            let name = self.language.text(id).to_owned();
+            let dialog = matches!(t.target, Target::Page(_) | Target::Cancel);
+            return node
+                .id(id)
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(if role == Title { p.accent } else { p.hover })))
+                .active(|s| s.bg(rgb(if role == Title { p.selected } else { p.pressed })))
+                .when(show_tip || dialog, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(name.clone()).build(w, c)
+                    })
+                })
+                .child(t.text.clone())
                 .into_any_element();
         }
         match t.decoration {
@@ -215,7 +273,7 @@ impl Desktop {
                     .px(px(8.))
                     .gap(px(9.))
                     .child(checkbox(p, checked, false, focused))
-                    .child(t.text.clone())
+                    .child(div().min_w_0().truncate().child(t.text.clone()))
                     .into_any_element();
             }
             Decoration::Choice => {
@@ -223,11 +281,12 @@ impl Desktop {
                     .cursor_pointer()
                     .px(px(8.))
                     .border_1()
-                    .border_color(rgb(p.border))
+                    .border_color(rgb(if role == Active { p.focus } else { p.border }))
                     .rounded(px(2.))
+                    .gap(px(5.))
                     .justify_between()
-                    .child(t.text.clone())
-                    .child("▾")
+                    .child(div().min_w_0().truncate().child(t.text.clone()))
+                    .child(div().flex_none().child("▾"))
                     .into_any_element();
             }
             _ => (),
