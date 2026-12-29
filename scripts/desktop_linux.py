@@ -1,10 +1,10 @@
 """Isolated real KDE sessions for file-transfer and document acceptance.
 
 XTEST talks only to a new authenticated Xwayland inside isolated-kde.sh
-or a separate Xvfb for synthetic package screenshots. For the Wayland
-route that server hosts one virtual monitor
-of a second KWin. Clients of the inner KWin have no DISPLAY and must use
-wl_surface, wl_keyboard, wl_pointer and wl_data_device directly.
+or a separate Xvfb for synthetic package screenshots. The 'x11' route
+uses the test X server directly. Otherwise it hosts a monitor for another
+KWin. 'wayland' clients have no DISPLAY. 'xwayland' clients use that
+KWin's private rootless X server and have no WAYLAND_DISPLAY.
 """
 import json
 import os
@@ -18,7 +18,7 @@ import struct
 import subprocess as sp
 import time
 
-from Xlib import display, X, XK
+from Xlib import display, error, X, XK
 from Xlib.ext import xtest
 
 
@@ -50,7 +50,8 @@ def delayed_calls(log):
 
 
 class Desktop:
-    def __init__(self, exe, out, backend, *, xvfb_root=None):
+    def __init__(self, exe, out, backend, *, xvfb_root=None, rime=False):
+        self.rime = rime
         self.xvfb = xvfb_root is not None
         if self.xvfb:
             assert backend == 'x11'
@@ -62,7 +63,7 @@ class Desktop:
             assert parent.parent == Path('/tmp') and parent.name.startswith('taba-kde.')
             assert Path(os.environ['WAYLAND_DISPLAY']) == parent / 'run/taba-virtual'
             assert not os.getenv('DISPLAY') and not os.getenv('WAYLAND_SOCKET')
-            assert backend in ('wayland', 'x11')
+            assert backend in ('wayland', 'x11', 'xwayland')
         os.umask(0o077)
         self.exe = Path(exe).resolve(strict=True)
         self.out = Path(out).resolve()
@@ -71,7 +72,9 @@ class Desktop:
         self.home.mkdir()
         self.work = self.home / 'work'
         self.work.mkdir()
-        self.wayland = backend == 'wayland'
+        # On a nested monitor KWin handles focus and draws the title bars.
+        self.wayland = backend != 'x11'
+        self.rootless = backend == 'xwayland'
         self.backend = backend
         self.trace = self.home / 'probe'
         self.server_log = self.home / 'server'
@@ -81,7 +84,7 @@ class Desktop:
                     'XDG_ACTIVATION_TOKEN', 'GDK_BACKEND', 'LANGUAGE', 'LC_ALL', 'XAUTHORITY',
                     'WAYLAND_SOCKET', 'TABA_RAR', 'RAR']:
             self.env.pop(var, None)
-        self.env.update(XDG_SESSION_TYPE=backend, QT_QPA_PLATFORM='wayland' if self.wayland else 'xcb',
+        self.env.update(XDG_SESSION_TYPE='wayland' if self.wayland else 'x11', QT_QPA_PLATFORM='wayland' if self.wayland else 'xcb',
                         HOME=str(self.home), LANG='C.UTF-8', LC_MESSAGES='en_US.UTF-8', KDE_NO_GLOBAL_MENU='1')
         for var, value in [('CONFIG_HOME', 'config'), ('DATA_HOME', 'data'), ('STATE_HOME', 'state'),
                            ('RUNTIME_DIR', 'run'), ('CACHE_HOME', 'cache')]:
@@ -151,25 +154,55 @@ class Desktop:
         auth.write_bytes(record(number) + b'\x01\x00' + packet(os.uname().nodename.encode())
                          + packet(number) + packet(b'MIT-MAGIC-COOKIE-1') + packet(cookie))
         os.environ['XAUTHORITY'] = str(auth)
-        self.d = display.Display(self.name)
+        def monitor():
+            try:
+                return display.Display(self.name)
+            except error.DisplayConnectionError as e:
+                # A new server can write displayfd before its local socket is
+                # accepting connections. Never retry against another display.
+                if self.xserver.poll() is not None or not isinstance(e.__context__, ConnectionRefusedError):
+                    raise
+                return None
+        self.d = wait(monitor, 'private monitor', timeout=3)
         self.screen = self.d.screen().root
         bus = self.spawn(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE)
         self.env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().decode().strip()
         assert self.env['DBUS_SESSION_BUS_ADDRESS']
         if self.wayland:
-            self.compositor = self.spawn(['kwin_wayland', '--x11-display', self.name, '--width', '1760',
-                                          '--height', '1000', '--no-lockscreen', '--socket', 'nested'],
+            args = ['kwin_wayland', '--x11-display', self.name, '--width', '1760',
+                    '--height', '1000', '--no-lockscreen']
+            if self.rootless:
+                script = self.home/'monitor'
+                script.write_text('#!/bin/sh\nprintf "%s\\n" "$DISPLAY" "$XAUTHORITY" > "$HOME/server-pair"\n')
+                script.chmod(0o700)
+                # Let the wrapper allocate the rootless pair, including its
+                # own MIT cookie. Never fall back to the outer X11 monitor.
+                args[0] = 'kwin_wayland_wrapper'
+                args.extend(['--xwayland', str(script)])
+            else:
+                args.extend(['--socket', 'nested'])
+                if self.rime:
+                    args.extend(['--inputmethod', '/usr/bin/fcitx5 --disable=xcb,xim,clipboard'])
+            self.compositor = self.spawn(args,
                                          env=dict(self.env, DISPLAY=self.name, XAUTHORITY=str(auth),
                                                   QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true'),
                                          stdout=None)
-            self.env['WAYLAND_DISPLAY'] = str(self.home / 'run/nested')
-            wait(lambda: Path(self.env['WAYLAND_DISPLAY']).is_socket(), 'native socket')
+            if not self.rootless:
+                self.env['WAYLAND_DISPLAY'] = str(self.home / 'run/nested')
+                wait(lambda: Path(self.env['WAYLAND_DISPLAY']).is_socket(), 'native socket')
             self.output = wait(lambda: next((w for w in self.windows() if w.get_geometry().width > 1550), None),
                                'nested compositor')
             self.activate(self.output)
+            if self.rootless:
+                pair = self.home/'server-pair'
+                wait(lambda: pair.is_file() and pair.stat().st_size, 'isolated Xwayland')
+                display_name, cookie_path = pair.read_text().splitlines()
+                assert display_name.startswith(':') and display_name != self.name
+                assert Path(cookie_path).resolve(strict=True).is_relative_to(self.home)
+                self.env.update(DISPLAY=display_name, XAUTHORITY=cookie_path, QT_QPA_PLATFORM='xcb')
         else:
             self.env.update(DISPLAY=self.name, XAUTHORITY=str(auth))
-        self.run('dbus-update-activation-environment', 'WAYLAND_DISPLAY' if self.wayland else 'DISPLAY',
+        self.run('dbus-update-activation-environment', 'WAYLAND_DISPLAY' if self.backend == 'wayland' else 'DISPLAY',
                  'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'QT_QPA_PLATFORM')
 
     def windows(self):

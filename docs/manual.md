@@ -45,6 +45,18 @@ python3 -I scripts/verify_storage.py "$exe"
 
 `verify_storage.py` 需要官方 rar、strace 和 Linux 非特权用户命名空间。先从真实 11 卷组重建两卷，核对所有成员摘要，再分别在组内移动和最终发布时注入 ENOSPC。还在抢救中途发送 SIGINT。空间实测只在独立用户和挂载命名空间中填满 24 MiB 的临时 tmpfs，验证预检失败、写出过程实际耗尽、原包和编辑副本的摘要及腾出空间后的重试。无此能力时单列未测，禁止填满宿主文件系统。
 
+### KDE 中文输入与文件、文字剪贴板
+
+安装 Fcitx 5、Rime 和朙月拼音简化字词库的测试机可复验下列三条路线。每次独立启动 KWin、会话总线和输入法，不继承桌面的输入法服务。原生 Wayland 的 Taba 没有 DISPLAY。仅对测试合成器设置非空的输入法设备排除名单，避免把未具名的虚拟键盘排除在外。参见 [KWin 的输入事件过滤](https://github.com/KDE/kwin/blob/master/src/input.cpp)。`xwayland` 由嵌套 KWin 管理窗口和焦点，`x11` 直接使用独立 Xwayland。这两种都不能代替物理 Xorg。
+
+```sh
+for backend in wayland xwayland x11; do
+    bash scripts/isolated-kde.sh python -I scripts/verify_ime.py "$exe" "$lab/ime-$backend" "$backend"
+done
+```
+
+在宽 650 的窗口里复制地址，在隐藏及临时显示的密码框测试复制和剪切，粘贴原地址回车打开。搜索时由 Rime 以拼音提交「中文」，复制、剪切、粘贴，切换主题及语言再确认。只允许提取唯一匹配项并校验实际内容。截图仅截取合成的查询区域。GPUI 0.3 未提供 XIM 就绪回调，有 XIM 配置的 X11 启动会先异步让出四轮事件处理（每轮 8 毫秒）再映射窗口，极慢或启动后才出现的输入法仍可能需要重开窗口。
+
 ## Windows Phase 1
 
 # Taba 构建与复验手册

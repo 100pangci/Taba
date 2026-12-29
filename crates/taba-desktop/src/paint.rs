@@ -442,7 +442,7 @@ impl Render for Desktop {
                 _ => "other",
             };
             eprintln!(
-                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?} dark={} language={:?} marked={} menu={:?} item={} repair_ready={}",
+                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?} dark={} language={:?} marked={} menu={:?} item={} repair_ready={} revealed={}",
                 window.is_window_active(),
                 self.ui.is_loading(),
                 self.ui.busy(),
@@ -462,7 +462,8 @@ impl Render for Desktop {
                 self.ui.browser.pos.marked.len(),
                 self.ui.menu,
                 self.ui.menu_item,
-                self.ui.reason(Cmd::Repair).is_none()
+                self.ui.reason(Cmd::Repair).is_none(),
+                self.ui.dialogs.last().is_some_and(|d| d.show)
             );
         }
         let size = window.viewport_size();

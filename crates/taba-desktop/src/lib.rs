@@ -419,28 +419,53 @@ fn desktop(target: Option<PathBuf>) {
                 }
             })
             .detach();
-            let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    focus: !measure,
-                    window_bounds: Some(WindowBounds::Windowed(rect)),
-                    window_min_size: Some(size(px(540.), px(480.))),
-                    ..Default::default()
-                },
-                cx,
-                move |window, cx| {
-                    window.set_window_title("Taba");
-                    cx.new(|cx| {
-                        let mut view = Desktop::new(ui, window, cx);
-                        view.startup = measure.then_some(start);
-                        view
-                    })
-                },
-            )
-            .detach_and_log_err(cx);
-            if !measure {
-                cx.activate(true);
+            let open = move |cx: &mut App| {
+                let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        focus: !measure,
+                        #[cfg(target_os = "linux")]
+                        app_id: Some("taba".into()),
+                        window_bounds: Some(WindowBounds::Windowed(rect)),
+                        window_min_size: Some(size(px(540.), px(480.))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        window.set_window_title("Taba");
+                        cx.new(|cx| {
+                            let mut view = Desktop::new(ui, window, cx);
+                            view.startup = measure.then_some(start);
+                            view
+                        })
+                    },
+                )
+                .detach_and_log_err(cx);
+                if !measure {
+                    cx.activate(true);
+                }
+            };
+            // GPUI 0.3 starts XIM before the first turn of the event loop.
+            // An immediate FocusIn from KWin otherwise sends CREATE_IC with
+            // an unopened IM and GPUI drops that connection. Give the X11
+            // events a few turns before mapping, without blocking navigation
+            // or waiting on a potentially absent input-method server.
+            #[cfg(target_os = "linux")]
+            if cx.compositor_name() == "X11"
+                && std::env::var("XMODIFIERS").is_ok_and(|m| m.starts_with("@im=") && m.len() > 4)
+            {
+                cx.spawn(async move |cx| {
+                    for _ in 0..4 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(8))
+                            .await;
+                    }
+                    cx.update(open);
+                })
+                .detach();
+                return;
             }
+            open(cx);
         })
 }
 
