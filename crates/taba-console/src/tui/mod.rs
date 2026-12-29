@@ -163,7 +163,10 @@ impl Drop for Restore {
 pub fn run(path: &Path) -> io::Result<()> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let result = std::panic::catch_unwind(|| with_restore(|restore| session(path, restore)));
+    let result = std::panic::catch_unwind(|| {
+        // Restore the TTY before waiting for pending scratch cleanup.
+        taba_core::with_archive_cleanup(|| with_restore(|restore| session(path, restore)))
+    });
     std::panic::set_hook(previous);
     result.unwrap_or_else(|_| {
         Err(io::Error::other(

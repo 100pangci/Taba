@@ -3,12 +3,56 @@ use crate::{
     engine::{FileItem, Mode, Run},
     *,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+};
+
+thread_local! {
+    // Only the presentation thread hands off final releases. A CLI operation
+    // and workers retain synchronous cleanup, including error paths.
+    static CLEANUP: RefCell<Option<mpsc::Sender<Stage>>> = const { RefCell::new(None) };
+}
+
+/// Run the UI with a scoped drop worker for nested and compound archives.
+/// A released stage keeps its reservation, so the total (including queued
+/// removals) is still bounded by the same 64 leases and 8 GiB ceiling.
+pub fn with_archive_cleanup<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<mpsc::Sender<Stage>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLEANUP.set(self.0.take());
+        }
+    }
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel::<Stage>();
+        scope.spawn(move || {
+            for stage in rx {
+                drop(stage);
+            }
+        });
+        let _restore = Restore(CLEANUP.replace(Some(tx)));
+        run()
+    })
+}
 
 pub(crate) struct Backing {
-    pub(crate) _stage: Stage,
+    pub(crate) stage: Option<Stage>,
     pub(crate) part: PathBuf,
     pub(crate) stamp: Stamp,
+}
+impl Drop for Backing {
+    fn drop(&mut self) {
+        let _ = CLEANUP.try_with(|queue| {
+            if let Some(tx) = queue.borrow().as_ref()
+                && let Some(stage) = self.stage.take()
+            {
+                // On disconnection the SendError itself drops the stage.
+                let _ = tx.send(stage);
+            }
+        });
+    }
 }
 impl std::fmt::Debug for Backing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -30,7 +74,10 @@ impl Archive {
             parent.check_backing()?;
         }
         if let Some(inner) = &self.backing
-            && (inner._stage.open_owned(&inner.part, false).is_err()
+            && (inner
+                .stage
+                .as_ref()
+                .is_none_or(|s| s.open_owned(&inner.part, false).is_err())
                 || stamp(&inner.part).as_ref().ok() != Some(&inner.stamp))
         {
             return Err(Error::msg(Code::Changed, "compound.changed"));
@@ -129,7 +176,7 @@ pub(crate) fn open(mut outer: Archive, hint: &std::path::Path, c: &Control) -> R
     outer.warnings += index.warnings;
     outer.metadata_lock = true;
     outer.backing = Some(Arc::new(Backing {
-        _stage: stage,
+        stage: Some(stage),
         part,
         stamp: info,
     }));

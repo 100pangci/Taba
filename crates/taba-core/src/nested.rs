@@ -99,7 +99,7 @@ impl Archive {
         }
         if child.backing.is_none() {
             child.backing = Some(Arc::new(compound::Backing {
-                _stage: stage,
+                stage: Some(stage),
                 part,
                 stamp: before,
             }));

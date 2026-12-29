@@ -1,5 +1,6 @@
 //! File and archive services, independent of presentation and input devices.
 mod compound;
+pub use compound::with_archive_cleanup;
 mod delivery;
 pub mod edit;
 mod engine;

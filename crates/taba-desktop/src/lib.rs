@@ -398,6 +398,9 @@ impl Desktop {
     }
 }
 pub fn run(target: Option<PathBuf>) {
+    taba_core::with_archive_cleanup(|| desktop(target))
+}
+fn desktop(target: Option<PathBuf>) {
     // Opt-in timing for the product binary. It emits no filename or contents.
     let start = std::time::Instant::now();
     let measure =
