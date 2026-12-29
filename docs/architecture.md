@@ -11,12 +11,12 @@ Linux 提交前通过私有目录描述符复核目标，采用同盘拒绝覆�
 # Taba 架构与维护入口
 
 ```text
-taba-desktop.exe    → taba-desktop (GPUI, gpui-component) → taba-classic ┐
-taba.exe tui        → taba-console::tui (Ratatui, Crossterm) ────────────┤
-taba.exe <command>  → taba-console::cli (Clap) ──────────────────────────┴→ taba-core → 7z.dll
+taba --gui          → taba-console::launch → taba-desktop (GPUI, gpui-component) → taba-classic ┐
+taba --tui / tui    → taba-console::tui (Ratatui, Crossterm) ──────────────────────────────────┤
+taba <command>      → taba-console::cli (Clap) ────────────────────────────────────────────────┴→ taba-core → 7z.dll
 ```
 
-四个 Cargo 包，三个入口。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。独立 CLI 关闭默认特性后同时去掉 Classic、Ratatui 和 Crossterm。两个可执行文件各自加载同目录下的 `engine/7z.dll`，不互相启动。没有进程间服务。
+四个 Cargo 包，一个可执行文件，三个入口。`taba --gui` 需要完整包的 `gui` 特性，`taba-desktop` 作为库被 `taba-console` 引入。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。精简 CLI 关闭全部特性后同时去掉 Classic、Ratatui、Crossterm 和 GPUI。可执行文件加载同目录下的 `engine/7z.dll`。没有进程间服务。
 
 ## 从两次勾选到文件提交
 

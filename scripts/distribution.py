@@ -26,8 +26,8 @@ class Package(NamedTuple):
 WINDOWS = ("windows", "x64")
 LINUX = ("linux", "x86_64")
 PACKAGES = {
-    "windows": Package(*WINDOWS, "", "便携版", r"`taba-desktop.exe` 或 `.\taba.exe`"),
-    "full": Package(*LINUX, "", "完整版", "`./taba-desktop .` 或 `./taba`"),
+    "windows": Package(*WINDOWS, "", "便携版", r"`.\taba.exe --gui -- 路径` 或 `.\taba.exe`"),
+    "full": Package(*LINUX, "", "完整版", "`./taba --gui -- .` 或 `./taba`"),
     "terminal": Package(*LINUX, "terminal", "终端版", "`./taba`，包含 TUI 与 CLI"),
     "cli": Package(*LINUX, "cli", "精简命令行版", "`./taba --help`，仅 CLI"),
 }

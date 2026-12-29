@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     elif scenario=='15':
         (root/'note').write_bytes(b'locked')
         secret=secrets.token_hex(12)
-        sp.run([exe.with_name('taba'),'create',work/'locked.7z',root/'note','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
+        sp.run([exe,'create',work/'locked.7z',root/'note','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
     elif scenario in ('8','10'):
         import random,zipfile
         (root/'sample.bin').write_bytes(random.Random(26).randbytes(390000))
@@ -160,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         if len(parts)<3:raise RuntimeError('真实卷组不足')
         if scenario=='8':
             secret=secrets.token_hex(12)
-            sp.run([exe.with_name('taba'),'create',work/'zzz.rar',root/'sample.bin','--volume-size','240KiB','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=30)
+            sp.run([exe,'create',work/'zzz.rar',root/'sample.bin','--volume-size','240KiB','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=30)
             locked=sorted(work.glob('zzz*.rar'))
             if len(locked)!=2:raise RuntimeError('加密分卷夹具数量异常')
         if scenario=='10':
@@ -168,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             parts[1].rename(root/parts[1].name)
             (work/'bad.zip').write_bytes(b'PK-broken')
             with zipfile.ZipFile(work/'good.zip','w') as z:z.writestr('note.txt',b'good')
-            sp.run([exe.with_name('taba'),'create',work/'locked.7z',root/'sample.bin','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
+            sp.run([exe,'create',work/'locked.7z',root/'sample.bin','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
     elif batch:
         import zipfile
         proof=sys.argv[4]=='batch2proof'
@@ -256,7 +256,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             global app,window,geom
             with trace.open('ab') as sink:
                 boundary=sink.tell()
-                app=sp.Popen([exe,cwd],cwd=cwd,stdin=tty_slave,stdout=sp.DEVNULL,stderr=sink,env=dict(os.environ,TABA_UI_PROBE='1'))
+                app=sp.Popen([exe,'--gui','--',cwd],cwd=cwd,stdin=tty_slave,stdout=sp.DEVNULL,stderr=sink,env=dict(os.environ,TABA_UI_PROBE='1'))
             for _ in range(150):
                 assert app.poll() is None and server.poll() is None
                 wins=[i for i in screen.query_tree().children if i.get_attributes().map_state==X.IsViewable and i.get_geometry().width>=780 and i.get_geometry().height>=500]

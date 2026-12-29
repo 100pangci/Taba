@@ -16,7 +16,6 @@ try {
   $token=[guid]::NewGuid().ToString('N')
   $temp=Join-Path $TabaRoot ".work\package-$token.zip"
   $inputs=[ordered]@{
-    'taba-desktop.exe'='target/release/taba-desktop.exe'
     'taba.exe'='target/release/taba.exe'
     'README.md'='README.md'
     'docs/architecture.md'='docs/architecture.md'
@@ -38,10 +37,12 @@ try {
     if (!(Test-Path -LiteralPath $item.Value -PathType Leaf)){throw "缺少构建产物 $($item.Value)"}
   }
   if ((Get-FileHash 'target/release/engine/7z.dll').Hash -ne (Get-FileHash 'engine/7z.dll').Hash){throw '编译目录中的 7-Zip 已变化'}
-  if ((Get-Item target/release/taba-desktop.exe).VersionInfo.ProductName -ne 'Taba'){throw '桌面资源信息丢失'}
+  if ((Get-Item target/release/taba.exe).VersionInfo.ProductName -ne 'Taba'){throw '桌面资源信息丢失'}
   $cliHelp=& .\target\release\taba.exe --help
   if ($LASTEXITCODE -or !(($cliHelp -join " ") -match '\btui\b')){throw '打包需要完整终端版'}
-  $audit=python scripts/pe_audit.py target/release
+  python -I scripts/feature_gate.py target/release/taba.exe --variant full
+  if ($LASTEXITCODE){throw '打包程序缺少桌面界面'}
+  $audit=python scripts/pe_audit.py target/release --variant full
   if ($LASTEXITCODE){throw 'PE 依赖检查未通过'}
   $audit|Set-Content -LiteralPath evidence/pe-imports.json -Encoding utf8NoBOM
   $zip=[IO.Compression.ZipFile]::Open($temp,[IO.Compression.ZipArchiveMode]::Create)

@@ -18,7 +18,7 @@ Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linu
 
 GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。三种构建均使用锁文件，精简版部署时需一同复制 `target/p26-cli/release/engine/7z.so`。
 
-在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，同目录下的 `taba-desktop` 替换 `$gui`。`verify_cases.py` 需要通过兼容性探测的系统 rar 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
+在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，桌面驱动脚本会以 `--gui` 启动同一个文件。`verify_cases.py` 需要通过兼容性探测的系统 rar 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
 
 ```bash
 python3 -I scripts/verify_cases.py "$exe"
@@ -82,8 +82,8 @@ cargo tree --locked -p taba-console --no-default-features -e normal,build
 $root = & .\scripts\manual.ps1 -Prepare
 $run = Split-Path -Leaf $root
 $bin = Join-Path $root '中文 便携'
-& "$bin\taba-desktop.exe" "$root\gui-mouse"
-& "$bin\taba-desktop.exe" "$root\gui-keys"
+& "$bin\taba.exe" --gui -- "$root\gui-mouse"
+& "$bin\taba.exe" --gui -- "$root\gui-keys"
 & "$bin\taba.exe" tui "$root\tui-mouse"
 & "$bin\taba.exe" tui "$root\tui-keys"
 ```

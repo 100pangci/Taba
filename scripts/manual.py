@@ -25,7 +25,7 @@ from fixtures import BASE, DRIVER, digest, large_files
 ROUTES = ("gui-mouse", "gui-keys", "tui-mouse", "tui-keys")
 ZIP = BASE.parent / "dist" / (PACKAGES["windows"].stem() + ".zip")
 APP = "中文 便携"
-FILES = ("taba.exe", "taba-desktop.exe", "engine/7z.dll")
+FILES = ("taba.exe", "engine/7z.dll")
 MIB = 1 << 20
 
 

@@ -82,8 +82,9 @@ for kind in ('full','terminal'):
             assert Path(m.name).name.lower() not in ('rar','rarreg.key','settings.json','jobs-v1','rar.key')
         tf.extractall(dest,filter='data')
     app=dest/name;exe=app/'taba'
-    assert (app/'taba-desktop').exists()==(kind=='full')
-    assert set(p.name for p in app.iterdir())=={'engine','taba','README.md','third-party'}|({'taba-desktop'} if kind=='full' else set())
+    assert set(p.name for p in app.iterdir())=={'engine','taba','README.md','third-party'}
+    # 只有完整包带桌面界面；桌面与终端共用同一个 taba，桌面路由由驱动脚本加 --gui 启动。
+    gui_flag=['--has-gui'] if kind=='full' else []
     files={}
     for p in app.rglob('*'):
         if p.is_file():
@@ -93,7 +94,7 @@ for kind in ('full','terminal'):
     app.chmod(0o555)
     (out/(kind+'-files.json')).write_text(json.dumps({'package':package.name,'sha256':digest,'files':files},ensure_ascii=False,indent=2)+'\n')
     if args.suite=='mixed':
-        for ui,binary in [('tui',exe)]+([('gui',app/'taba-desktop')] if kind=='full' else []):
+        for ui,binary in [('tui',exe)]+([('gui',exe)] if kind=='full' else []):
             folder=out/kind/ui
             folder.mkdir(parents=True)
             script='gui_engine25.py' if ui=='gui' else 'mixed26.py'
@@ -129,9 +130,9 @@ for kind in ('full','terminal'):
                 if args.route and not args.route.startswith(ui):continue
                 label=kind+'-'+ui
                 with (work/(label+'.log')).open('wb') as log:
-                    proc=sp.Popen([sys.executable,'-I',base/'scripts/routes25.py',app,out/kind,'--only',ui,*uiargs],stdout=log,stderr=sp.STDOUT)
-                ui_processes.append((proc,dict(label=label,package_sha256=digest,elf=sha(app/'taba-desktop' if ui=='gui' else exe)),time.monotonic()))
-        else:exercise(kind+'-ui','routes25.py',app,out/kind,*uiargs,timeout=3600,ui=True)
+                    proc=sp.Popen([sys.executable,'-I',base/'scripts/routes25.py',app,out/kind,'--only',ui,*gui_flag,*uiargs],stdout=log,stderr=sp.STDOUT)
+                ui_processes.append((proc,dict(label=label,package_sha256=digest,elf=sha(exe)),time.monotonic()))
+        else:exercise(kind+'-ui','routes25.py',app,out/kind,*uiargs,*gui_flag,timeout=3600,ui=True)
 for proc,row,start in ui_processes:
     row['exit']=proc.wait();row['seconds']=round(time.monotonic()-start,3)
     results.append(row)

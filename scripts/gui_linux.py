@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
         d=display.Display(name);screen=d.screen().root
-        app=sp.Popen([exe,work],cwd=work,stdout=sp.DEVNULL)
+        app=sp.Popen([exe,'--gui','--',work],cwd=work,stdout=sp.DEVNULL)
         for _ in range(150):
             assert app.poll() is None and server.poll() is None
             wins=[i for i in screen.query_tree().children if i.get_attributes().map_state==X.IsViewable and i.get_geometry().width>=780 and i.get_geometry().height>=500]

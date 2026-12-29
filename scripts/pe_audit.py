@@ -1,5 +1,6 @@
-"""Check the PE headers and imported library names of the three files being packaged."""
+"""Check the PE headers and imported library names of the packaged files."""
 
+import argparse
 import json
 import struct
 import sys
@@ -7,8 +8,21 @@ from pathlib import Path
 
 from fixtures import digest
 
+# 统一入口只有一个 taba.exe，桌面与命令行共用，因此 Windows 上仍是控制台子系统。
+CONSOLE_SUBSYSTEM = 3
+GRAPHICS = {
+    "d3d11.dll",
+    "dxgi.dll",
+    "opengl32.dll",
+    "dwrite.dll",
+    "d2d1.dll",
+    "vulkan-1.dll",
+}
+# 只有含桌面界面的完整包才允许链接图形库，终端版与精简版必须保持纯终端依赖。
+VARIANTS = ("full", "terminal", "cli")
 
-def inspect(p):
+
+def inspect(p, graphics_allowed):
     data = p.read_bytes()
 
     def get(fmt, offset):
@@ -48,32 +62,25 @@ def inspect(p):
         s.startswith(("msvcp1", "vcruntime", "concrt1")) for s in libraries
     ), libraries
     if p.name == "taba.exe":
-        assert subsystem == 3
-        assert not set(libraries).intersection(
-            {
-                "d3d11.dll",
-                "dxgi.dll",
-                "opengl32.dll",
-                "dwrite.dll",
-                "d2d1.dll",
-                "vulkan-1.dll",
-            }
-        )
-    if p.name == "taba-desktop.exe":
-        assert subsystem == 2
+        assert subsystem == CONSOLE_SUBSYSTEM, subsystem
+        if not graphics_allowed:
+            assert not set(libraries).intersection(GRAPHICS), libraries
     return dict(
         name=p.name,
         sha256=digest(p),
         bytes=len(data),
         machine="x86_64",
         subsystem=subsystem,
+        graphics=sorted(set(libraries).intersection(GRAPHICS)),
         imports=sorted(set(libraries)),
     )
 
 
-def audit(root):
-    names = ["taba.exe", "taba-desktop.exe", "engine/7z.dll"]
-    results = [inspect(root / name) for name in names]
+def audit(root, variant="full"):
+    assert variant in VARIANTS, variant
+    graphics_allowed = variant == "full"
+    names = ["taba.exe", "engine/7z.dll"]
+    results = [inspect(root / name, graphics_allowed) for name in names]
     assert (
         results[-1]["sha256"]
         == "500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e"
@@ -82,5 +89,9 @@ def audit(root):
 
 
 if __name__ == "__main__":
-    result = audit(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--variant", choices=VARIANTS, default="full")
+    args = parser.parse_args()
+    result = audit(args.root, args.variant)
     print(json.dumps(result, indent=2))

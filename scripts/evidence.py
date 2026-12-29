@@ -22,7 +22,6 @@ ACCEPT = EVIDENCE / "accept"
 NAME = PACKAGES["windows"].stem()
 BINS = {
     "完整 Taba/taba.exe": "target/release/taba.exe",
-    "完整 Taba/taba-desktop.exe": "target/release/taba-desktop.exe",
     "完整 Taba/engine/7z.dll": "engine/7z.dll",
     "完整 Taba/engine/7z2606-src.tar.xz": "engine/7z2606-src.tar.xz",
     "仅终端/taba.exe": "target/terminal/release/taba.exe",
@@ -80,7 +79,7 @@ def complete(path):
 
 def record_build(skip_render):
     logs = []
-    for n in range(1, 15):
+    for n in range(1, 18):
         if n == 11 and skip_render:
             continue
         candidates = [
@@ -172,7 +171,6 @@ def verify_package(pkg):
                     "engine/License.txt",
                     "engine/7z2606-src.tar.xz",
                     "taba.exe",
-                    "taba-desktop.exe",
                     "engine/7z.dll",
                     "third-party/cargo-licenses.tsv",
                 ]
@@ -293,13 +291,13 @@ def acceptance(record):
             ),
             "PE 检查版本错误",
         )
-    logs = "pe tui-benchmark range-benchmark tui cli-full cli-terminal cli-cli-only cross-prepare gpui-cross cross list-large manual-check security crypto console-probes disconnect terminal-edges extra-routes task-routes partial independent independent-crypto".split()
+    logs = "pe pe-terminal pe-cli gate-terminal gate-cli tui-benchmark range-benchmark tui cli-full cli-terminal cli-cli-only cross-prepare gpui-cross cross list-large manual-check security crypto console-probes disconnect terminal-edges extra-routes task-routes partial independent independent-crypto".split()
     if not pkg["probe_skipped"]:
         logs.append("desktop")
         desk = EVIDENCE / "desktop-benchmark.json"
         files.append(desk)
         require(
-            load(desk)["exe_sha256"] == parts["完整 Taba/taba-desktop.exe"]
+            load(desk)["exe_sha256"] == parts["完整 Taba/taba.exe"]
             and load(desk)["large"]["rows"] == 100000,
             "桌面计时版本或行数错误",
         )
@@ -394,9 +392,7 @@ def acceptance(record):
         if stem == "task-routes":
             require(lines.count("360 ms") == 8, "缺少暂停和恢复计数")
         files.append(path)
-    gui_bin = parts["完整 Taba/taba-desktop.exe"]
     exe = parts["完整 Taba/taba.exe"]
-    require(gui_bin != exe, "重复程序")
     bench = EVIDENCE / "tui-benchmark.json"
     files.append(bench)
     require(load(bench)["exe_sha256"] == exe, "终端计时版本错误")

@@ -1,6 +1,6 @@
 # Taba · Linux 与 Windows 压缩管理器
 
-Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`（完整包）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。
+Linux x86_64 本地开发版：解包后在所在目录运行 `./taba --gui -- .`（完整包桌面）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。
 
 [Linux 操作与部署](docs/linux.md) · [构建与复验](docs/manual.md)
 
@@ -12,10 +12,10 @@ Linux x86_64 本地开发版：解包后在所在目录运行 `./taba-desktop .`
 
 # Taba · Windows x64 便携压缩管理器
 
-解开整个便携 ZIP，在包含两个 EXE 的目录打开 PowerShell。前两行也可以不带路径，桌面入口可直接双击。第三行给脚本使用。示例文件名可以换成自己的路径。
+解开整个便携 ZIP，在包含 `taba.exe` 的目录打开 PowerShell。前两行也可以不带路径，桌面入口可直接双击。第三行给脚本使用。示例文件名可以换成自己的路径。
 
 ```powershell
-.\taba-desktop.exe ".\打印机驱动.zip"
+.\taba.exe --gui -- ".\打印机驱动.zip"
 .\taba.exe tui ".\打印机驱动.zip"
 .\taba.exe list ".\打印机驱动.zip" --json
 ```
@@ -134,7 +134,7 @@ else { $result.data }
 
 ## 文件和开发说明
 
-便携版面向 Windows 11 x64，桌面需要可用的 D3D11 设备和中文字形。两个 EXE 共用旁边的 [7-Zip 26.06 引擎与源码](engine/README.md)，不查找系统 7-Zip。无需安装 Python、Rust 或另一个 Taba 程序。可只携带 `taba.exe` 与完整的引擎和许可目录。未注册文件关联、右键菜单或后台服务。
+便携版面向 Windows 11 x64，桌面需要可用的 D3D11 设备和中文字形。单一 `taba.exe` 共用旁边的 [7-Zip 26.06 引擎与源码](engine/README.md)，不查找系统 7-Zip。无需安装 Python、Rust 或另一个 Taba 程序。可只携带 `taba.exe` 与完整的引擎和许可目录。默认不注册文件关联、右键菜单或后台服务；可选地把 Taba 登记为压缩包的候选打开方式，并用登记文件完整撤销，见 `scripts/association.py`。
 
 [命令对照](docs/parity.md) · [架构](docs/architecture.md) · [构建与复验](docs/manual.md) · [第三方组件](third-party/README.md)。验收脚本将本轮结果写入本地 `evidence/`。
 

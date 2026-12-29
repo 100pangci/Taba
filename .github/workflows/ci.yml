@@ -92,6 +92,7 @@ jobs:
       - run: cargo check --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
+      - run: cargo test --locked -p taba-console --features gui
       - run: cargo test --locked -p taba-console --no-default-features
       - run: cargo build --locked -p taba-console --no-default-features
       - name: Linux 无图形 CLI 回归

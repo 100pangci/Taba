@@ -19,12 +19,13 @@ try {
   [void](New-Item -ItemType Directory -Path $log -Force)
   $portable="$root/完整 Taba"
   [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $zip).Path,(Join-Path $TabaRoot $portable))
-  foreach($p in 'taba.exe','taba-desktop.exe','engine/7z.dll'){
+  foreach($p in 'taba.exe','engine/7z.dll'){
     if ((Get-FileHash -LiteralPath "$portable/$p").Hash -ne (Get-FileHash -LiteralPath "target/release/$p").Hash){throw "二进制不一致 $p"}
   }
-  Invoke-TabaLogged "$log/pe.log" python @('scripts/pe_audit.py',$portable)
+  Invoke-TabaLogged "$log/pe.log" python @('scripts/pe_audit.py',$portable,'--variant','full')
   $exe="$portable/taba.exe"
-  $gui="$portable/taba-desktop.exe"
+  # 统一入口：桌面与命令行共用同一个可执行文件，桌面用 --gui 启动。
+  $gui=$exe
   $standalone=[ordered]@{'terminal'="$root/仅终端"; 'cli-only'="$root/精简 CLI"}
   foreach($p in $standalone.GetEnumerator()){
     $source="target/$($p.Key)/release"
@@ -36,10 +37,14 @@ try {
   }
   $term="$($standalone['terminal'])/taba.exe"
   $cli="$($standalone['cli-only'])/taba.exe"
+  Invoke-TabaLogged "$log/pe-terminal.log" python @('scripts/pe_audit.py',$standalone['terminal'],'--variant','terminal')
+  Invoke-TabaLogged "$log/pe-cli.log" python @('scripts/pe_audit.py',$standalone['cli-only'],'--variant','cli')
+  Invoke-TabaLogged "$log/gate-terminal.log" python @('scripts/feature_gate.py',$term,'--variant','terminal')
+  Invoke-TabaLogged "$log/gate-cli.log" python @('scripts/feature_gate.py',$cli,'--variant','cli')
   # Exercise the packaged processes from a separate working directory. Each harness
   # constrains only its own test child, never PATH for the shell or the system.
   $machine=[ordered]@{run=$id;sha256=$hash;bytes=(Get-Item -LiteralPath $zip).Length;os=[Environment]::OSVersion.VersionString;ps=$PSVersionTable.PSVersion.ToString();probe_skipped=$SkipDesktopProbe.IsPresent;files=@()}
-  foreach($p in @($gui,$exe,"$portable/engine/7z.dll","$portable/engine/7z2606-src.tar.xz",$term,$cli)){
+  foreach($p in @($exe,"$portable/engine/7z.dll","$portable/engine/7z2606-src.tar.xz",$term,$cli)){
     $machine.files+=@([ordered]@{path=$p.Substring($root.Length+1);bytes=(Get-Item -LiteralPath $p).Length;sha256=(Get-FileHash -LiteralPath $p).Hash.ToLowerInvariant()})
   }
   $machine|ConvertTo-Json -Depth 8|Set-Content -LiteralPath "$log/package.json" -Encoding utf8NoBOM

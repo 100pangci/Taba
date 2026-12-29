@@ -104,13 +104,14 @@ for package in ['full','terminal']:
         name=subprocess.check_output([sys.executable,'-I',repo/'scripts/distribution.py','--stem',package],text=True).strip()
         if release['package']!=name+'.tar.gz':sys.exit(package+'/01-16 错误包')
         with tarfile.open(Path(os.environ.get('TABA_DIST_DIR',repo/'dist'))/release['package']) as tf:
-            for entry in ['taba']+(['taba-desktop'] if package=='full' else []):
+            for entry in ['taba']:
                 if hashlib.file_digest(tf.extractfile(name+'/'+entry),'sha256').hexdigest()!=release['files'].get(entry):sys.exit(package+'/01-16 程序摘要不符')
     with (Path(os.environ.get('TABA_DIST_DIR',repo/'dist'))/release['package']).open('rb') as archive:
         if hashlib.file_digest(archive,'sha256').hexdigest()!=release['sha256']:sys.exit(package+'/01-16 归档摘要不符')
     for route in (['gui-mouse','gui-keys'] if package=='full' else [])+['tui-mouse','tui-keys']:
         gui=route.startswith('gui')
-        elf=release['files']['taba-desktop' if gui else 'taba']
+        elf=release['files']['taba']
+        launch='gui' if gui else 'tui'
         column=f'{package}/{route}'
         counts=Counter()
         for n,description in enumerate(requirements,1):
@@ -149,6 +150,8 @@ for package in ['full','terminal']:
                 except (ValueError,OSError):sys.exit(f'{column}/{n:02} 记录损坏')
                 if not isinstance(run,dict):sys.exit(f'{column}/{n:02} 记录类型错误')
                 if (run.get('elf'),run.get('route'),run.get('flow'))!=(elf,route,f):sys.exit(f'{column}/{n:02} 程序或路线不符')
+                # 桌面与终端共用同一个 taba，用启动方式区分两路证据。
+                if run.get('launch',launch)!=launch:sys.exit(f'{column}/{n:02} 启动方式不符')
                 result=run.get('result',{})
                 checks=result.get('checks',{})
                 if isinstance(checks,list):checks=dict.fromkeys(checks,True)
@@ -502,7 +505,7 @@ for package in ['full','terminal']:
                 history.extend(str(q.relative_to(root)) for f in flows[n] if (q:=root/package/f'{route}-{f}'/'run.json').exists())
             host='Linux PTY'
             if gui:host='Xwayland/XTest（虚拟 KWin）' if (batch/'virtual-kwin').exists() else 'Xwayland/XTest'
-            rows.append(dict(previous=history,column=column,id=n,host=host,package_sha256=release['sha256'],elf_sha256=elf,status=status,assertions=assertions,missing=missing,runs=runs))
+            rows.append(dict(previous=history,column=column,id=n,host=host,launch=launch,package_sha256=release['sha256'],elf_sha256=elf,status=status,assertions=assertions,missing=missing,runs=runs))
         summary[column]=dict(counts)
 assert rows and len(rows)==16*len(summary)
 assert len({(r['column'],r['id']) for r in rows})==len(rows)

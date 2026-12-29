@@ -2,7 +2,7 @@
 
 Phase 2.6 本地候选由 `scripts/build-linux.sh` 生成。用 `TABA_TEST_PYTHON=target/p2/pty-env/bin/python scripts/verify-linux.sh --phase26 --suite all --out "$(mktemp -d target/验收.XXXXXXXX)"` 复验，需 pyte、python-xlib、Xwayland、ImageMagick、Tesseract（eng、chi_sim）、7z、系统 rar 和回环 SSH。单格加 `--package full --route gui-keys --scenario 9`，未测项不计通过。
 
-解开后保留 `engine/7z.so` 与程序的相对位置。终端包运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径`；含桌面的包另有 `./taba-desktop /路径`。全屏终端需要真实 TTY，建议至少 80×24，中文等宽字体。无显示会话时使用终端版。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
+解开后保留 `engine/7z.so` 与程序的相对位置。终端包运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径`；完整包的桌面用 `./taba --gui -- /路径`。全屏终端需要真实 TTY，建议至少 80×24，中文等宽字体。无显示会话时使用终端版。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
 
 系统 `rar` 不限版本、摘要或 CPU 名。使用顺序：`TABA_RAR`、设置中的绝对路径、安全 PATH、标准安装目录。指定错误时不静默回退；移除环境变量或清空引擎路径、保存并重开设置复检。安装路径、链接链和程序须归 root 所有，普通目录及程序不得允许组或其他用户写入。不从当前目录运行编码器。`engines --json` 的 `rar.available` 表示小样创建、测试和独立读回成功；兼容字段 `official:false` 表示没有验证发行签名，不表示程序一定非官方。`engines` 的 `seven_zip.read` 和 `seven_zip.create` 由随包动态库的实际格式接口探测得出。官方编码程序独立探测。多源 RAR 按各根名称保留层级，重名时需先消歧。暂存盘需要同时容纳来源快照与完整卷组（含恢复记录），可在高级选项更改缓存目录。任务意外中断可能留下未加密来源快照，请在确认身份后清理。跨盘缓存先完成整套卷，再逐卷校验转存，需为两份卷组预留空间。首卷最后发布，多文件交付可能部分完成。请勿在任务运行时移动工作目录或替换其父目录。
 
@@ -40,7 +40,7 @@ JSON v1 保持 `schema_version / command / status / data / error`。退出 0 成
 
 ## 依赖与许可
 
-构建基于 Fedora 45、glibc 2.44、x86_64。其他系统要检查 `ldd ./taba`、`ldd ./engine/7z.so`，完整包还需检查 `ldd ./taba-desktop`，桌面需 GPUI 支持的图形会话、驱动与中文字体。未声明跨发行版静态便携。
+构建基于 Fedora 45、glibc 2.44、x86_64。其他系统要检查 `ldd ./taba`、`ldd ./engine/7z.so`，桌面需 GPUI 支持的图形会话、驱动与中文字体。未声明跨发行版静态便携。
 
 随包的 7-Zip 26.06 动态库从 `engine/7z2606-src.tar.xz` 中未修改的上游源码构建，可用兼容构建替换。版权 Igor Pavlov 等，见 `engine/License.txt`、`COPYING.txt`、`unRarLicense.txt`。含受 unRAR 限制的解码代码，不得用于开发 RAR 兼容压缩程序。Rust 依赖来源、版本、校验值和许可证见 `third-party/cargo-licenses.tsv` 和 `cargo-notices.txt`；相关源码链接为对应版本 crate。HarfRust 许可来自上游提交 efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca。本地测试构建不决定 Taba 自身许可证。
 
