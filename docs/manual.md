@@ -45,6 +45,7 @@ python3 -I scripts/ssh_linux.py "$cli/taba" --minimal-libs
 下列桌面复验使用完整包和相互独立的临时 KWin。将 `python` 换为含 python-xlib 的解释器，`$lab` 指向自己创建的私有结果目录。后端可换为 `x11` 测试 Xwayland。需要 strace 以及给自己的子进程设延迟的权限。仅延迟指定合成来源，不接触真实网络共享。测量间隔约 2 毫秒，记录输入到 GPUI 输出帧标志的时间，不包含显示器扫描。比较历史包时去掉 `--require-responsive` 可原样记录迟到事件。
 
 ```sh
+python3 -I scripts/test_kde_exit.py
 bash scripts/isolated-kde.sh python -I scripts/measure_desktop_menu.py "$exe" "$lab/desktop" wayland --require-responsive
 bash scripts/isolated-kde.sh python -I scripts/measure_menu_io.py "$exe" "$lab/menu" wayland --require-responsive
 bash scripts/isolated-kde.sh python -I scripts/verify_slow_io.py "$exe" "$lab/concurrent" wayland
@@ -53,6 +54,8 @@ bash scripts/isolated-kde.sh python -I scripts/verify_startup_io.py "$exe" "$lab
 bash scripts/isolated-kde.sh python -I scripts/verify_stage_io.py "$exe" "$lab/cleanup" wayland
 python3 -I scripts/verify_storage.py "$exe"
 ```
+
+`test_kde_exit.py` 验证两个桌面测试入口正常退出、子命令失败及收到终止信号后的退出码，并检查私有目录没有被后台配置写入重新创建。清理前等待本次隔离进程组退出及门户挂载释放。超时会报错并保留目录。
 
 `measure_desktop_menu.py` 在同一磁盘使用上述四档规模和 20 轮最近秩，逐次送入真实键鼠输入，约每毫秒检查新的一对 GPUI 帧与布局标志。分别从父目录 Enter、Ctrl+A、右键释放、菜单项左键释放测到对应布局。首次反馈可以是校验中或已完成，校验完成必须出现已填表单。另一次激活后立即按 Esc，取消时间包含这次激活。报告中的最长输入时间取右键、首次反馈和取消的最大值。共享控制器的最长事件耗时由 `menu_metrics.py` 单独测量。`verify_slow_io.py` 在校验阻塞期间先对比主题切换前后图标列的像素和缓存，再切换应用主题与语言并检查取消、选择及滚动位置。
 
