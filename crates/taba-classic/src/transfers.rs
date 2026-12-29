@@ -30,6 +30,7 @@ struct Clip {
     archive: Arc<Archive>,
     scope: Arc<Selection>,
     host: Option<String>,
+    files: Option<Arc<FileSet>>,
 }
 #[derive(Default)]
 pub(super) struct Session {
@@ -434,6 +435,7 @@ impl Ui {
                     archive,
                     scope,
                     host,
+                    files: data.clone(),
                 };
                 if let Some(files) = data {
                     self.transfers.prepared = Some((serial, kind, clip));
@@ -505,25 +507,53 @@ impl Ui {
         }
         true
     }
-    pub(super) fn transfer_button(&mut self, button: Button) -> bool {
-        if !self
-            .dialogs
-            .last()
-            .is_some_and(|d| matches!(d.sheet, Sheet::TransferExit))
-        {
-            return false;
-        }
-        match button {
-            Button::SaveCopy => {
+    pub(super) fn transfer_button(&mut self, button: Button) -> Result<bool> {
+        let Some(d) = self.dialogs.last() else {
+            return Ok(false);
+        };
+        match (&d.sheet, button) {
+            (Sheet::TransferExit, Button::SaveCopy) => {
                 self.pop();
-                self.session_extract();
+                if let Some((_, clip)) = &self.transfers.clipboard
+                    && let Some(files) = &clip.files
+                {
+                    let path = self.current_dir().join("Taba");
+                    let mut d = Dialog::named(
+                        Sheet::TransferExport(files.clone()),
+                        "transfer.export",
+                        &[Button::Ok, Button::Close],
+                    );
+                    d.lines.push(clip.archive.logical_name());
+                    d.fields.push(Field::text(
+                        "path",
+                        "transfer.directory",
+                        path.display().to_string(),
+                    ));
+                    self.push(d);
+                } else {
+                    self.message = self.language().text("transfer.released").into();
+                }
             }
-            Button::Quit => {
+            (Sheet::TransferExport(files), Button::Ok) => {
+                let value = d.get("path");
+                if value.is_empty() {
+                    return Err(Error::option("paths.empty"));
+                }
+                let action =
+                    Operation::ExportFiles(files.clone(), resolve_input(&d.directory, value));
+                let sheet = self.pop();
+                self.run(action);
+                self.job.as_mut().unwrap().retry_form = sheet;
+            }
+            (Sheet::TransferExit, Button::Quit) => {
                 self.pop();
+                // This is the explicit decision to close with an offer.
+                // Do not call a system clipboard clear or reclaim ownership.
+                self.transfers.clipboard = None;
                 self.exit_after_work();
             }
-            _ => return false,
+            _ => return Ok(false),
         }
-        true
+        Ok(true)
     }
 }

@@ -1220,5 +1220,8 @@
   "transfer.open": "Open archive",
   "transfer.create": "Create archive from dropped files",
   "transfer.append": "Add to current archive folder",
-  "transfer.auto": "Open one archive or create an archive from files"
+  "transfer.auto": "Open one archive or create an archive from files",
+  "transfer.export": "Export clipboard files",
+  "transfer.directory": "New output folder",
+  "transfer.progress": "Preparing files · {stage} · {bytes} · Esc to cancel · F8 for details"
 }

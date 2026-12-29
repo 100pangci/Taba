@@ -700,7 +700,7 @@ impl Ui {
                 d.message(Message::text("form.exitnote"));
                 self.push(d)
             }
-        } else if !self.confirm_transfer_exit() {
+        } else {
             self.exit_after_work();
         }
     }
@@ -725,6 +725,9 @@ impl Ui {
     }
     pub(super) fn exit_after_work(&mut self) {
         self.end_waits();
+        if self.confirm_transfer_exit() {
+            return;
+        }
         if !self.terminal && self.last_open.is_some() && self.last_open != self.prefs.last {
             self.prefs.last = self.last_open.clone();
             if let Err(e) = self.persist(self.prefs.clone(), SaveGroup::Recent) {
@@ -844,7 +847,7 @@ impl Ui {
             }
             return Success(());
         }
-        if self.transfer_button(b) || self.document_button(b)? || self.business(b)? {
+        if self.transfer_button(b)? || self.document_button(b)? || self.business(b)? {
             return Success(());
         }
         let language = self.language();

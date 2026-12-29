@@ -79,28 +79,33 @@ impl Tree<'_> {
         self.guard.verify(&self.root)?;
         Ok(())
     }
+    pub(crate) fn directory(&mut self, name: &str) -> Result<()> {
+        self.check_root()?;
+        let mut dest = self.root.clone();
+        for part in relative(name)?.split('/') {
+            dest.push(part);
+            if let Some(id) = self.dirs.get(&dest) {
+                if stamp(&dest)?.id != *id {
+                    return Err(Error::conflict(&dest));
+                }
+            } else {
+                let dir = DirGuard::take(&dest, true)?;
+                if !dir.created_leaf {
+                    return Err(Error::conflict(&dest));
+                }
+                self.dirs.insert(dest.clone(), stamp(&dest)?.id);
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn put(&mut self, from: &Path, name: &str) -> Result<()> {
         self.check_root()?;
         self.stage.open_owned(from, cfg!(windows))?.sync_all()?;
         let name = relative(name)?;
-        let mut dest = self.root.clone();
-        let mut parts = name.split('/').peekable();
-        while let Some(part) = parts.next() {
-            dest.push(part);
-            if parts.peek().is_some() {
-                if let Some(id) = self.dirs.get(&dest) {
-                    if stamp(&dest)?.id != *id {
-                        return Err(Error::conflict(&dest));
-                    }
-                } else {
-                    let dir = DirGuard::take(&dest, true)?;
-                    if !dir.created_leaf {
-                        return Err(Error::conflict(&dest));
-                    }
-                    self.dirs.insert(dest.clone(), stamp(&dest)?.id);
-                }
-            }
+        if let Some((parent, _)) = name.rsplit_once('/') {
+            self.directory(parent)?;
         }
+        let dest = self.root.join(name);
         let parent = DirGuard::take(dest.parent().unwrap(), false)?;
         self.check_root()?;
         self.stage.publish_to(from, &dest, Some(&parent))?;
@@ -136,7 +141,7 @@ impl Tree<'_> {
             fs::File::open(&listing)?.sync_all()?;
             drop(guard);
         }
-        if seen != self.files.len() + self.dirs.len() || self.files.is_empty() {
+        if seen != self.files.len() + self.dirs.len() || seen == 0 {
             return Err(Error::msg(Code::Changed, "paths.delivery"));
         }
         Ok(())

@@ -339,6 +339,7 @@ impl Field {
 }
 pub enum Sheet {
     TransferExit,
+    TransferExport(Arc<transfer::FileSet>),
     Document(DocumentDialog),
     Salvage(PathBuf),
     Repair(PathBuf),

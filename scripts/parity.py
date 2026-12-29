@@ -11,7 +11,7 @@ dest = ROOT / "docs/parity.md"
 # describe evidence boundaries, not dispatch. Keep this list aligned with manual.md.
 notes = {
     "Open": ("文件菜单", "输入路径或浏览，成功后换目录", "D1 / T边"),
-    "Enter": ("双击名称", "目录或压缩包进入，普通文件受限预览，.. 上一级", "D1 / T1"),
+    "Enter": ("双击名称", "进入目录和内包，支持的文档安全打开，其他文件预览，.. 上一级", "D1 / T1"),
     "Up": ("地址栏上一级", "存在父级或筛选，逐层返回并定位", "D1 / T1"),
     "Back": ("地址栏后退", "有后退历史，恢复上个位置", "D扩 / T扩"),
     "Next": ("地址栏前进", "有前进历史，恢复下一位置", "D扩 / T扩"),

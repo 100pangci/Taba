@@ -33,7 +33,7 @@
     }
     if (title) return "";
     if (text.includes("关闭菜单"))
-      return text.includes("进入或预览") && text.includes("反选") ? "menu" : "";
+      return (text.includes("打开或预览") || text.includes("进入或预览")) && text.includes("反选") ? "menu" : "";
     if (text.includes("\\Drivers\\x64") && text.includes("打印机.cat") &&
         text.includes("打印机.inf")) return "folder";
     if (text.includes("Taba") && text.includes("已选") && !text.includes("»")) return "main";

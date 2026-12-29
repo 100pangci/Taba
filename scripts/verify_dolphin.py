@@ -201,7 +201,7 @@ def drag_create(fmt):
     replacement.mkdir()
     (replacement / 'common.txt').write_bytes(b'new content')
     address(replacement)
-    t.key('Control_L+a', 'Control_L+c')
+    t.key('Control_L+a', 'Control_L+x' if fmt == '7z' else 'Control_L+c')
     t.focus('taba')
     original = target.read_bytes()
     for action in ('cancel', 'replace'):
@@ -219,16 +219,220 @@ def drag_create(fmt):
             t.frame('busy=false','loading=false','depth=0')
     wanted['a/common.txt'] = hashlib.sha256(b'new content').hexdigest()
     independent(target, wanted, 'replaced')
+    assert (replacement / 'common.txt').read_bytes() == b'new content'
     assert (recipient / 'a/common.txt').read_bytes()==b'a'
     assert (recipient / 'b/common.txt').read_bytes()==b'b'
     print('replaced one member via paste', flush=True)
 
 
+
+
+def pick_two():
+    enter()
+    enter()
+    t.key('Home', 'Down', 'space', 'Down', 'space')
+    t.frame('marked=2')
+
+
+def drag_cancel():
+    pick_two()
+    offset = t.trace.stat().st_size
+    drag((89, 194 + 46*t.wayland), (1520, 486), cancel=True, copy=False)
+    t.offers('published', offset)
+    t.offers('released', offset)
+    assert not files(recipient)
+    print('native drag cancelled without a drop', flush=True)
+    t.focus('taba')
+    offset = t.trace.stat().st_size
+    drag((89, 194 + 46*t.wayland), (1520, 486))
+    t.offers('finished', offset)
+    validate(recipient)
+    t.focus('taba')
+    print('native drag after cancel verified', flush=True)
+
+
+def copy_exit(crash=False):
+    import os
+    pick_two()
+    offset = press('Control_L+c')
+    t.offers('published', offset)
+    cache = t.home / 'run/taba/transfers'
+    active, = cache.glob('send-*')
+    validate(active / 'files')
+    if crash:
+        t.app.kill()
+        t.app.wait(timeout=5)
+    else:
+        moved = source.rename(t.home / 'moved.zip')
+        t.key('F9', *(['Down'] * 8), 'Return')
+        t.frame('SaveCopy@', kind='layout')
+        t.key('Escape')
+        t.frame('depth=0')
+        t.key('F9', *(['Down'] * 8), 'Return')
+        t.frame('SaveCopy@', kind='layout')
+        control('SaveCopy', 'buttons')
+        t.frame('field=path')
+        occupied = t.work / 'prior'
+        occupied.mkdir()
+        (occupied / 'sentinel').write_bytes(b'unrelated')
+        offset = press('Control_L+a', *'prior', 'Return')
+        t.frame('field=path', 'busy=false', offset=offset)
+        assert (occupied / 'sentinel').read_bytes() == b'unrelated' and len(files(occupied)) == 1
+        t.key('Control_L+a', *'saved', 'Return')
+        validate(t.work / 'saved')
+        t.frame('busy=false', 'loading=false', 'field=-', 'depth=1')
+        t.key('Escape')
+        moved.rename(source)
+        t.key('F9', *(['Down'] * 8), 'Return')
+        t.frame('SaveCopy@', kind='layout')
+        control('Quit', 'buttons')
+        assert t.app.wait(timeout=8) == 0
+        print('verified clipboard export after source removal and collision', flush=True)
+    validate(active / 'files')
+    assert source.read_bytes() == original
+    t.trace.write_bytes(b'')
+    t.launch()
+    time.sleep(.8)
+    validate(active / 'files')
+    t.quit()
+    old = time.time() - 1300
+    os.utime(active / 'lease', (old, old))
+    t.trace.write_bytes(b'')
+    t.launch()
+    lab.wait(lambda: not active.exists(), 'reap expired release')
+    print('verified clipboard grace, restart and expiry', 'crash' if crash else 'quit', flush=True)
+
+
+def stalled_offer():
+    import fcntl
+    pick_two()
+    root = t.home / 'run/taba/transfers'
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (root / 'active.lock').open('ab') as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        offset = press('Control_L+c')
+        t.frame('busy=true', offset=offset)
+        t.key('F11', 'F12')
+        t.frame('busy=true', 'language=English', 'dark=true')
+        t.key('Escape')
+        t.frame('busy=false', 'depth=0')
+        assert not list(root.glob('send-*'))
+        assert 'TABA_UI files published' not in t.trace.read_bytes()[offset:].decode(errors='replace')
+        print('verified busy redraw and cancellation while the transfer lock is held', flush=True)
+        offset = press('Control_L+c')
+        t.frame('busy=true', offset=offset)
+        t.focus('dolphin')
+        t.key('Control_L+a', 'Control_L+c')
+        t.focus('taba')
+    t.offers('publish-failed', offset)
+    t.key('BackSpace', 'BackSpace')
+    view('rows=1 ')
+    offset = press('Control_L+v')
+    t.offers('read', offset)
+    t.frame('field=name')
+    t.key('Return')
+    result = t.work / 'outside.zip'
+    lab.wait(result.is_file, 'the newer clipboard owner was preserved')
+    with zipfile.ZipFile(result) as z:
+        assert z.namelist() == ['outside.txt'] and z.read('outside.txt') == b'new owner'
+    t.frame('busy=false', 'field=-', 'depth=1')
+    t.key('Escape')
+    print('verified newer clipboard after focus change and delayed publish', flush=True)
+
+
+def driver_packet(fixtures):
+    cab = Path(fixtures) / 'print1.cab'
+    assert hashlib.sha256(cab.read_bytes()).hexdigest() == \
+        '10c78d40a83ba56a1711bec10f5e64f7c597dffeffe5c892dabd367e3a2139f4'
+    entries = t.run('7z','l','-ba','-slt','--',cab).decode().splitlines()
+    paths = [line[7:] for line in entries if line.startswith('Path = ')]
+    assert len(paths) == 45 and len({p.split('/')[0] for p in paths}) == 23
+    source = t.work / 'outer.zip'
+    with zipfile.ZipFile(source, 'w') as z:
+        z.writestr('before.txt', 'omit')
+        z.write(cab, 'driver.cab')
+        z.writestr('omit.txt', 'omit')
+    expected = {n: hashlib.sha256(t.run('7z', 'x', '-so', '-spd', '--', cab, n)).hexdigest()
+                for n in ('hpippstub.cat', 'HPIPPStub.inf')}
+    return source, expected
+
+
+def view(*checks, offset=0):
+    t.frame(*checks, kind='layout', offset=offset)
+    t.frame('loading=false', 'busy=false', 'depth=0', offset=offset)
+
+
+def control(identifier, group):
+    layout = t.latest('layout')
+    rect = layout.split(group + '=', 1)[1].split(' ', 1)[0].split(identifier + '@', 1)[1].split('|')[0]
+    x, y, w, h = map(int, rect.split(','))
+    t.click(x + w // 2, y + h // 2 + 46 * t.wayland)
+
+
+def driver_delivery():
+    shift = 46 * t.wayland
+    view('rows=3 ', offset=press('Home', 'Down', 'Return'))
+    view('rows=23 ', offset=press('Home', 'Down', 'Down', 'Return'))
+    t.key('F3')
+    t.frame('field=query')
+    view('rows=2 ', offset=press(*'hpippstub', 'Return'))
+    t.key('Home', 'Down', 'space', 'Down', 'space')
+    t.frame('marked=2')
+    for method in ('context', 'keyboard'):
+        if method == 'context':
+            t.click(105, 194 + shift, button=3)
+            t.frame('marked=2', 'menu=Some(Context)')
+            t.frame('Extract@', kind='layout')
+            t.capture('driver-menu', '760x438+2+' + str(135 + shift))
+            control('Extract', 'entries')
+        else:
+            t.key('F6')
+        t.frame('field=path', 'depth=1', 'marked=2')
+        t.key('Control_L+a', *method)
+        dest = t.work / method
+        if method == 'context':
+            control('Ok', 'buttons')
+        else:
+            t.key('Return')
+        lab.wait(lambda: files(dest) == expected, 'exact selected driver ' + method)
+        t.frame('busy=false', 'field=-', 'depth=1')
+        view('rows=2 ', offset=press('Escape'))
+        print('verified driver', method, flush=True)
+    assert files(t.work / 'context') == files(t.work / 'keyboard') == expected
+    t.frame('marked=2')
+    offset = t.trace.stat().st_size
+    drag((89, 194 + shift), (1510, 485))
+    t.offers('finished', offset)
+    lab.wait(lambda: files(recipient) == expected, 'exact driver drag')
+    print('verified driver drag', flush=True)
+    t.focus('taba')
+    t.frame('marked=2')
+    offset = press('Control_L+c')
+    t.offers('published', offset)
+    view('rows=23 ', offset=press('BackSpace'))
+    view('rows=3 ', 'cursor=2 ', offset=press('BackSpace'))
+    view('rows=3 ', 'cursor=3 ', offset=press('BackSpace'))
+    # On disk folders precede the archive. Returning to the parent must
+    # locate the original ZIP after extracting into two new folders.
+    t.focus('dolphin')
+    again = t.home / 'again'
+    again.mkdir()
+    address(again)
+    t.key('Control_L+v')
+    lab.wait(lambda: files(again) == expected, 'exact driver clipboard')
+    assert files(recipient) == expected
+    print('verified driver paste, return positions and all hashes', sorted(expected.values()), flush=True)
+    t.key('Control_L+a', 'Control_L+c')
+    t.offers('released', offset)
+    t.focus('taba')
+
 with lab.Desktop(*sys.argv[1:4]) as t:
     case = sys.argv[4]
     recipient = t.home / 'to'
     recipient.mkdir()
-    if case == 'geometry':
+    if case == 'stalled':
+        (recipient / 'outside.txt').write_bytes(b'new owner')
+    elif case == 'geometry':
         (recipient / 'outer.zip').write_bytes(b'sample')
     elif case in ('create-zip','create-7z'):
         for name in ['a','b']:
@@ -239,12 +443,23 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         with zipfile.ZipFile(recipient / 'open.zip', 'w') as z:
             z.writestr('first', b'data')
             z.writestr('second', b'data')
-    source = packet()
+    if case == 'driver':
+        source, expected = driver_packet(sys.argv[5])
+    else:
+        source = packet()
     original = source.read_bytes()
     t.launch()
     t.dolphin(recipient)
     t.focus('taba')
-    if case == 'clipboard':
+    if case == 'stalled':
+        stalled_offer()
+    elif case in ('exit','crash'):
+        copy_exit(case=='crash')
+    elif case == 'cancel':
+        drag_cancel()
+    elif case == 'driver':
+        driver_delivery()
+    elif case == 'clipboard':
         copy_out()
     elif case in ('create-zip','create-7z'):
         drag_create(case.split('-')[1])

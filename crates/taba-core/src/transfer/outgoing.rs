@@ -166,6 +166,9 @@ fn inventory(root: &Path, age: Duration, c: &Control) -> Result<(usize, u64)> {
 
 struct Pin {
     file: File,
+    root: PathBuf,
+    fingerprint: [u8; 32],
+    bytes: u64,
     _budget: Option<stage::Reservation>,
 }
 /// Immutable set for a file-list selection or copy-only native drag.
@@ -194,6 +197,76 @@ impl FileSet {
             uris: Arc::from(write_uris(&input.paths)?.into_bytes()),
             paths: input.paths,
             pin: None,
+        })
+    }
+    /// Export the exact desktop offer, even after the source archive has
+    /// moved. Destination collisions and a changed cache abort the whole set.
+    pub fn export(&self, output: &Path, c: &Control) -> Result<Report> {
+        let pin = self.pin.as_ref().ok_or_else(invalid)?;
+        let verify = || {
+            if fingerprint(&pin.root, c)? != pin.fingerprint {
+                return Err(Error::msg(Code::Changed, "paths.delivery"));
+            }
+            Ok(())
+        };
+        let _data = DirGuard::take(&pin.root, false)?;
+        verify()?;
+        let target = delivery::Target::new(output, pin.bytes)?;
+        Stage::write(target.parent(), |stage| {
+            let mut tree = target.start(stage)?;
+            let mut report = Report::default();
+            let mut pending = self.paths.clone();
+            let mut budget = IndexBudget::default();
+            let mut actual = 0u64;
+            while let Some(path) = pending.pop() {
+                c.check()?;
+                let name = path
+                    .strip_prefix(&pin.root)
+                    .map_err(|_| invalid())?
+                    .to_str()
+                    .ok_or_else(invalid)?;
+                budget.charge(name.len())?;
+                let name = relative(name)?;
+                let (meta, version) = stamped_metadata(&path)?;
+                if reparse(&meta) {
+                    return Err(invalid());
+                }
+                if meta.is_dir() {
+                    tree.directory(&name)?;
+                    let _guard = DirGuard::take(&path, false)?;
+                    for entry in fs::read_dir(&path)? {
+                        c.check()?;
+                        pending.push(entry?.path());
+                    }
+                } else if meta.is_file() {
+                    actual = actual
+                        .checked_add(version.size)
+                        .filter(|n| *n <= pin.bytes)
+                        .ok_or_else(limit)?;
+                    let copy = stage
+                        .path()
+                        .join(format!("item-{}", report.completed.len()));
+                    let file = open_snapshot(&path, &version)?;
+                    modify::duplicate(stage, &path, &copy, c)?;
+                    if extract::hash_open(&file, c)?
+                        != extract::hash_open(&stage.open_owned(&copy, false)?, c)?
+                        || stamp(&path)? != version
+                    {
+                        return Err(Error::msg(Code::Changed, "paths.delivery"));
+                    }
+                    tree.put(&copy, &name)?;
+                } else {
+                    return Err(invalid());
+                }
+                report
+                    .completed
+                    .push(output.join(name).display().to_string());
+            }
+            if actual != pin.bytes {
+                return Err(Error::msg(Code::Changed, "paths.delivery"));
+            }
+            tree.publish(c, verify)?;
+            Ok(report)
         })
     }
     pub fn prepare(
@@ -298,7 +371,8 @@ impl FileSet {
             record.bytes = actual;
             Ok(stage.retain_budget())
         })?;
-        record.tree = Some(fingerprint(&data, c)?);
+        let tree = fingerprint(&data, c)?;
+        record.tree = Some(tree);
         let paths = roots.into_iter().map(|s| data.join(s)).collect::<Vec<_>>();
         #[cfg(target_os = "linux")]
         let uris = Arc::from(write_uris(&paths)?.into_bytes());
@@ -313,6 +387,9 @@ impl FileSet {
             uris,
             pin: Some(Pin {
                 file,
+                root: data,
+                fingerprint: tree,
+                bytes: record.bytes,
                 _budget: budget,
             }),
         })
@@ -444,16 +521,35 @@ mod tests {
             assert!(!parent.join("second").exists());
             assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (1, 2));
             assert_eq!(fs::read(parent.join("tree/#.txt")).unwrap(), b"Z");
+            let exported = dir.join(format!("export-{}", format.extension()));
+            let changed = dir.join("changed");
+            fs::rename(&archive, &changed).unwrap();
+            set.export(&exported, &Control::default()).unwrap();
+            assert_eq!(fs::read(exported.join("first/取消 %.txt")).unwrap(), b"1");
+            assert!(exported.join("tree/empty").is_dir());
+            assert!(!exported.join("second").exists());
+            assert_eq!(
+                set.export(&exported, &Control::default()).unwrap_err().code,
+                Code::Conflict
+            );
+            fs::rename(&changed, &archive).unwrap();
             let original = parent.to_owned();
             drop(set);
             assert_eq!(inventory(&root, GRACE, &c).unwrap(), (1, 2));
             assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
             assert!(!original.exists());
+            #[cfg(target_os = "linux")]
+            assert_eq!(a.check_source_with(&c).unwrap_err().code, Code::Changed);
+            let a = list(&archive, None, &c).unwrap();
             let mut only = select.clone();
             only.entries = vec!["tree/empty".into()];
             let set = FileSet::prepare_at(&root, &a, &only, None, &c).unwrap();
             assert!(set.paths()[0].join("empty").is_dir());
             assert!(!set.paths()[0].join("#.txt").exists());
+            let only_empty = dir.join(format!("empty-{}", format.extension()));
+            set.export(&only_empty, &Control::default()).unwrap();
+            assert!(only_empty.join("tree/empty").is_dir());
+            assert!(!only_empty.join("tree/#.txt").exists());
             drop(set);
             assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
             assert!(FileSet::prepare_at(&root, &a, &Selection::all(), None, &c).is_err());
@@ -480,8 +576,11 @@ mod tests {
         };
         let set = FileSet::prepare_at(&root, &a, &select, None, &c).unwrap();
         let copy = set.paths()[0].clone();
-        drop(set);
         fs::write(&copy, b"changed externally").unwrap();
+        let dest = temp.path().join("export");
+        assert!(set.export(&dest, &Control::default()).is_err());
+        assert!(!dest.exists());
+        drop(set);
         assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap().0, 1);
         assert_eq!(fs::read(copy).unwrap(), b"changed externally");
     }

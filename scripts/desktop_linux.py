@@ -213,8 +213,9 @@ class Desktop:
         self.app = self.spawn([self.exe, '--gui', '--', self.work], sink=self.trace,
                               env=dict(self.env, TABA_UI_PROBE='1'))
         if not self.wayland:
-            self.win = wait(lambda: next((w for w in self.windows() if w.get_geometry().width > 700), None),
-                            'Taba window')
+            self.win = wait(lambda: next((w for w in self.windows()
+                            if w.get_geometry().width > 700 and w != getattr(self, 'dwin', None)
+                            and 'dolphin' not in str(w.get_wm_class()).lower()), None), 'Taba window')
             self.activate(self.win)
         self.frame('active=true', 'loading=false', 'depth=0', timeout=18)
         self.frame('rows=', kind='layout')

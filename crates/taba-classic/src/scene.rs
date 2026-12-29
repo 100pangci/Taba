@@ -859,6 +859,16 @@ impl Scene {
             } else {
                 lang.text("source.pending").into()
             }
+        } else if ui.transferring(None)
+            && let Some(p) = ui.progress()
+        {
+            lang.format(
+                "transfer.progress",
+                &[
+                    ("stage", p.localized_stage(lang)),
+                    ("bytes", &size(p.bytes)),
+                ],
+            )
         } else if ui.busy() {
             lang.text("nav.running").into()
         } else if let Some(n) = &ui.nav {

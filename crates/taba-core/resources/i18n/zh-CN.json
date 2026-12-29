@@ -1,6 +1,6 @@
 {
   "cmd.Open": "打开…",
-  "cmd.Enter": "进入或预览",
+  "cmd.Enter": "打开或预览",
   "cmd.Up": "上一级",
   "cmd.Back": "后退",
   "cmd.Next": "前进",
@@ -1220,5 +1220,8 @@
   "transfer.open": "打开归档",
   "transfer.create": "用拖入的来源建包",
   "transfer.append": "加入当前包内目录",
-  "transfer.auto": "打开单个归档或用来源建包"
+  "transfer.auto": "打开单个归档或用来源建包",
+  "transfer.export": "另存剪贴板文件",
+  "transfer.directory": "新建输出目录",
+  "transfer.progress": "准备传输 · {stage} · {bytes} · Esc 取消 · F8 详情"
 }

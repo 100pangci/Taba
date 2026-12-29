@@ -35,6 +35,7 @@ impl Navigation {
 }
 pub(super) enum Operation {
     Transfer(Box<transfers::Action>),
+    ExportFiles(Arc<transfer::FileSet>, PathBuf),
     Document(Box<edits::Action>),
     Enqueue(Box<Operation>),
     Create(PathBuf, Vec<PathBuf>, CreateOptions),
@@ -57,6 +58,7 @@ impl Operation {
         match self {
             Self::Document(action) => action.label(),
             Self::Transfer(action) => action.label(),
+            Self::ExportFiles(..) => "transfer.export",
             Self::Enqueue(op) => op.label_id(),
             Self::Salvage(..) => "salvage.title",
             Self::Repair(..) => "form.repair",
@@ -77,6 +79,7 @@ impl Operation {
         match self {
             Self::Document(action) => action.object(),
             Self::Transfer(action) => action.object(),
+            Self::ExportFiles(_, p) => p.display().to_string(),
             Self::Enqueue(op) => op.localized_object(lang),
             Self::Create(p, s, _) => lang.format(
                 "task.create",
@@ -186,6 +189,7 @@ impl Operation {
         binding: &Binding,
     ) -> Result<Outcome> {
         match self {
+            Self::ExportFiles(files, p) => Ok(Outcome::Written(files.export(p, c)?)),
             Self::Transfer(action) => Ok(Outcome::Transfer(Box::new(action.run(pass, c)?))),
             Self::Document(action) => {
                 Ok(Outcome::Document(Box::new(action.run(pass, c, binding)?)))
@@ -830,7 +834,7 @@ impl Ui {
             }
             Ok(Outcome::Summary(_, v)) => lines = v,
             Ok(Outcome::Written(r)) => {
-                if let Operation::Salvage(_, path) = j.op.as_ref()
+                if let Operation::Salvage(_, path) | Operation::ExportFiles(_, path) = j.op.as_ref()
                     && r.has_output()
                 {
                     self.load(Place::disk(path).into(), Travel::Visit, None, None, true);
@@ -876,7 +880,10 @@ impl Ui {
             Err(mut e) => {
                 if matches!(
                     j.op.as_ref(),
-                    Operation::Repair(..) | Operation::Salvage(..) | Operation::Enqueue(_)
+                    Operation::Repair(..)
+                        | Operation::Salvage(..)
+                        | Operation::Enqueue(_)
+                        | Operation::ExportFiles(..)
                 ) && e.code != Code::Cancelled
                     && e.exit_code() != 4
                     && let Some(mut form) = j.retry_form.take()
@@ -958,6 +965,12 @@ impl Ui {
             &title.render(Language::Chinese),
             &history(&lines),
         );
+        // A cancelled native copy or drag has no delivered data to review.
+        // Return control to the list, keeping the cancellation in F8.
+        if phase == Phase::Cancelled && matches!(&*j.op, Operation::Transfer(_)) {
+            self.dirty = true;
+            return;
+        }
         let mut d = if review {
             let mut d = Dialog::new(
                 Sheet::ReviewExit,
