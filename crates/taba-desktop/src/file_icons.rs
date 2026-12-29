@@ -120,6 +120,47 @@ impl FileIcons {
 mod linux {
     use super::*;
     use std::{fs, path::PathBuf};
+
+    // Breeze shares gradients by local fragment ID. Check parsed attributes
+    // (including xlink:href) so spaces and XML escaping cannot hide a path.
+    fn local_svg(svg: &str) -> bool {
+        let Ok(doc) = roxmltree::Document::parse(svg) else {
+            return false;
+        };
+        doc.descendants().filter(|n| n.is_element()).all(|n| {
+            !matches!(
+                n.tag_name().name(),
+                "image" | "feImage" | "script" | "foreignObject"
+            ) && n.attributes().all(|attr| {
+                attr.name() != "href"
+                    || attr
+                        .value()
+                        .strip_prefix('#')
+                        .is_some_and(|id| !id.is_empty())
+            })
+        })
+    }
+
+    #[test]
+    fn only_local_fragments_in_desktop_icons() {
+        let svg = |s: &str| format!(r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink">{s}</svg>"#);
+        assert!(local_svg(&svg(
+            r##"<linearGradient xlink:href="#color"/>"##
+        )));
+        assert!(local_svg(&svg("<use href = '#symbol'/>")));
+        for item in [
+            "<use href = '/tmp/icon.svg'/>",
+            "<use xlink:href='&#47;tmp/icon.svg'/>",
+            "<use href='https://example.invalid/icon.svg#color'/>",
+            "<image href='#icon'/>",
+            "<feImage/>",
+            "<script/>",
+            "<invalid",
+        ] {
+            assert!(!local_svg(&svg(item)));
+        }
+    }
+
     pub(super) struct Desktop {
         theme: Option<String>,
         types: HashMap<String, String>,
@@ -182,12 +223,19 @@ mod linux {
             .flatten()
             {
                 let base = PathBuf::from("/usr/share/icons").join(theme);
-                let size = if key.side > 22 { 32 } else { 16 };
-                for folder in [
-                    format!("{context}/{size}"),
-                    format!("{size}x{size}/{context}"),
-                    format!("scalable/{context}"),
-                ] {
+                let sizes = match key.side {
+                    ..=18 => [16, 22, 24, 32],
+                    19..=22 => [22, 24, 16, 32],
+                    23..=26 => [24, 22, 32, 16],
+                    _ => [32, 24, 22, 16],
+                };
+                let folders = sizes.into_iter().flat_map(|size| {
+                    [
+                        format!("{context}/{size}"),
+                        format!("{size}x{size}/{context}"),
+                    ]
+                });
+                for folder in folders.chain([format!("scalable/{context}")]) {
                     let path = base.join(folder).join(format!("{mime}.svg"));
                     let Ok(real) = fs::canonicalize(path) else {
                         continue;
@@ -199,7 +247,7 @@ mod linux {
                         continue;
                     }
                     let svg = fs::read_to_string(real).ok()?;
-                    if svg.contains("href=") || svg.contains("<image") || svg.contains("<!ENTITY") {
+                    if !local_svg(&svg) {
                         continue;
                     }
                     let svg = svg.replace(

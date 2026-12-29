@@ -7346,6 +7346,7 @@ dependencies = [
  "gpui_platform_windows",
  "image",
  "raw-window-handle",
+ "roxmltree",
  "sha2",
  "taba-classic",
  "taba-core",
