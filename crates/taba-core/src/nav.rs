@@ -224,6 +224,16 @@ impl Catalog {
                     }
                 };
                 let m = f.metadata().ok();
+                // On Windows, directory enumeration can retain an older
+                // last-write time after creating a subdirectory. Compare like
+                // with like at activation. Read only directory attributes here,
+                // on the listing worker, never while opening or painting menus.
+                #[cfg(windows)]
+                let m = if m.as_ref().is_some_and(fs::Metadata::is_dir) {
+                    fs::symlink_metadata(f.path()).ok()
+                } else {
+                    m
+                };
                 cat.disk_identities.push(m.as_ref().map(DiskIdentity::from));
                 let mut r = Row::new(id, m.as_ref().is_some_and(|m| m.is_dir()));
                 if let Some(m) = m {

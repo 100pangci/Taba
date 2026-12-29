@@ -404,6 +404,11 @@ fn identical_requests_and_disk_output_in_all_layouts() {
                 }
             }
             menu(&mut ui, Cmd::Add, mouse);
+            assert!(
+                matches!(ui.dialogs.last().map(|d| &d.sheet), Some(Sheet::Add { .. })),
+                "Add failed, terminal={terminal}, mouse={mouse}, message={}",
+                ui.message
+            );
             if mouse {
                 click(&mut ui, Target::Field(3));
                 click(&mut ui, Target::Option(1));
@@ -413,6 +418,10 @@ fn identical_requests_and_disk_output_in_all_layouts() {
             } else {
                 keys(&mut ui, "tab tab tab right tab tab enter right right")
             }
+            assert!(
+                matches!(ui.dialogs.last().map(|d| &d.sheet), Some(Sheet::Advanced)),
+                "Advanced not reached, terminal={terminal}, mouse={mouse}"
+            );
             use std::hash::{BuildHasher, RandomState};
             let password = Secret::new(format!("{:016x}", RandomState::new().hash_one(512)));
             ui.dialogs
@@ -431,6 +440,11 @@ fn identical_requests_and_disk_output_in_all_layouts() {
                     .any(|t| t.text.contains(password.as_str()))
             );
             ui.press(Button::Ok);
+            assert!(
+                matches!(ui.dialogs.last().map(|d| &d.sheet), Some(Sheet::Add { .. })),
+                "Advanced rejected, terminal={terminal}, mouse={mouse}, message={}",
+                ui.message
+            );
             let create = ui.review().unwrap();
             let encoded = serde_json::to_string(&create).unwrap();
             assert!(!encoded.contains(password.as_str()));
