@@ -1,22 +1,39 @@
+# 构建产物与工作目录
 /target/
 /dist/
 /.work/
 /qa/
-**/*.pdb
-*.user
-/*.tmp
-**/taba.settings.json
 
-__pycache__/
-*.pyc
-
+# 验收与运行过程中生成的证据，由 scripts 重新生成，不进入版本库
 /evidence/
+
+# 下载或解包得到的第三方构建输入
 /engine/7z.dll
 /engine/7z2606-src.tar.xz
 /third-party/cargo-licenses.tsv
 /third-party/cargo-notices.txt
 /third-party/option-ext-0.2.0.crate
 /third-party/rust/COPYRIGHT-library.html
+
+# 本地设置与 IDE 配置
+**/taba.settings.json
+*.user
 /.vscode/
 /.idea/
+/.claude/settings.local.json
+
+# 编辑器与系统临时文件
+*.swp
+*.swo
+*~
+*.rs.bk
+.DS_Store
+Thumbs.db
+desktop.ini
+/*.tmp
 /*.log
+**/*.pdb
+
+# Python 缓存
+__pycache__/
+*.pyc
