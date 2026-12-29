@@ -24,6 +24,17 @@ struct Member {
     id: u128,
     // Once verified, a file must stay unchanged through handoff.
     sealed: Option<Stamp>,
+    // Originals moved by an overwrite require a final writer check.
+    displaced: bool,
+}
+
+impl Member {
+    fn unchanged(&self, path: &Path) -> bool {
+        match &self.sealed {
+            Some(expected) => stamp(path).as_ref().ok() == Some(expected),
+            None => !self.displaced,
+        }
+    }
 }
 
 pub(crate) struct Stage {
@@ -241,7 +252,14 @@ impl Stage {
         if id == 0 || files.contains_key(name) {
             return Err(changed(path));
         }
-        files.insert(name.to_owned(), Member { id, sealed: None });
+        files.insert(
+            name.to_owned(),
+            Member {
+                id,
+                sealed: None,
+                displaced: false,
+            },
+        );
         Ok(())
     }
     pub(crate) fn create(&self, path: &Path) -> Result<File> {
@@ -394,12 +412,10 @@ impl Stage {
                 // Never discard a backup modified via a still-open descriptor
                 // after verification, including during post-publication tests.
                 self.record(saved, before.id)?;
-                self.members
-                    .lock()
-                    .unwrap()
-                    .get_mut(self.leaf(saved)?)
-                    .unwrap()
-                    .sealed = Some(backup);
+                let mut members = self.members.lock().unwrap();
+                let record = members.get_mut(self.leaf(saved)?).unwrap();
+                record.sealed = Some(backup);
+                record.displaced = true;
                 Ok(())
             }
             Ok(_) => {
@@ -470,12 +486,7 @@ impl Stage {
                 ok = false;
                 continue;
             };
-            if record
-                .sealed
-                .as_ref()
-                .is_some_and(|s| stamp(&entry.path()).as_ref().ok() != Some(s))
-                || !remove_staged_file(&entry.path(), record.id)
-            {
+            if !remove_staged_file(&entry.path(), record) {
                 ok = false;
             }
         }
@@ -485,11 +496,7 @@ impl Stage {
         }
         let note = self.dir.join(NOTICE);
         if let Some(record) = members.get(std::ffi::OsStr::new(NOTICE))
-            && (record
-                .sealed
-                .as_ref()
-                .is_some_and(|s| stamp(&note).as_ref().ok() != Some(s))
-                || !remove_verified(&note, record.id, false))
+            && (!record.unchanged(&note) || !remove_verified(&note, record.id, false))
         {
             return false;
         }
@@ -503,22 +510,41 @@ impl Drop for Stage {
     }
 }
 
-fn remove_staged_file(path: &Path, expected: u128) -> bool {
-    #[cfg(windows)]
-    {
-        remove_windows(path, expected, false, true)
-    }
-    #[cfg(not(windows))]
-    remove_verified(path, expected, false)
+#[cfg(not(windows))]
+fn remove_staged_file(path: &Path, record: &Member) -> bool {
+    // Publication and its independent read-back may be far apart. A new
+    // writer can hold the previous inode by now, even with no visible
+    // change yet. Keep the read lease through the final check and unlink.
+    #[cfg(target_os = "linux")]
+    let _lease = if record.displaced {
+        let Some(sealed) = &record.sealed else {
+            return false;
+        };
+        let Ok(lease) = FileLease::readers_only(path, sealed) else {
+            return false;
+        };
+        if lease.check().is_err() {
+            return false;
+        }
+        Some(lease)
+    } else {
+        None
+    };
+    record.unchanged(path) && remove_verified(path, record.id, false)
+}
+
+#[cfg(windows)]
+fn remove_staged_file(path: &Path, record: &Member) -> bool {
+    remove_windows(path, record.id, false, Some(record))
 }
 
 #[cfg(windows)]
 pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
-    remove_windows(path, expected, dir, false)
+    remove_windows(path, expected, dir, None)
 }
 
 #[cfg(windows)]
-fn remove_windows(path: &Path, expected: u128, dir: bool, staged_file: bool) -> bool {
+fn remove_windows(path: &Path, expected: u128, dir: bool, stage: Option<&Member>) -> bool {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let Ok(file) = File::options()
@@ -539,7 +565,11 @@ fn remove_windows(path: &Path, expected: u128, dir: bool, staged_file: bool) -> 
     }
     // The same open handle is used for inspection and removal. No path
     // lookup follows the identity check. Directories must already be empty.
-    if staged_file {
+    if let Some(record) = stage {
+        // Recheck the version after the open has excluded writers and renames.
+        if !record.unchanged(path) {
+            return false;
+        }
         // ReplaceFileW may have moved a file that still has shared readers.
         // Classic disposition leaves the backup name pending, preventing the
         // stage from being removed until the last reader closes. Unlink only
@@ -653,6 +683,39 @@ mod tests {
         let backup = PathBuf::from(e.path.unwrap());
         assert_eq!(fs::read(&backup).unwrap(), b"unrelated");
         assert!(!backup.with_file_name("new").exists());
+    }
+    #[test]
+    fn idle_writer_on_a_displaced_original_keeps_the_backup_and_delivery_record() {
+        let tmp = sandbox();
+        let dest = tmp.path().join("destination");
+        fs::write(&dest, b"first").unwrap();
+        let before = stamp(&dest).unwrap();
+        let mut writer = None;
+        let result = Stage::write(tmp.path(), |stage| {
+            let candidate = stage.path().join("next");
+            let saved = stage.path().join("saved");
+            stage.create(&candidate)?.write_all(b"published")?;
+            let prior = Prior::File(crate::extract::hash(&dest, &Control::default())?);
+            stage.swap(&candidate, &dest, &before, &saved, prior)?;
+            // Acquired after post-exchange verification. There is no
+            // change of size, timestamps or content to detect at cleanup.
+            writer = Some(File::options().write(true).open(&saved)?);
+            Ok(Report {
+                completed: vec!["destination".into()],
+                ..Report::default()
+            })
+        });
+        let mut writer = writer.unwrap();
+        writer.write_all(b"later").unwrap();
+        writer.sync_all().unwrap();
+        drop(writer);
+        let err = result.unwrap_err();
+        assert_eq!(err.code, Code::Changed);
+        assert_eq!(err.partial.unwrap().completed, ["destination"]);
+        assert_eq!(fs::read(&dest).unwrap(), b"published");
+        let backup = PathBuf::from(err.path.unwrap()).join("saved");
+        assert_eq!(stamp(&backup).unwrap().id, before.id);
+        assert_eq!(fs::read(backup).unwrap(), b"later");
     }
     #[test]
     #[cfg(target_os = "linux")]

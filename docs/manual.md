@@ -231,7 +231,7 @@ taba update outer.zip --inner folder/work.7z --at docs text.txt --replace
 
 每层都要通过能力和路径检查。加密、固实、分卷、签名、安装包、RAR、链接、重名歧义、未知附加数据、ZIP64 或无法保真的属性需要另存。ZIP 只处理单磁盘标准布局，中央目录不超过 64 MiB，目录与本地头合计不超过 128 MiB。保留原有名称编码、注释、时间和属性。替换内容由 SDK 重新压缩，未修改的本地记录原样复制。非固实 7z 通过 SDK 按原索引复制和替换。新建普通 7z 关闭固实模式。Linux 还检查原文件所有者、硬链接、权限和安全标签。不丢弃额外 ACL 或不识别的扩展属性。
 
-在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。Linux 在交换后通过锁定的原文件描述符再次计算摘要，并核对权限与版本。若发现写入竞争，只在两个文件仍匹配时撤回交换。新件也被修改时保留两份并报冲突，按提示核对备份。Windows 用禁止原位写入的句柄复核后调用 ReplaceFileW。对支持 [POSIX 删除语义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex) 的文件系统，已核对的私有暂存文件可以在旧版本仍有共享读者时移除，已有读者可继续读取旧内容。若清理失败，按提示检查已发布的路径和保留的备份。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
+在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。Linux 在交换后通过锁定的原文件描述符再次计算摘要，并核对权限与版本。若发现写入竞争，只在两个文件仍匹配时撤回交换。新件也被修改时保留两份并报冲突，按提示核对备份。清理前对被替换的旧文件再次检查写入占用，即使此时文件大小和时间都没变。有写入者时保留备份和交付清单。Windows 用禁止原位写入的句柄复核后调用 ReplaceFileW。对支持 [POSIX 删除语义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex) 的文件系统，已核对的私有暂存文件可以在旧版本仍有共享读者时移除，已有读者可继续读取旧内容。若清理失败，按提示检查已发布的路径和保留的备份。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
 
 Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败。延迟交换，分别测试保留原时间和长度的改写、路径替换、撤销写权限、旧描述符写入及新旧文件同时被改动。还会在检查后和交换后分别打开写入句柄或移动整个父目录。移动目录时核对已回滚的原包、原路径下无关的新文件和错误提示中实际保留的恢复目录。另检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。
 
@@ -250,7 +250,9 @@ taba edit save ID --output new-file.txt
 taba edit discard ID --sha256 HASH
 ```
 
-ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。
+ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换刚完成、旧件已改名两个时间点分别中断合成任务。
+
+若进程在外包交换后中断，新件可能已在正式路径，旧件可能位于同级私有暂存区内的 updated-0.zip、updated-0.7z 或 restore.archive。先确认任务已停止，复制并测试各版本，检查实际内容与摘要。不要凭文件名判断新旧。Ctrl+E 或 edit list、edit check 可找回仍在的编辑记录，先用 edit save 导出最后的编辑内容。若记录未更新，原来的确认无法再次授权覆盖已变化的包。
 
 桌面在文件列表按 Enter 或双击可用默认程序打开已识别的文档。Alt+W 选择处理程序，F4 仍为内置预览。Linux 当前支持 KWrite、Kate、GNOME Text Editor 等受支持的系统程序，执行参数不解释关联里的命令行。TUI 在 VISUAL 或 EDITOR 已设置时要求确认终端编辑器。无此设置时 Enter 预览，Alt+W 可填 vim、nvim、vi 或 nano。不要填写 shell 命令。Taba 会交还终端并在编辑器退出后恢复。
 

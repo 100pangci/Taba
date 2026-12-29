@@ -219,6 +219,72 @@ def failed_checkout(archive):
     print('failed checkout at each rename leaves no partial document or damaged manifest')
 
 
+def interrupted_publish(position):
+    # Hold the traced child immediately *after* the outer exchange, then
+    # after the second rename which labels the backup. Kill only this group.
+    folder = root / f'publish-{position}'
+    folder.mkdir()
+    archive = folder / 'outer.zip'
+    body = text_zip(b'before')
+    with zipfile.ZipFile(archive, 'w') as z:
+        z.writestr('inside.zip', body)
+        z.writestr('untouched.zip', body)
+    original = archive.read_bytes()
+    inode = archive.stat().st_ino
+    state = call('edit', 'checkout', archive, '--inner', 'inside.zip', '--entry', 'a/doc.txt')
+    document = Path(state['file'])
+    document.write_bytes(b'edited')
+    state = call('edit', 'check', state['id'])
+    args = ['edit', 'apply', state['id'], '--sha256', state['sha256']]
+    name = 'updated-0.zip' if position == 1 else 'restore.archive'
+    with sp.Popen(['strace', '-qq', '--kill-on-exit', '-T', '-o', folder / 'publish',
+                   '-e', 'trace=renameat2', '-e', f'inject=renameat2:delay_exit=3000ms:when={position}',
+                   exe, *args, '--json'], start_new_session=True, env=env, cwd=root,
+                  stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE) as p:
+        try:
+            deadline = time.monotonic() + 12
+            while True:
+                assert p.poll() is None and time.monotonic() < deadline
+                if archive.stat().st_ino != inode:
+                    paths = list(folder.glob('.taba-*/' + name))
+                    if paths and paths[0].stat().st_ino == inode:
+                        backup, = paths
+                        break
+                time.sleep(.002)
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+            p.communicate(timeout=5)
+    assert p.returncode == -signal.SIGKILL
+    assert backup.read_bytes() == original and backup.stat().st_ino == inode
+    assert stat.S_IMODE(backup.parent.stat().st_mode) == 0o700
+    notice = (backup.parent / 'Taba 暂存说明.txt').read_text()
+    assert notice.count('updated-0') == 2 and archive.name not in notice
+    published = archive.read_bytes()
+    with zipfile.ZipFile(archive) as z:
+        assert z.testzip() is None and z.namelist() == ['inside.zip', 'untouched.zip']
+        assert z.read('untouched.zip') == body
+        with zipfile.ZipFile(io.BytesIO(z.read('inside.zip'))) as child:
+            assert child.testzip() is None and child.namelist() == ['a/doc.txt', 'b/doc.txt']
+            assert child.read('a/doc.txt') == b'edited' and child.read('b/doc.txt') == b'do not change'
+    assert state['id'] in [e['id'] for e in call('edit', 'list')['copies']]
+    pending = call('edit', 'check', state['id'])
+    assert pending['changed'] and pending['sha256'] == state['sha256']
+    # The previous record cannot authorize a second publication. The
+    # document remains usable even after a later editor save.
+    call(*args, error={'changed'})
+    document.write_bytes(b'saved after restart')
+    exported = folder / 'export.txt'
+    call('edit', 'save', state['id'], '--output', exported)
+    assert exported.read_bytes() == document.read_bytes() == b'saved after restart'
+    call('test', archive, '--inner', 'inside.zip')
+    assert backup.read_bytes() == original and archive.read_bytes() == published
+    current = call('edit', 'check', state['id'])
+    call('edit', 'discard', state['id'], '--sha256', current['sha256'])
+    assert not document.parent.exists() and backup.read_bytes() == original
+    print('SIGKILL after outer rename', position, 'both versions, document and export verified')
+
+
 def interrupted_discard(archive):
     state = call('edit', 'checkout', archive, '--entry', 'a/doc.txt')
     document = Path(state['file'])
@@ -269,6 +335,8 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     if options.faults:
         for delay in ('unlinkat', 'renameat2'):
             discard_race(plain, delay)
+        for position in (1, 2):
+            interrupted_publish(position)
         interrupted_discard(plain)
         failed_checkout(plain)
     print('Vim in-place and replacement, same size and timestamp, ZIP and ZIP → ZIP, rebase and concurrent refusal OK')
