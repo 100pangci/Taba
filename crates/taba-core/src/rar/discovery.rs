@@ -339,10 +339,17 @@ fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<Str
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(tx.try_clone()?))
         .stderr(OwnedFd::from(tx));
+    let parent = std::process::id() as libc::pid_t;
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
             }
             libc::umask(0o077);
             Ok(())
@@ -690,12 +697,23 @@ mod tests {
 #[test]
 fn probe_bounds_inherited_sockets_flood_and_cancellation() {
     let dir = tempfile::tempdir().unwrap();
-    for script in ["sleep 15 & exit 0", "yes flood & wait", "sleep 15 & wait"] {
+    for script in [
+        "sleep 15 & exit 0",
+        "yes flood & wait",
+        "sleep 15 & wait",
+        "trap '' TERM; sleep 15 & wait",
+    ] {
         let control = Control::default();
         let start = Instant::now();
+        let timeout = script.starts_with("trap");
         let budget = Budget {
             control: &control,
-            deadline: start + Duration::from_secs(2),
+            deadline: start
+                + if timeout {
+                    Duration::from_millis(150)
+                } else {
+                    Duration::from_secs(2)
+                },
             timed_out: false.into(),
         };
         let trigger = control.clone();
@@ -711,6 +729,12 @@ fn probe_bounds_inherited_sockets_flood_and_cancellation() {
             h.join().unwrap();
         }
         assert_eq!(result.is_ok(), script.ends_with("exit 0"));
+        assert_eq!(budget.timed_out.get(), timeout);
+        if cancel {
+            assert_eq!(result.unwrap_err().code, Code::Cancelled);
+        } else if timeout || script.starts_with("yes") {
+            assert_eq!(result.unwrap_err().code, Code::Limit);
+        }
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

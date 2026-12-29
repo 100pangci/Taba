@@ -4,9 +4,90 @@ use super::*;
 use std::process::{Child, Command, ExitStatus};
 #[cfg(target_os = "linux")]
 use std::{
+    os::fd::AsRawFd,
     thread,
     time::{Duration, Instant},
 };
+
+/// Only the header of `rar lt` is used. Drain the remainder while servicing
+/// pause/cancel, even for a very long listing. A leaked writer cannot hold a
+/// reader thread (or the temporary directory) past the leader's exit.
+#[cfg(target_os = "linux")]
+pub(super) struct Output {
+    pipe: Option<std::process::ChildStdout>,
+    prefix: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl Output {
+    const PREFIX: usize = 1024;
+
+    pub(super) fn new(pipe: Option<std::process::ChildStdout>) -> io::Result<Self> {
+        if let Some(ref stdout) = pipe {
+            let fd = stdout.as_raw_fd();
+            // SAFETY: the owned read end stays open for both fcntl calls.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Self {
+            pipe,
+            prefix: Vec::new(),
+        })
+    }
+
+    fn drain(&mut self) -> io::Result<()> {
+        let Some(pipe) = &mut self.pipe else {
+            return Ok(());
+        };
+        let mut bytes = [0; 16 * 1024];
+        // Return to the control loop after at most 512 KiB even if the
+        // producer never blocks. Total output size is not limited.
+        for _ in 0..32 {
+            match pipe.read(&mut bytes) {
+                Ok(0) => {
+                    self.pipe = None;
+                    break;
+                }
+                Ok(n) => {
+                    let keep = n.min(Self::PREFIX - self.prefix.len());
+                    self.prefix.extend_from_slice(&bytes[..keep]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait_for_data(&mut self) -> io::Result<()> {
+        let Some(pipe) = &self.pipe else {
+            thread::sleep(Duration::from_millis(40));
+            return Ok(());
+        };
+        let mut item = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one initialized pollfd, backed by the live pipe above.
+        if unsafe { libc::poll(&mut item, 1, 40) } < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        self.drain()
+    }
+
+    pub(super) fn finish(mut self) -> io::Result<Vec<u8>> {
+        self.drain()?;
+        Ok(self.prefix)
+    }
+}
 
 /// 引擎子进程。Linux 用进程组与父进程死亡信号，Windows 用作业对象。
 pub(super) struct Process {
@@ -154,6 +235,9 @@ mod platform {
     }
     pub(super) fn signal(child: &Child, sig: i32) -> Result<()> {
         let pid = child.id() as i32;
+        // ECHILD also means this number is no longer pinned by our waitable
+        // child. Do not signal a different session that recycled the number.
+        exited(child)?;
         if !owns_group(child) {
             return Err(Error::new(Code::Io, "RAR 进程组已变化"));
         }
@@ -278,6 +362,29 @@ fn cleanup_releases_inherited_pipe_without_signalling_other_tasks() {
         Process::spawn(cmd, Path::new("/bin/sh")).unwrap()
     };
     let mut sentinel = spawn("exec sleep 15");
+    // A pipe held by an unrelated process cannot be resolved by killing
+    // our own group. Finishing the captured header must not wait for EOF.
+    let mut held = spawn("printf 'header'; exec sleep 15");
+    let mut output = Output::new(held.stdout()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while output.prefix.len() < 6 {
+        assert!(Instant::now() < deadline);
+        output.wait_for_data().unwrap();
+    }
+    assert_eq!(output.finish().unwrap(), b"header");
+    assert!(held.try_wait().unwrap().is_none());
+    drop(held);
+    let mut flood = spawn("trap '' TERM; yes a & wait");
+    let mut output = Output::new(flood.stdout()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while output.prefix.len() < Output::PREFIX {
+        assert!(Instant::now() < deadline);
+        output.wait_for_data().unwrap();
+    }
+    drop(flood);
+    assert_eq!(output.finish().unwrap().len(), Output::PREFIX);
+    assert!(Instant::now() < deadline);
+    assert!(sentinel.try_wait().unwrap().is_none());
     for wait in [false, true] {
         let mut tree = spawn(if wait {
             "(trap '' TERM; sleep 15 & wait) & echo ok; exit 0"

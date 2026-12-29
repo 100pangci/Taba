@@ -314,6 +314,9 @@ impl Engine {
         self.unchanged()?;
         let mut task = Process::spawn(cmd, &self.path)?;
         if let Some(pass) = pass {
+            // The validated input plus newline fits in one empty Linux pipe
+            // even if the program never reads its standard input.
+            validate_password(pass)?;
             let mut pipe = task
                 .stdin()
                 .ok_or_else(|| Error::new(Code::Internal, "RAR 引擎缺少标准输入"))?;
@@ -322,6 +325,9 @@ impl Engine {
         }
         // 关闭标准输入，引擎不会等待更多输入。
         drop(task.stdin());
+        #[cfg(target_os = "linux")]
+        let mut output = runner::Output::new(task.stdout())?;
+        #[cfg(windows)]
         let output = task.stdout().map(|mut out| {
             thread::spawn(move || -> io::Result<Vec<u8>> {
                 let mut prefix = Vec::new();
@@ -334,6 +340,9 @@ impl Engine {
         let mut last = Instant::now();
         loop {
             if let Some(status) = task.try_wait()? {
+                #[cfg(target_os = "linux")]
+                let text = output.finish()?;
+                #[cfg(windows)]
                 let text = match output {
                     Some(t) => t
                         .join()
@@ -386,6 +395,9 @@ impl Engine {
             if last.elapsed() > Duration::from_secs(3600) {
                 return Err(Error::new(Code::Io, "RAR 长时间未完成，请检查磁盘和引擎"));
             }
+            #[cfg(target_os = "linux")]
+            output.wait_for_data()?;
+            #[cfg(windows)]
             thread::sleep(Duration::from_millis(40));
         }
     }
