@@ -19,6 +19,13 @@ pub(super) struct Process {
 impl Process {
     pub fn spawn(mut cmd: Command, path: &Path) -> Result<Self> {
         let child = cmd.spawn().map_err(|e| Error::io(e, path))?;
+        #[cfg(target_os = "linux")]
+        if !platform::owns_group(&child) {
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::new(Code::Io, "RAR 引擎未创建独立进程组"));
+        }
         #[cfg(windows)]
         let job = match Job::attach(&child) {
             Some(job) => Some(job),
@@ -52,7 +59,20 @@ impl Process {
         let Some(child) = self.child.as_mut() else {
             return Ok(None);
         };
-        child.try_wait().map_err(|e| Error::io(e, "RAR 引擎"))
+        #[cfg(windows)]
+        return child.try_wait().map_err(|e| Error::io(e, "RAR 引擎"));
+        #[cfg(target_os = "linux")]
+        {
+            // Leave the leader waitable until the last group signal. Reaping it
+            // first would allow its numeric PID to be reused by another task.
+            if !platform::exited(child)? {
+                return Ok(None);
+            }
+            platform::kill_group(child)?;
+            let status = child.wait()?;
+            self.child = None;
+            Ok(Some(status))
+        }
     }
     /// 暂停引擎。返回 false 表示进程已经结束，无法再暂停。
     pub fn suspend(&self, c: &Control) -> Result<bool> {
@@ -70,6 +90,15 @@ impl Process {
     }
     fn terminate(&mut self) {
         if let Some(mut child) = self.child.take() {
+            #[cfg(target_os = "linux")]
+            {
+                if matches!(platform::exited(&child), Ok(false)) {
+                    let _ = platform::signal(&child, libc::SIGTERM);
+                    thread::sleep(Duration::from_millis(30));
+                }
+                let _ = platform::kill_group(&child);
+            }
+            #[cfg(windows)]
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -89,7 +118,46 @@ impl Drop for Process {
 mod platform {
     use super::*;
 
-    fn group(pid: i32, sig: i32) -> Result<()> {
+    pub(super) fn owns_group(child: &Child) -> bool {
+        let pid = child.id() as i32;
+        // Both call sites require setsid() before exec. A session leader
+        // cannot move to another process group for the rest of its lifetime.
+        unsafe {
+            pid > 1
+                && libc::getpgid(pid) == pid
+                && libc::getsid(pid) == pid
+                && libc::getpgrp() != pid
+        }
+    }
+    pub(super) fn exited(child: &Child) -> Result<bool> {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                return Ok(unsafe { info.si_pid() } != 0);
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e.into());
+            }
+        }
+    }
+    pub(super) fn kill_group(child: &Child) -> Result<()> {
+        signal(child, libc::SIGKILL)
+    }
+    pub(super) fn signal(child: &Child, sig: i32) -> Result<()> {
+        let pid = child.id() as i32;
+        if !owns_group(child) {
+            return Err(Error::new(Code::Io, "RAR 进程组已变化"));
+        }
+
         if unsafe { libc::kill(-pid, sig) } != 0 {
             let e = io::Error::last_os_error();
             if e.raw_os_error() != Some(libc::ESRCH) {
@@ -100,7 +168,7 @@ mod platform {
     }
     pub(super) fn suspend(child: &Child, c: &Control) -> Result<bool> {
         let pid = child.id() as i32;
-        group(pid, libc::SIGSTOP)?;
+        signal(child, libc::SIGSTOP)?;
         let start = Instant::now();
         loop {
             c.sample(|_| {})?;
@@ -126,7 +194,7 @@ mod platform {
         }
     }
     pub(super) fn resume(child: &Child) -> Result<()> {
-        group(child.id() as i32, libc::SIGCONT)
+        signal(child, libc::SIGCONT)
     }
 }
 
@@ -188,5 +256,47 @@ impl Drop for Job {
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn cleanup_releases_inherited_pipe_without_signalling_other_tasks() {
+    use std::os::unix::process::CommandExt;
+    let spawn = |script: &str| {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]).stdout(Stdio::piped());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        Process::spawn(cmd, Path::new("/bin/sh")).unwrap()
+    };
+    let mut sentinel = spawn("exec sleep 15");
+    for wait in [false, true] {
+        let mut tree = spawn(if wait {
+            "(trap '' TERM; sleep 15 & wait) & echo ok; exit 0"
+        } else {
+            "(trap '' TERM; sleep 15 & wait) & echo ok; wait"
+        });
+        let mut pipe = tree.stdout().unwrap();
+        let mut marker = [0; 3];
+        pipe.read_exact(&mut marker).unwrap();
+        let start = Instant::now();
+        if wait {
+            while tree.try_wait().unwrap().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                thread::yield_now();
+            }
+        }
+        drop(tree);
+        assert_eq!(pipe.read(&mut marker).unwrap(), 0);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(sentinel.try_wait().unwrap().is_none());
     }
 }

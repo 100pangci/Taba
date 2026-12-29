@@ -353,8 +353,13 @@ fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<Str
     let mut data = vec![];
     let mut b = [0; 8192];
     let mut eof = false;
+    let mut exit = None;
     loop {
         budget.check(start, data.len())?;
+        // A descendant may still hold the socket after the leader exits.
+        if exit.is_none() {
+            exit = child.try_wait()?;
+        }
         match rx.read(&mut b) {
             Ok(0) => eof = true,
             Ok(n) => {
@@ -364,7 +369,7 @@ fn run(budget: &Budget, program: &Path, dir: &Path, args: &[&str]) -> Result<Str
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(e.into()),
         }
-        if eof && let Some(status) = child.try_wait()? {
+        if eof && let Some(status) = exit {
             if !status.success() && args[0] != "-?" {
                 return Err(Error::invalid("RAR 小样创建或测试失败"));
             }
@@ -678,5 +683,34 @@ mod tests {
             assert!(!f.solid);
             assert!(parse(&s.replace("RAR", "UNRAR")).is_err());
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn probe_bounds_inherited_sockets_flood_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    for script in ["sleep 15 & exit 0", "yes flood & wait", "sleep 15 & wait"] {
+        let control = Control::default();
+        let start = Instant::now();
+        let budget = Budget {
+            control: &control,
+            deadline: start + Duration::from_secs(2),
+            timed_out: false.into(),
+        };
+        let trigger = control.clone();
+        let cancel = script.starts_with("sleep") && script.ends_with("wait");
+        let worker = cancel.then(|| {
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                trigger.cancel();
+            })
+        });
+        let result = run(&budget, Path::new("/bin/sh"), dir.path(), &["-c", script]);
+        if let Some(h) = worker {
+            h.join().unwrap();
+        }
+        assert_eq!(result.is_ok(), script.ends_with("exit 0"));
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
