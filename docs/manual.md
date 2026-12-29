@@ -176,7 +176,7 @@ taba test bundle.zip --inner docs/chapter.7z
 taba extract bundle.zip --inner driver.cab --dest output --entry driver.inf
 ```
 
-每个 --inner 使用所在层的完整相对路径。最多八层（含最外包），每进一层只提取指定的普通文件。私有暂存合计上限 8 GiB，还受可用空间、活跃暂存数量及并行打开数约束。最后一个读者释放后清理。分卷内包应先提取整组。嵌套测试和提取在当前进程内异步运行，不交给 SSH 持久队列。多层密码相同时 CLI 可用 --password-stdin。层间密码不同且需要同时解密时请逐层提取。
+每个 --inner 使用所在层的完整相对路径。最多八层（含最外包），每进一层只提取指定的普通文件。私有暂存合计上限 8 GiB，还受可用空间、活跃暂存数量及并行打开数约束。最后一个读者释放后清理。只读内包与复合流的独立临时根在 Linux 为 `taba-layers-用户编号`，Windows 为 `Taba-Layers`。限同一系统临时目录。异常退出后，界面启动时或进程首次展开时检查至多 1024 个目录。没有完整登记、身份不符、附加文件、改动和活动读者都不会触发自动删除。分卷内包应先提取整组。嵌套测试和提取在当前进程内异步运行，不交给 SSH 持久队列。多层密码相同时 CLI 可用 --password-stdin。层间密码不同且需要同时解密时请逐层提取。
 
 用 python3 -I scripts/verify_nested.py target/release/taba 复验，依赖官方 rar 和 7z。可追加[格式样本](container-formats.md)目录，核验真实 CAB 子包和用 ZIP 封装原始 CAB 后的 CAT、INF 选提。
 
@@ -218,3 +218,5 @@ ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256
 保存稳定后可选择写回、另存、稍后或放弃。Ctrl+E 手动检查、重新打开或定位未决编辑，重启后仍可用。写回使用相同的逐层验证。磁盘源或编辑副本再次改变时先保留两边内容，重新检查，必要时另存。只有明确二次确认才清理副本。要导入已有磁盘文件或目录，在目标层使用 Alt+I，确认前核对清单和替换数。
 
 用带 pyte 和 python-xlib 的 Python 运行 `scripts/verify_edit_ui.py 程序 输出目录 keyboard`（或 mouse）验证 Vim 和重启。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_editor_gui.py 程序 输出目录 wayland`（或 x11）验证 KWrite。Wayland 路线使用独立 KWin，只有合成器的虚拟显示器使用隔离 Xwayland 输入设备，两个被测应用均没有 DISPLAY。
+
+使用同一套隔离桌面执行 `scripts/verify_editor_recovery.py 程序 输出目录 wayland conflict` 和 `rar-export`，另一后端为 `x11`。前者在 KWrite 保存后只终止本次 Taba，在编辑器中再次保存，重启后核对同名同时间外部替换、拒绝覆盖、另存和只读层清理。后者以真实 RAR 包含 ZIP，核对不提供写回、可另存且输入未变。两者均另开 CLI 验证活动浏览层保持有效。

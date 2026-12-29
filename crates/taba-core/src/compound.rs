@@ -28,6 +28,7 @@ pub fn with_archive_cleanup<T>(run: impl FnOnce() -> T) -> T {
     std::thread::scope(|scope| {
         let (tx, rx) = mpsc::channel::<Stage>();
         scope.spawn(move || {
+            Stage::sweep_layers();
             for stage in rx {
                 drop(stage);
             }
@@ -115,7 +116,7 @@ pub(crate) fn open(mut outer: Archive, hint: &std::path::Path, c: &Control) -> R
     if !try_tar && entry.size.is_some() {
         return Ok(outer);
     }
-    let stage = Stage::open(&std::env::temp_dir())?;
+    let mut stage = Stage::reading()?;
     let size = stage.reserve(entry.size)?;
     c.begin("stage.stream", entry.size)?;
     let part = stage.path().join("inner.tar");
@@ -175,6 +176,7 @@ pub(crate) fn open(mut outer: Archive, hint: &std::path::Path, c: &Control) -> R
     outer.entries = index.entries;
     outer.warnings += index.warnings;
     outer.metadata_lock = true;
+    stage.pin_layer(None, &info)?;
     outer.backing = Some(Arc::new(Backing {
         stage: Some(stage),
         part,

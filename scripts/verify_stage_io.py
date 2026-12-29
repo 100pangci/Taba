@@ -31,7 +31,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         start = t.trace.stat().st_size
         t.key('Home', 'Down', 'Return')
         t.frame('rows=%d ' % rows, offset=start, kind='layout')
-    (stage,) = private.glob('.taba-*')
+    (stage,) = private.rglob('.taba-*')
     assert (stage / '0').read_bytes() == inner.getvalue()
     start = t.trace.stat().st_size
     t.key('BackSpace')
@@ -52,5 +52,5 @@ with lab.Desktop(*sys.argv[1:4]) as t:
                   drawn_ms=round((drawn-when)*1000), elf=hashlib.sha256(t.exe.read_bytes()).hexdigest())
     print(result)
     assert elapsed >= 2.39 and when < drawn < when + elapsed, 'return to parent blocked on stage deletion'
-    assert not list(private.glob('.taba-*'))
+    assert not list(private.rglob('.taba-*'))
     (t.out / 'cleanup.json').write_text(json.dumps(result,indent=2) + '\n')

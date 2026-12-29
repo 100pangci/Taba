@@ -16,6 +16,8 @@ use std::{
     },
 };
 
+mod reading;
+
 const NOTICE: &str = "Taba 暂存说明.txt";
 
 struct Member {
@@ -31,6 +33,7 @@ pub(crate) struct Stage {
     members: Mutex<HashMap<OsString, Member>>,
     preserve: AtomicBool,
     lease: Mutex<Option<Reservation>>,
+    reader: Option<File>,
 }
 
 /// A reservation is owned by its stage. An Arc clone of a nested archive,
@@ -146,6 +149,7 @@ impl Stage {
             members: Mutex::default(),
             preserve: AtomicBool::new(false),
             lease: Mutex::default(),
+            reader: None,
         };
         // Fixed, non-sensitive instructions survive abrupt process termination.
         // No user-supplied paths, input names or secrets are stored here.
@@ -463,6 +467,7 @@ impl Stage {
                 ok = false;
             }
         }
+        drop(self.reader.take());
         if !ok {
             return false;
         }

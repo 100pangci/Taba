@@ -86,7 +86,7 @@ impl Archive {
         if is_volume(hint) {
             return Err(Error::msg(Code::Unsupported, "nested.split").at(path));
         }
-        let stage = Stage::open(&std::env::temp_dir()).map_err(|e| e.at(path))?;
+        let mut stage = Stage::reading().map_err(|e| e.at(path))?;
         stage.reserve(member.size).map_err(|e| e.at(path))?;
         extract::unpack(self, &[member.index], &stage, password, c).map_err(|e| e.at(path))?;
         let part = stage.path().join(member.index.to_string());
@@ -98,6 +98,9 @@ impl Archive {
             return Err(Error::msg(Code::Changed, "compound.changed").at(path));
         }
         if child.backing.is_none() {
+            stage
+                .pin_layer(Some(member.index), &before)
+                .map_err(|e| e.at(path))?;
             child.backing = Some(Arc::new(compound::Backing {
                 stage: Some(stage),
                 part,
