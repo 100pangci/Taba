@@ -162,10 +162,13 @@ impl Ui {
                 .copied()
                 .filter(|&cmd| cmd.menu() == n && (self.terminal || cmd != Mouse))
                 .collect(),
-            Menu::Context => vec![
+            Menu::Context => [
                 Enter, Extract, Add, Test, Repair, Preview, Delete, Find, Info, Locate, Select,
                 Anchor, Range, All, Clear, Invert,
-            ],
+            ]
+            .into_iter()
+            .filter(|&cmd| self.reason(cmd).is_none())
+            .collect(),
             Menu::Blank => vec![Up, Refresh, Open, Find, Layout, Tasks, Settings, Help],
             Menu::More => TOOLBAR.to_vec(),
         }

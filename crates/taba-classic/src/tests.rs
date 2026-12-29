@@ -846,6 +846,10 @@ fn the_context_menu_states_its_scope_and_one_shortcut() {
         ui.execute(Cmd::Actions);
         assert_eq!(ui.menu, Some(Menu::Context));
         assert_eq!(ui.context_scope().as_deref(), Some("已选 2 项"));
+        let commands = ui.commands(Menu::Context);
+        assert!(commands.contains(&Cmd::Extract));
+        assert!(!commands.contains(&Cmd::Repair));
+        assert!(commands.iter().all(|&cmd| ui.reason(cmd).is_none()));
         assert_eq!(ui.menu_label(Menu::Context, Cmd::Extract), "解压到（2 项）");
         assert_eq!(ui.menu_label(Menu::Context, Cmd::Delete), "删除（2 项）");
         // The main menu keeps its plain labels.
@@ -868,6 +872,21 @@ fn the_context_menu_states_its_scope_and_one_shortcut() {
             .find(|t| t.text.contains("关闭菜单"))
             .expect("the popup footer");
         assert!(status.text.contains("已选 2 项"), "{}", status.text);
+    }
+}
+#[test]
+fn context_menu_hides_commands_that_cannot_run_for_its_target() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Actions);
+        let commands = ui.commands(Menu::Context);
+        assert!(commands.contains(&Cmd::Preview));
+        assert!(!commands.contains(&Cmd::Extract));
+        assert!(!commands.contains(&Cmd::Test));
+        assert!(!commands.contains(&Cmd::Repair));
+        assert!(commands.iter().all(|&cmd| ui.reason(cmd).is_none()));
     }
 }
 #[test]

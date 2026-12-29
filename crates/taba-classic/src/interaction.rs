@@ -1149,6 +1149,11 @@ impl Ui {
         if let Some(menu) = self.menu {
             let commands = self.commands(menu);
             let n = commands.len();
+            if n == 0 {
+                self.close_menu();
+                return;
+            }
+            self.menu_item %= n;
             match k {
                 "escape" => self.close_menu(),
                 "up" => self.menu_item = (self.menu_item + n - 1) % n,
