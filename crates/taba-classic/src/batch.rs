@@ -682,7 +682,6 @@ impl Ui {
         if let Some(d) = self.dialogs.last_mut() {
             d.lines = lines;
             d.error = error;
-            d.wrap_lines(self.terminal);
         }
     }
 
@@ -819,7 +818,6 @@ impl Ui {
         d.lines.extend(row.summary.iter().cloned());
         d.lines
             .extend(row.members.iter().map(|p| p.display().to_string()));
-        d.wrap_lines(self.terminal);
     }
     pub(super) fn apply_batch_edit(&mut self) -> Result<()> {
         let d = self.dialogs.last().unwrap();

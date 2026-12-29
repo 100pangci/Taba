@@ -410,7 +410,7 @@ impl Scene {
         }
         x = seg * 3;
         let end = w - if t {
-            if lang == Language::English { 18 } else { 17 }
+            if lang != Language::Chinese { 18 } else { 17 }
         } else {
             162
         };
@@ -469,7 +469,7 @@ impl Scene {
         self.put(
             end + 6 * u,
             y,
-            if t && lang == Language::English {
+            if t && lang != Language::Chinese {
                 6
             } else {
                 5 * u
@@ -743,11 +743,11 @@ impl Scene {
                 } else {
                     row.map(|v| {
                         let value = v.value(COLUMNS[i]);
-                        if i == 2 && lang == Language::English {
+                        if i == 2 {
                             if let Some(ext) = value.strip_suffix(" 文件") {
-                                format!(" {ext} file")
+                                format!(" {}", lang.format("kind.extension", &[("ext", ext)]))
                             } else if let Some(ext) = value.strip_suffix(" 压缩包") {
-                                format!(" {ext} archive")
+                                format!(" {}", lang.format("kind.package", &[("ext", ext)]))
                             } else {
                                 format!(" {}", lang.label(&value))
                             }
@@ -997,29 +997,13 @@ impl Scene {
         }
         // The footer of the popup states what the menu works on, so the scope
         // is never left to the label of a single entry.
-        let status = if lang == Language::English {
-            let mut status = lang.text("menu.close").to_string();
-            if menu == Menu::Context
-                && let Some(scope) = ui.context_scope()
-            {
-                let n = ui.browser.pos.marked.len();
-                status.push_str(" · ");
-                status.push_str(&if n > 1 {
-                    lang.format("menu.scope", &[("count", &n.to_string())])
-                } else {
-                    scope
-                });
-            }
-            status
-        } else {
-            match menu {
-                Menu::Context => match ui.context_scope() {
-                    Some(scope) => format!(" 关闭菜单 · {scope}"),
-                    None => " 关闭菜单".into(),
-                },
-                _ => " 关闭菜单".into(),
-            }
-        };
+        let mut status = format!(" {}", lang.text("menu.close"));
+        if menu == Menu::Context
+            && let Some(scope) = ui.context_scope()
+        {
+            status.push_str(" · ");
+            status.push_str(&scope);
+        }
         self.put(
             x,
             y + h - r,
@@ -1051,9 +1035,6 @@ impl Scene {
         }
         if let Some(progress) = progress {
             d.lines = progress;
-            if matches!(d.sheet, Sheet::Details | Sheet::Reading(_)) {
-                d.wrap_lines(self.terminal);
-            }
         }
         if matches!(d.sheet, Sheet::Exit) && phase == Some(Phase::Commit) {
             d.lines = vec!["正在提交，暂不可中断。可返回任务，或等待提交结束后退出。".into()];
@@ -1075,7 +1056,36 @@ impl Scene {
         let directory = matches!(d.sheet, Sheet::Directory { .. });
         let records = d.selectable_records();
         let history = matches!(d.sheet, Sheet::History);
-        let lines = &d.lines;
+        // Translate complete semantic lines before wrapping. Otherwise a long
+        // source path can displace the scope, and wrapping a progress report
+        // can leave stale fragments of the previous language on screen.
+        let rendered;
+        let lines =
+            if directory || records || matches!(d.sheet, Sheet::Preview | Sheet::Delete { .. }) {
+                &d.lines
+            } else {
+                let width = if t {
+                    (inner - 4).min(66)
+                } else {
+                    ((inner - 36) / 8).min(75)
+                }
+                .max(1) as usize;
+                rendered = d
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, line)| {
+                        let translated = localized_line(lang, d, i, line);
+                        if translated.width() > width {
+                            wrap_label(&translated, width)
+                        } else {
+                            vec![translated]
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                &rendered
+            };
+        d.display_lines = lines.len();
         let inline = if t {
             0
         } else {
@@ -1087,7 +1097,7 @@ impl Scene {
         let nf = d.fields.len() as i32 - inline;
         // Preserve the logical Tab order even when action labels require a
         // second line. Chinese task actions fit the normal single-row layout.
-        let min_button = match (t, lang == Language::English) {
+        let min_button = match (t, lang != Language::Chinese) {
             (true, true) => 13,
             (true, false) => 8,
             (false, true) => 108,
@@ -1197,14 +1207,14 @@ impl Scene {
                     history_label(s, units)
                 )
             } else if directory || records {
-                let text = if records && lang == Language::English {
+                let text = if records && lang != Language::Chinese {
                     localized_record(lang, s)
                 } else {
                     s.clone()
                 };
                 format!("{} {text}", if selected { ">" } else { " " })
             } else {
-                localized_line(lang, d, i, s)
+                s.clone()
             };
             self.put(
                 left,
@@ -1253,7 +1263,7 @@ impl Scene {
                 (Sheet::Settings, "recovery") => lang.text("settings.recovery_short"),
                 _ => lang.label(&f.label),
             };
-            if lang == Language::English {
+            if lang != Language::Chinese {
                 match &f.value {
                     Value::Option(items, n) if f.id != "preset" || *n == 0 => {
                         value = format!("‹ {} ›", lang.label(&items[*n]))
@@ -1295,7 +1305,7 @@ impl Scene {
                 field_y += r;
                 continue;
             }
-            let field_width = if lang == Language::English {
+            let field_width = if lang != Language::Chinese {
                 if t { 17 * u } else { (18 * u).min(inner / 3) }
             } else if t && matches!(f.id, "rar" | "recovery" | "cache") {
                 16 * u
@@ -1630,6 +1640,33 @@ impl Scene {
     }
 }
 
+/// Prefer a word or path boundary, preserving every grapheme and character.
+/// A single very long file name can still span several lines.
+fn wrap_label(text: &str, width: usize) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut remaining = width;
+    for token in text.split_word_bounds() {
+        let cells = token.width();
+        if !current.is_empty() && cells > remaining {
+            lines.push(std::mem::take(&mut current));
+            remaining = width;
+        }
+        if cells > width {
+            let mut parts = crate::actions::wrap(token, width);
+            current = parts.pop().unwrap_or_default();
+            remaining = width.saturating_sub(current.width());
+            lines.extend(parts);
+        } else {
+            current.push_str(token);
+            remaining -= cells;
+        }
+    }
+    lines.push(current);
+    lines
+}
+
 fn localized_title(lang: Language, s: &str) -> String {
     if lang == Language::Chinese || lang.label(s) != s {
         return lang.label(s).to_owned();
@@ -1640,7 +1677,7 @@ fn localized_title(lang: Language, s: &str) -> String {
         .join(" · ")
 }
 fn localized_line(lang: Language, d: &Dialog, i: usize, s: &str) -> String {
-    if lang != Language::English {
+    if lang == Language::Chinese {
         return s.to_owned();
     }
     match &d.sheet {

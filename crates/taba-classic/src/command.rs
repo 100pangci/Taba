@@ -126,14 +126,6 @@ fn chord_label(chord: &str) -> String {
     label
 }
 
-/// Add the scope of a selection based command to its label.
-fn scoped(name: &'static str, count: usize, unit: &str) -> String {
-    if count == 0 {
-        name.into()
-    } else {
-        format!("{name}（{count} {unit}）")
-    }
-}
 pub const FOOTER: [Cmd; 8] = [
     Cmd::Help,
     Cmd::Add,
@@ -192,7 +184,12 @@ impl Ui {
         match b.pos.marked.len() {
             0 => b.row().map(|r| r.id.clone()),
             1 => b.pos.marked.iter().next().cloned(),
-            n => Some(format!("已选 {n} 项")),
+            n => Some(
+                self.prefs
+                    .language
+                    .current()
+                    .format("menu.scope", &[("count", &n.to_string())]),
+            ),
         }
     }
     /// The label of a menu entry. The context menu states the scope of the
@@ -220,18 +217,17 @@ impl Ui {
         } else {
             b.pos.marked.len()
         };
-        if lang == Language::English
-            && n > 0
-            && (matches!(cmd, Cmd::Add | Cmd::Extract | Cmd::Delete) || (cmd == Cmd::Test && n > 1))
-        {
-            return lang.format("scope", &[("name", name), ("count", &n.to_string())]);
+        if n == 0 {
+            return name.into();
         }
-        match cmd {
-            Cmd::Extract | Cmd::Delete if b.archive().is_some() => scoped(name, n, "项"),
-            Cmd::Add => scoped(name, n, "个来源"),
-            Cmd::Extract | Cmd::Test if n > 1 => scoped(name, n, "个压缩包"),
-            _ => name.into(),
-        }
+        let key = match cmd {
+            Cmd::Extract | Cmd::Delete if b.archive().is_some() => "scope.items",
+            Cmd::Add => "scope.sources",
+            Cmd::Extract | Cmd::Test if n > 1 => "scope.archives",
+            Cmd::Extract => "scope",
+            _ => return name.into(),
+        };
+        lang.format(key, &[("name", name), ("count", &n.to_string())])
     }
     pub(crate) fn repair_source(&self) -> Option<PathBuf> {
         let b = &self.browser;

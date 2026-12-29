@@ -281,11 +281,7 @@ impl Document<'_> {
                         format!("{} 0x{warnings:X}", lang.text("cli.warnings"))
                     },
                     safe_text(&path.to_string_lossy()),
-                    if lang == Language::English {
-                        lang.count("entries", *entries)
-                    } else {
-                        format!("{entries} 个条目")
-                    }
+                    lang.count("tested", *entries)
                 )?;
             }
             Some(Payload::Write(r)) => {

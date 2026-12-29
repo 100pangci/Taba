@@ -38,6 +38,14 @@ def cli(exe, cfg, env, work):
     for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
         cfg.write_text(json.dumps(dict(language=lang, theme=theme, terminal_theme=theme)))
         assert label in run('extract', '--help').stdout.decode()
+        error = run('test', 'missing.zip')
+        assert error.returncode and 'missing.zip' in error.stderr.decode()
+        assert ('Archive not found' if lang == 'en' else '找不到压缩包') in error.stderr.decode()
+        for command in ('list', 'test', 'create', 'extract', 'repair', 'jobs', 'batch', 'engines'):
+            help_text = run(command, '--help')
+            assert not help_text.returncode and b'--help' in help_text.stdout, command
+            if lang == 'en':
+                assert not re.search('[一-龥]', help_text.stdout.decode()), command
         docs = []
         for command, path in [('list', FIXTURE), ('test', FIXTURE), ('test', 'missing.zip')]:
             result = run(command, path, '--json')
@@ -51,7 +59,7 @@ def cli(exe, cfg, env, work):
         target.rename(work / lang)
         snapshots.append(docs)
     assert snapshots[0] == snapshots[1], 'JSON changed with language'
-    return ['help', 'list', 'test', 'missing', 'extract', 'exit_codes', 'sha256']
+    return ['help', 'diagnostic', 'list', 'test', 'missing', 'extract', 'exit_codes', 'sha256']
 
 
 def terminal(exe, cfg, root, work, output):
@@ -151,7 +159,23 @@ def terminal(exe, cfg, root, work, output):
             colors[name] = '80x24, 63x19, 104x31, termios'
         finally:
             t.close()
-    return dict(colors=colors, checks=['selection', 'context', 'form', 'F8', 'restart', 'sha256'])
+    original = cfg.read_bytes()
+    cfg.chmod(0o444)
+    cfg.parent.chmod(0o555)
+    t = ui.Terminal(work, 100, 28, env=env, root=root, prefix='readonly')
+    try:
+        t.wait_for(FIXTURE.name)
+        t.key('f12')
+        assert 'File' in t.capture('language', 'Session only')
+        t.key('f11')
+        t.capture('theme', 'Session only')
+        quit_clean(t)
+    finally:
+        cfg.parent.chmod(0o700)
+        cfg.chmod(0o600)
+        t.close()
+    assert cfg.read_bytes() == original
+    return dict(colors=colors, checks=['selection', 'context', 'form', 'F8', 'restart', 'sha256', 'read_only'])
 
 
 def main():

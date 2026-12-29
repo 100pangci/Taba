@@ -850,14 +850,9 @@ impl Ui {
         let eta = p
             .remaining
             .map(|d| {
-                format!(
-                    "{}{}s",
-                    if lang == Language::English {
-                        "~"
-                    } else {
-                        "约 "
-                    },
-                    d.as_secs().max(1)
+                lang.format(
+                    "task.estimated",
+                    &[("seconds", &d.as_secs().max(1).to_string())],
                 )
             })
             .unwrap_or_else(|| "–".into());

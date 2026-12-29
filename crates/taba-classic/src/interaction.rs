@@ -649,11 +649,6 @@ impl Ui {
         {
             self.refresh_batch();
         }
-        if let Some(d) = self.dialogs.last_mut()
-            && matches!(d.sheet, Sheet::Add { .. } | Sheet::Extract { .. })
-        {
-            d.wrap_lines(self.terminal)
-        }
         self.dirty = true;
     }
     fn submit_address(&mut self) {
@@ -1112,7 +1107,7 @@ impl Ui {
             d.top = d
                 .top
                 .saturating_add_signed(if k == "pageup" { -step } else { step })
-                .min(d.lines.len().saturating_sub(1));
+                .min(d.scroll_last());
             return;
         }
         // A batch destination is previewed live, so every edit has to rebuild
@@ -1132,6 +1127,7 @@ impl Ui {
         if matches!(k, "pageup" | "pagedown" | "home" | "end" | "up" | "down")
             && (directory || d.fields.is_empty())
         {
+            let last = d.scroll_last();
             let n = if directory || records {
                 &mut d.chosen
             } else {
@@ -1139,13 +1135,13 @@ impl Ui {
             };
             *n = match k {
                 "home" => 0,
-                "end" => d.lines.len().saturating_sub(1),
+                "end" => last,
                 "up" => n.saturating_sub(1),
                 "down" => *n + 1,
                 "pageup" => n.saturating_sub(self.dialog_page),
                 _ => *n + self.dialog_page,
             }
-            .min(d.lines.len().saturating_sub(1));
+            .min(last);
             if directory || records {
                 d.focus = 1;
             }
@@ -1475,13 +1471,10 @@ impl Ui {
                         d.chosen = d
                             .chosen
                             .saturating_add_signed(n as isize)
-                            .min(d.lines.len().saturating_sub(1));
+                            .min(d.scroll_last());
                         d.focus = 1;
                     } else {
-                        d.top = d
-                            .top
-                            .saturating_add_signed(n as isize)
-                            .min(d.lines.len().saturating_sub(1));
+                        d.top = d.top.saturating_add_signed(n as isize).min(d.scroll_last());
                     }
                     self.dirty = true;
                 }
@@ -1770,16 +1763,10 @@ impl Ui {
             Target::Page(n) => {
                 if let Some(d) = self.dialogs.last_mut() {
                     if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
-                        d.chosen = d
-                            .chosen
-                            .saturating_add_signed(n)
-                            .min(d.lines.len().saturating_sub(1));
+                        d.chosen = d.chosen.saturating_add_signed(n).min(d.scroll_last());
                         d.focus = 1;
                     } else {
-                        d.top = d
-                            .top
-                            .saturating_add_signed(n)
-                            .min(d.lines.len().saturating_sub(1));
+                        d.top = d.top.saturating_add_signed(n).min(d.scroll_last());
                     }
                 }
             }

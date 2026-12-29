@@ -392,6 +392,7 @@ pub struct Dialog {
     pub title: String,
     pub sheet: Sheet,
     pub lines: Vec<String>,
+    pub(crate) display_lines: usize,
     pub(crate) rar_pending: bool,
     pub fields: Vec<Field>,
     pub buttons: Vec<Button>,
@@ -415,21 +416,10 @@ impl Dialog {
         matches!(self.sheet, Sheet::History)
             || (matches!(self.sheet, Sheet::Tasks) && self.buttons.contains(&Button::Details))
     }
-    pub(crate) fn wrap_lines(&mut self, terminal: bool) {
-        let width = if terminal { 66 } else { 75 };
-        if !self.lines.iter().any(|line| line.width() > width) {
-            return;
-        }
-        self.lines = std::mem::take(&mut self.lines)
-            .into_iter()
-            .flat_map(|line| {
-                if line.width() > width {
-                    crate::actions::wrap(&line, width)
-                } else {
-                    vec![line]
-                }
-            })
-            .collect();
+    /// Scrolling is in rendered lines. Selection in history, task and folder
+    /// lists stays indexed by the original logical records.
+    pub(crate) fn scroll_last(&self) -> usize {
+        self.display_lines.max(self.lines.len()).saturating_sub(1)
     }
     pub fn new(sheet: Sheet, title: impl Into<String>, buttons: &[Button]) -> Self {
         Self {
@@ -438,6 +428,7 @@ impl Dialog {
             title: title.into(),
             sheet,
             lines: Vec::new(),
+            display_lines: 0,
             rar_pending: false,
             suggestion: None,
             repair_stamp: None,

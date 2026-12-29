@@ -588,16 +588,6 @@ impl Ui {
     }
     pub fn push(&mut self, mut d: Dialog) {
         self.conceal();
-        if !matches!(
-            d.sheet,
-            Sheet::Directory { .. }
-                | Sheet::Preview
-                | Sheet::Delete { .. }
-                | Sheet::Tasks
-                | Sheet::History
-        ) {
-            d.wrap_lines(self.terminal);
-        }
         self.capture = None;
         self.last_click = None;
         self.serial += 1;

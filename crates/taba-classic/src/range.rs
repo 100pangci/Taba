@@ -114,7 +114,6 @@ impl Ui {
                 Ok(v) => {
                     scopes[index].summary = Some(v);
                     self.refresh_mapping();
-                    self.dialogs.last_mut().unwrap().wrap_lines(self.terminal);
                 }
                 Err(e) => {
                     d.lines.truncate(2);

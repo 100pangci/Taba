@@ -68,11 +68,7 @@ fn main() -> ExitCode {
                 "Taba {}  ·  taba {}<list|test|extract|create> …  ·  taba --help",
                 taba_core::VERSION,
                 if cfg!(feature = "tui") {
-                    if taba_core::Language::cli() == taba_core::Language::English {
-                        "tui [PATH]  /  "
-                    } else {
-                        "tui [路径]  /  "
-                    }
+                    taba_core::Language::cli().text("usage.tui")
                 } else {
                     ""
                 }

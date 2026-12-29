@@ -1307,7 +1307,6 @@ impl Ui {
                 && let Some(line) = d.lines.last_mut()
             {
                 line.clone_from(&text);
-                d.wrap_lines(self.terminal);
             }
         }
     }
