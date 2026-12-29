@@ -25,7 +25,7 @@ def zstd(data):
 
 
 def cli(*args):
-    out = subprocess.run([exe, *args, '--json'], input=b'', capture_output=True, timeout=30)
+    out = subprocess.run([exe, *args, '--json'], input=b'', capture_output=True, timeout=180 if "--large" in sys.argv else 30)
     doc = json.loads(out.stdout)
     assert not out.returncode and not out.stderr and doc['status'] == 'ok', doc['error']
     return doc['data']
@@ -51,3 +51,27 @@ with tempfile.TemporaryDirectory(prefix='taba-tar-') as tmp:
             failures.append(suffix)
 if failures:
     raise SystemExit('失败：' + ', '.join(failures))
+
+
+if '--large' in sys.argv:
+    import time
+    with tempfile.TemporaryDirectory(prefix='taba-large-') as tmp:
+        root = Path(tmp)
+        path = root / '大 驱动.tar.gz'
+        block = bytes(1024 * 1024)
+        for length in (2**29 - 512, 2**29, 2**29 + 512, 2**30 + 512):
+            with gzip.open(path, 'wb', compresslevel=1) as out:
+                out.write(stream.getvalue())
+                remaining = length - stream.tell()
+                while remaining:
+                    count = min(remaining, len(block))
+                    out.write(block[:count])
+                    remaining -= count
+            start = time.monotonic()
+            assert {e['path'] for e in cli('list', path)['entries']} == set(files)
+            print(length, 'list_ms', round((time.monotonic() - start) * 1000))
+            chosen = list(files)[:2]
+            dest = root / str(length)
+            cli('extract', path, '--entry', chosen[0], '--entry', chosen[1], '--dest', dest)
+            assert {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob('*')
+                    if p.is_file()} == {n: files[n] for n in chosen}
