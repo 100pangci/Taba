@@ -14,6 +14,8 @@ RAR 能力由后台探测。检测期间仍可使用其他格式，修复项在�
 
 ## 使用
 
+- 在“选项”菜单或用 F11 切换主题、F12 切换语言。在“选项 → 设置”中可预览，Esc 取消预览。桌面与终端分别保存主题，语言共用。桌面内置 Microsoft Fluent UI System Icons，许可见包内 `third-party/FLUENT-ICONS.txt`。
+- Press F12 to switch languages, or open Options → Settings and select English. F11 cycles themes. In a terminal, use `m` to access the menus if your terminal intercepts function keys. CLI messages follow the language preference or the system locale. JSON fields and command names stay the same.
 - 列表用标记列或 Space 多选。右键或顶部“操作”展开命令，终端也可按 `m`。F2 添加，F6 解压，F7 测试，F8 查看任务。Tab 和 Shift+Tab 移动焦点，左右调选项，Esc 返回。密码框不要放入录屏。
 - 前台任务由窗口进程持有；关闭它不会转为后台。后台模式需在启动前选定。命令行用 `--background`，回执的 `data.job_id` 只代表已经接收。保留任务 ID，需要幂等重投时第一次就指定 `--request-id`，重投时保持来源及选项不变。
 - RAR 创建程序不随包提供。由用户按 RARLAB 许可独立安装对应架构的官方 RAR for Linux（https://www.rarlab.com/download.htm），检查 `./taba engines --json`。没有通过探测时不能新建 RAR，不影响 7-Zip 库读取已有档案。不得用改扩展名方式代替创建。RAR 不支持包内删除或更新。正式使用前先用合成样本试读、试解并核对哈希。
