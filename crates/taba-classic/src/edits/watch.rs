@@ -34,6 +34,25 @@ struct State {
     inspect: Option<Instant>,
     reported: Option<[u8; 32]>,
     unavailable: bool,
+    retry: Retry,
+    running: Option<u64>,
+    invalidated: bool,
+}
+
+#[derive(Default)]
+struct Retry {
+    until: Option<Instant>,
+    failures: u32,
+}
+impl Retry {
+    fn ready(&self, now: Instant) -> bool {
+        self.until.is_none_or(|t| now >= t)
+    }
+    fn failed(&mut self, now: Instant) -> bool {
+        self.until = Some(now + Duration::from_secs((1 << self.failures.min(5)).min(30)));
+        self.failures = self.failures.saturating_add(1);
+        self.failures == 3
+    }
 }
 
 impl Monitor {
@@ -110,10 +129,16 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
                     inspect: None,
                     reported: None,
                     unavailable: false,
+                    retry: Retry::default(),
+                    running: None,
+                    invalidated: false,
                 },
             );
         }
     }
+    let (completed, results) = mpsc::channel::<(String, u64, Result<edit::Snapshot>)>();
+    let mut serial = 0;
+    let mut active = 0;
     loop {
         c.check()?;
         match requests.recv_timeout(Duration::from_millis(175)) {
@@ -132,6 +157,9 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
                         inspect: None,
                         reported: None,
                         unavailable: false,
+                        retry: Retry::default(),
+                        running: None,
+                        invalidated: false,
                     },
                 );
             }
@@ -146,7 +174,8 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
             Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
         let notified = std::mem::take(&mut *dirty.lock().unwrap());
-        if notified.is_empty()
+        if active == 0
+            && notified.is_empty()
             && touched.elapsed() < Duration::from_secs(2)
             && copies.values().all(|s| s.inspect.is_none())
         {
@@ -158,7 +187,12 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
             // Watch the directory, since saving through a temporary name
             // invalidates a watch on the old inode. Polling is the fallback.
             let version = state.copy.file_stamp().ok();
-            if version != state.last || notified.contains(state.copy.directory()) {
+            let changed = version != state.last;
+            if changed {
+                state.retry = Retry::default();
+            }
+            if changed || (state.retry.failures == 0 && notified.contains(state.copy.directory())) {
+                state.invalidated = true;
                 state.last = version;
                 state.inspect = Some(Instant::now());
                 continue;
@@ -183,8 +217,42 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
                 }
                 continue;
             }
-            match state.copy.snapshot(c) {
+            if active >= 3 || state.running.is_some() || !state.retry.ready(Instant::now()) {
+                continue;
+            }
+            serial += 1;
+            active += 1;
+            state.running = Some(serial);
+            state.invalidated = false;
+            let copy = state.copy.clone();
+            let control = c.clone();
+            let done = completed.clone();
+            std::thread::spawn(move || {
+                let result = copy.snapshot(&control);
+                let _ = done.send((copy.id().to_owned(), serial, result));
+            });
+        }
+        for (id, ticket, result) in results.try_iter() {
+            active -= 1;
+            c.check()?;
+            let Some(state) = copies.get_mut(&id) else {
+                continue;
+            };
+            if state.running != Some(ticket) {
+                continue;
+            }
+            state.running = None;
+            if state.invalidated {
+                continue;
+            }
+            match result {
+                Err(error) => {
+                    if state.retry.failed(Instant::now()) {
+                        let _ = send.send(Notice::Problem(error));
+                    }
+                }
                 Ok(snapshot) if Some(&snapshot.version) == state.last.as_ref() => {
+                    state.retry = Retry::default();
                     state.unavailable = false;
                     state.inspect = None;
                     // A same-content replacement still invalidates the previous
@@ -207,4 +275,22 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
             }
         }
     }
+}
+
+#[test]
+fn persistent_snapshot_failure_is_bounded_under_noise() {
+    let start = Instant::now();
+    let mut retry = Retry::default();
+    let mut attempts = 0;
+    let mut warnings = 0;
+    for ms in (0..600_000).step_by(175) {
+        let now = start + Duration::from_millis(ms);
+        if retry.ready(now) {
+            attempts += 1;
+            warnings += usize::from(retry.failed(now));
+        }
+    }
+    assert!((23..=25).contains(&attempts));
+    assert_eq!(warnings, 1);
+    assert!(retry.ready(start + Duration::from_secs(630)));
 }

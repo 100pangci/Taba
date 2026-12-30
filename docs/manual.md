@@ -285,3 +285,9 @@ ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256
 在独立 KWin 会话中启动 `scripts/verify_handler.py 程序 输出目录 wayland`（或 `x11`）。脚本只在一次性配置中设置不可用的文本关联。默认打开与手动指定不支持的程序均不得调用该关联、改变源包或留下明文编辑副本。如果在副本建立后启动失败，按 Ctrl+E 可另存或明确放弃。
 
 使用同一套隔离桌面执行 `scripts/verify_editor_recovery.py 程序 输出目录 wayland conflict` 和 `rar-export`，另一后端为 `x11`。前者在 KWrite 保存后只终止本次 Taba，在编辑器中再次保存，重启后核对同名同时间外部替换、拒绝覆盖、另存和只读层清理。后者以真实 RAR 包含 ZIP，核对不提供写回、可另存且输入未变。两者均另开 CLI 验证活动浏览层保持有效。
+
+### 恢复列表和读取重试复验
+
+在 Linux 运行 `python3 -I scripts/verify_edit_quota.py target/debug/taba`。脚本使用临时状态目录，在 63 份时让两个进程争最后一个名额，再加入一条损坏记录。此时 `edit list --json` 返回 partial 和非零退出码，仍可按编号导出正常副本。64 份限制用于取出，已有记录超过上限时仍可检查。
+
+外部保存稳定后最多同时核验三份副本。连续读取失败时，每份分别等待 1、2、4、8、16 秒，之后每次等待 30 秒，第三次失败提示一次。可按 Ctrl+E 选择副本直接检查。`persistent_snapshot_failure_is_bounded_under_noise` 模拟十分钟的调度，不测实际磁盘吞吐量。
