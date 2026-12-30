@@ -457,3 +457,107 @@ pub(super) fn build(
     candidate.sync_all()?;
     Ok(())
 }
+
+/// Explicit decoders apply to this layer only. Keep the auto view available
+/// without nesting overrides or serializing a user preference into a manifest.
+pub const ZIP_ENCODINGS: [&str; 6] = ["auto", "utf-8", "gbk", "gb18030", "cp932", "cp437"];
+
+fn decode_name(raw: &[u8], choice: &str) -> Result<String> {
+    let invalid = || Error::option("zip.invalid_encoding");
+    let name = if choice == "cp437" {
+        const TABLE: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
+        raw.iter()
+            .map(|&b| {
+                if b < 128 {
+                    char::from(b)
+                } else {
+                    TABLE.chars().nth(usize::from(b - 128)).unwrap()
+                }
+            })
+            .collect::<String>()
+    } else {
+        let codec = match choice {
+            "utf-8" => encoding_rs::UTF_8,
+            "gbk" | "cp936" => encoding_rs::GBK,
+            "gb18030" => encoding_rs::GB18030,
+            "cp932" => encoding_rs::SHIFT_JIS,
+            _ => return Err(invalid()),
+        };
+        let decoded = codec
+            .decode_without_bom_handling_and_without_replacement(raw)
+            .ok_or_else(invalid)?;
+        let (encoded, _, errors) = codec.encode(&decoded);
+        if errors || encoded.as_ref() != raw {
+            return Err(invalid());
+        }
+        decoded.into_owned()
+    };
+    Ok(name.replace('\\', "/"))
+}
+
+impl Archive {
+    pub fn zip_encoding(&self) -> &'static str {
+        self.manual_names.as_ref().map_or("auto", |(name, _)| *name)
+    }
+    pub fn zip_names(
+        self: &std::sync::Arc<Self>,
+        choice: &str,
+        c: &Control,
+    ) -> Result<std::sync::Arc<Self>> {
+        self.check_source_with(c)?;
+        let original = self.manual_names.as_ref().map_or(self, |(_, a)| a);
+        if choice == "auto" {
+            return Ok(original.clone());
+        }
+        let choice = if choice == "cp936" { "gbk" } else { choice };
+        let choice = *ZIP_ENCODINGS
+            .iter()
+            .find(|&&s| s == choice)
+            .ok_or_else(|| Error::option("zip.invalid_encoding"))?;
+        let (parts, stamps) = original.sdk_parts();
+        if original.format != Format::Zip || parts.len() != 1 {
+            return Err(unsupported());
+        }
+        let mut file = open_snapshot(&parts[0], &stamps[0])?;
+        let mut result = (**original).clone();
+        let mut failure = None;
+        Directory::parse(&mut file, original, c, false, |i, raw| {
+            if failure.is_some() || raw.is_ascii() {
+                return;
+            }
+            let entry = &mut result.entries[i];
+            let raw = if entry.dir() {
+                raw.strip_suffix(b"/").unwrap_or(raw)
+            } else {
+                raw
+            };
+            match decode_name(raw, choice) {
+                Ok(name) if name != entry.path => {
+                    entry.path = name;
+                    result.protected = true;
+                    result.metadata_lock = true;
+                }
+                Err(e) => failure = Some(e),
+                _ => (),
+            }
+        })?;
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        extract::check_index(&result, Some(c))?;
+        result.check_source_with(c)?;
+        result.manual_names = Some((choice, original.clone()));
+        Ok(std::sync::Arc::new(result))
+    }
+}
+
+#[test]
+fn explicit_decoders_reject_loss_and_preserve_multibyte_trail_separators() {
+    assert_eq!(decode_name(b"\x82", "cp437").unwrap(), "é");
+    assert_eq!(decode_name(b"\xd6\xd0", "cp936").unwrap(), "中");
+    assert_eq!(decode_name(b"\x95\x5c", "cp932").unwrap(), "表");
+    assert_eq!(decode_name("文".as_bytes(), "utf-8").unwrap(), "文");
+    assert_eq!(decode_name(b"\x94\x39\xfc\x36", "gb18030").unwrap(), "😀");
+    assert!(decode_name(b"\x82", "utf-8").is_err());
+    assert!(decode_name(b"\x82", "cp932").is_err());
+}

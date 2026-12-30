@@ -245,6 +245,9 @@ pub enum EditTask {
 #[derive(Args)]
 pub struct Source {
     #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[arg(long, value_parser=["auto","utf-8","gbk","cp936","gb18030","cp932","cp437"], ignore_case=true, help=help_text("zip.encoding"))]
+    encoding: Option<String>,
+    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
     #[arg(long, help = help_text("cli.inner"))]
     inner: Vec<String>,
     #[arg(help = help_text("cli.source"))]
@@ -298,6 +301,12 @@ fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
         pass.as_ref().map(|s| s.as_str()),
         c,
     )?;
+    let archive = if let Some(name) = &source.encoding {
+        let a = std::sync::Arc::new(archive).zip_names(&name.to_ascii_lowercase(), c)?;
+        std::sync::Arc::unwrap_or_clone(a)
+    } else {
+        archive
+    };
     Ok((archive, pass))
 }
 // Keep the archive in its native form. A 100k item list should occupy one

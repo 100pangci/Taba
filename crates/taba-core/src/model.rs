@@ -647,6 +647,8 @@ impl IndexBudget {
 #[derive(Clone, Debug, Serialize)]
 pub struct Archive {
     #[serde(skip)]
+    pub(crate) manual_names: Option<(&'static str, std::sync::Arc<Archive>)>,
+    #[serde(skip)]
     pub(crate) backing: Option<std::sync::Arc<crate::compound::Backing>>,
     #[serde(skip)]
     pub(crate) parent: Option<std::sync::Arc<Archive>>,

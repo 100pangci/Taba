@@ -420,6 +420,7 @@ pub(crate) fn list_parts(
     )?
     .id;
     let mut arc = Archive {
+        manual_names: None,
         backing: None,
         parent: None,
         chain: Vec::new(),

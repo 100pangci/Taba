@@ -1675,3 +1675,37 @@ fn cleanup_rechecks_open_files_backups_new_saves_and_source() {
     assert!(stale.clean(c).is_err());
     assert_eq!(fs::read(other.path()).unwrap(), b"new");
 }
+
+#[test]
+fn manual_zip_mapping_is_scoped_and_preserves_member_identity() {
+    let root = sandbox();
+    let archive = root.path().join("manual.zip");
+    let input = root.path().join("other.txt");
+    fs::write(&input, "text").unwrap();
+    let c = &Control::default();
+    create(&archive, &[input], &CreateOptions::default(), c).unwrap();
+    let mut bytes = legacy_zip_fixture(&archive);
+    for i in 0..bytes.len() - 8 {
+        if &bytes[i..i + 9] == b"\x82ther.txt" {
+            bytes[i..i + 2].copy_from_slice(b"\xd6\xd0")
+        }
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let original = std::sync::Arc::new(list(&archive, None, c).unwrap());
+    let decoded = original.zip_names("gbk", c).unwrap();
+    assert_eq!(decoded.entries[0].path, "中her.txt");
+    assert_eq!(decoded.entries[0].raw_path, original.entries[0].raw_path);
+    assert_eq!(
+        preview_entry(&decoded, "中her.txt", None, c).unwrap().text,
+        "text"
+    );
+    let other = decoded.zip_names("cp437", c).unwrap();
+    assert_eq!(other.entries[0].path, "╓╨her.txt");
+    assert!(other.delete_block().is_some() || decoded.delete_block().is_some());
+    assert!(original.zip_names("utf-8", c).is_err());
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        &other.zip_names("auto", c).unwrap()
+    ));
+    assert_eq!(fs::read(archive).unwrap(), bytes);
+}

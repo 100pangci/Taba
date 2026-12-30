@@ -336,7 +336,7 @@ impl Catalog {
             c,
         )
     }
-    fn from_archive(a: Arc<Archive>, c: &Control) -> Result<Arc<Self>> {
+    pub fn from_archive(a: Arc<Archive>, c: &Control) -> Result<Arc<Self>> {
         let mut cat = Self {
             source: a.path.clone(),
             ..Self::default()
@@ -771,6 +771,16 @@ impl Browser {
             .get(&(place.source.clone(), place.chain.clone()))
             .copied()
             .unwrap_or(fallback)
+    }
+    pub fn install_decoded(&mut self, view: View) {
+        self.install(view, Travel::Refresh, None);
+        self.pos = Position {
+            cursor: usize::from(self.count() > 0),
+            ..Default::default()
+        };
+        self.memory
+            .retain(|loc, _| loc.place.source != self.view.location.place.source);
+        self.selection_revision += 1;
     }
     pub fn install(&mut self, view: View, travel: Travel, locate: Option<String>) {
         let old = self.view.location.clone();
