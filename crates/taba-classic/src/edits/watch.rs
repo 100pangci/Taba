@@ -37,6 +37,7 @@ struct State {
     retry: Retry,
     running: Option<u64>,
     invalidated: bool,
+    follow_up: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +46,11 @@ struct Retry {
     failures: u32,
 }
 impl Retry {
+    // Same-stamp notifications need only one check. Never move an already
+    // scheduled deadline or invalidate a failing read on noise alone.
+    fn schedule(&self, changed: bool, notified: bool, pending: bool) -> bool {
+        changed || (notified && !pending && self.failures == 0)
+    }
     fn ready(&self, now: Instant) -> bool {
         self.until.is_none_or(|t| now >= t)
     }
@@ -132,6 +138,7 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
                     retry: Retry::default(),
                     running: None,
                     invalidated: false,
+                    follow_up: false,
                 },
             );
         }
@@ -160,6 +167,7 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
                         retry: Retry::default(),
                         running: None,
                         invalidated: false,
+                        follow_up: false,
                     },
                 );
             }
@@ -191,7 +199,14 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
             if changed {
                 state.retry = Retry::default();
             }
-            if changed || (state.retry.failures == 0 && notified.contains(state.copy.directory())) {
+            let notified = notified.contains(state.copy.directory());
+            if notified && state.running.is_some() {
+                state.follow_up = true;
+            }
+            if state
+                .retry
+                .schedule(changed, notified, state.inspect.is_some())
+            {
                 state.invalidated = true;
                 state.last = version;
                 state.inspect = Some(Instant::now());
@@ -224,6 +239,7 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
             active += 1;
             state.running = Some(serial);
             state.invalidated = false;
+            state.follow_up = false;
             let copy = state.copy.clone();
             let control = c.clone();
             let done = completed.clone();
@@ -253,6 +269,10 @@ fn run(requests: &mpsc::Receiver<Request>, send: &mpsc::Sender<Notice>, c: &Cont
                 }
                 Ok(snapshot) if Some(&snapshot.version) == state.last.as_ref() => {
                     state.retry = Retry::default();
+                    if state.follow_up && snapshot.version.changed.is_none() {
+                        state.inspect = Some(Instant::now());
+                        continue;
+                    }
                     state.unavailable = false;
                     state.inspect = None;
                     // A same-content replacement still invalidates the previous
@@ -293,4 +313,32 @@ fn persistent_snapshot_failure_is_bounded_under_noise() {
     assert!((23..=25).contains(&attempts));
     assert_eq!(warnings, 1);
     assert!(retry.ready(start + Duration::from_secs(630)));
+}
+
+#[test]
+fn noise_cannot_postpone_first_read_or_bypass_failed_read_delay() {
+    let start = Instant::now();
+    let mut retry = Retry::default();
+    let mut pending = false;
+    let mut reads = 0;
+    let mut warnings = 0;
+    let mut scheduled = start;
+    for ms in (0..600_000).step_by(175) {
+        let now = start + Duration::from_millis(ms);
+        if retry.schedule(false, true, pending) {
+            pending = true;
+            scheduled = now
+        }
+        if pending
+            && now.duration_since(scheduled) >= Duration::from_millis(600)
+            && retry.ready(now)
+        {
+            reads += 1;
+            warnings += usize::from(retry.failed(now));
+        }
+    }
+    assert!((23..=25).contains(&reads));
+    assert_eq!(warnings, 1);
+    assert!(retry.schedule(true, false, true));
+    assert!(!Retry::default().schedule(false, false, false));
 }
