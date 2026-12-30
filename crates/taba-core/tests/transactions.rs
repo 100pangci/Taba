@@ -1629,3 +1629,49 @@ fn explicit_member_policies_preserve_path_guards_and_cancellation() {
     );
     assert!(!req.dest.exists());
 }
+
+#[test]
+fn cleanup_rechecks_open_files_backups_new_saves_and_source() {
+    let dir = sandbox();
+    let archive = dir.path().join("small.zip");
+    let input = dir.path().join("sample.txt");
+    fs::write(&input, "x").unwrap();
+    create(
+        &archive,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    let store = edit::Store::open(&dir.path().join("edits")).unwrap();
+    let checkout = || store.checkout(&a, "sample.txt", None, &Control::default());
+    let first = checkout().unwrap();
+
+    let c = &Control::default();
+    let snap = first.snapshot(c).unwrap();
+    snap.cleanup_candidate(c).unwrap();
+    let handle = File::open(first.path()).unwrap();
+    assert!(snap.clean(c).is_err());
+    drop(handle);
+    let extra = first.directory().join("backup");
+    fs::write(&extra, "backup").unwrap();
+    assert!(snap.clean(c).is_err());
+    fs::remove_file(extra).unwrap();
+    fs::write(first.path(), "new").unwrap();
+    assert!(snap.clean(c).is_err());
+    let pending = first.snapshot(c).unwrap();
+    assert!(pending.clean(c).is_err());
+    let updated = pending.apply(c).unwrap();
+    let clean = updated.snapshot(c).unwrap();
+    assert!(clean.written());
+    clean.clean(c).unwrap();
+    assert!(clean.clean(c).is_err());
+    let other = store
+        .checkout(&list(&archive, None, c).unwrap(), "sample.txt", None, c)
+        .unwrap();
+    let stale = other.snapshot(c).unwrap();
+    fs::remove_file(&archive).unwrap();
+    assert!(stale.clean(c).is_err());
+    assert_eq!(fs::read(other.path()).unwrap(), b"new");
+}

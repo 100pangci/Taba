@@ -82,6 +82,8 @@ struct Record {
     read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encrypted_source: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<bool>,
 }
 #[derive(Clone, Debug)]
 pub struct Copy {
@@ -318,6 +320,7 @@ impl Store {
             },
             baseline,
             read_only,
+            written: None,
             encrypted_source: (e.encrypted || protected_chain(a)).then_some(true),
         };
         c.check()?;
@@ -469,7 +472,7 @@ impl Snapshot {
         let history = continuity::Continuity::lock(&copy, c)?;
         let place = copy.location();
         let source = &place.source;
-        let (a, verified_digest) = history.resolve(&copy, c)?;
+        let (a, verified_digest) = history.resolve(&copy, false, c)?;
         if !self.modified() {
             return Ok(copy);
         }
@@ -513,6 +516,7 @@ impl Snapshot {
             copy.record.original = version;
             copy.record.archive_hash = digest;
             copy.record.baseline = self.digest;
+            copy.record.written = Some(true);
             copy.revision = save(&copy.folder.join(MANIFEST), &copy.record, &copy.revision)?;
             Ok(())
         })();
@@ -544,18 +548,89 @@ impl Snapshot {
     /// Only explicit discard may remove an edited copy. Never recurse through
     /// unknown editor backup/lock files or follow a replacement symlink.
     pub fn discard(&self, c: &Control) -> Result<()> {
+        self.remove(false, c)
+    }
+
+    pub fn written(&self) -> bool {
+        self.copy.record.written == Some(true)
+    }
+
+    fn verified_source(&self, c: &Control) -> Result<continuity::Continuity> {
+        if !self.copy.writable() {
+            return Err(Error::msg(Code::ReadOnly, "edit.readonly"));
+        }
+        let history = continuity::Continuity::lock(&self.copy, c)?;
+        let (archive, _) = history.resolve(&self.copy, true, c)?;
+        archive.writable(c)?;
+        Ok(history)
+    }
+
+    pub fn cleanup_candidate(&self, c: &Control) -> Result<()> {
+        let copy = &self.copy;
+        let _guard = copy.check()?;
+        let lease = lock_sidecar(&copy.folder.join(MANIFEST), c)?;
+        let lock_id = file_identity(&lease, &copy.folder.join("record.json.lock"))?;
+        self.verify_discard(lock_id, c)?;
+        let _history = self.verified_source(c)?;
+        if self.modified() {
+            return Err(Error::msg(Code::Conflict, "edit.detected"));
+        }
+        self.idle()?;
+        Ok(())
+    }
+
+    fn idle(&self) -> Result<()> {
+        if self.modified()
+            || self.version.readonly
+            || self.version.changed.is_none()
+            || self.version.modified.is_none()
+        {
+            return Err(changed());
+        }
+        #[cfg(target_os = "linux")]
+        FileLease::idle(&self.copy.path(), &self.version)?.check()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(self.copy.path())
+                .map_err(|_| Error::msg(Code::Conflict, "edit.writer"))?;
+        }
+        Ok(())
+    }
+
+    /// Requires explicit user confirmation that all selected editors are closed.
+    pub fn clean(&self, c: &Control) -> Result<()> {
+        self.remove(true, c)
+    }
+
+    fn remove(&self, batch: bool, c: &Control) -> Result<()> {
         let copy = &self.copy;
         let guard = copy.check()?;
         let lease = lock_sidecar(&copy.folder.join(MANIFEST), c)?;
         let lock_id = file_identity(&lease, &copy.folder.join("record.json.lock"))?;
         self.verify_discard(lock_id, c)?;
-        c.commit()?;
+        let _history = if batch {
+            self.idle()?;
+            let history = self.verified_source(c)?;
+            c.check()?;
+            Some(history)
+        } else {
+            c.commit()?;
+            None
+        };
         #[cfg(target_os = "linux")]
-        let retired = self.retire(&guard, lock_id, c)?;
+        let retired = self.retire(&guard, lock_id, batch, c)?;
         #[cfg(target_os = "linux")]
         let copy = &retired;
-        #[cfg(not(target_os = "linux"))]
-        if !remove_verified(&copy.path(), self.version.id, false) {
+        #[cfg(windows)]
+        if !crate::stage::remove_document(&copy.path(), &self.version, batch) {
+            return Err(bad());
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        if batch || !remove_verified(&copy.path(), self.version.id, false) {
             return Err(bad());
         }
         if !remove_verified(&copy.folder.join(MANIFEST), copy.revision.id, false) {
@@ -572,15 +647,25 @@ impl Snapshot {
     }
 
     #[cfg(target_os = "linux")]
-    fn retire(&self, guard: &DirGuard, lock_id: u128, c: &Control) -> Result<Copy> {
+    fn retire(&self, guard: &DirGuard, lock_id: u128, batch: bool, c: &Control) -> Result<Copy> {
         isolate_private(&self.copy.folder, guard, |other| {
             let mut isolated = self.clone();
             isolated.copy.folder = other.to_owned();
             // A process which still has the old document open for writing
             // must be able to finish. A read lease also covers in-place saves.
             let doc = isolated.copy.path();
-            let reader = FileLease::readers_only(&doc, &self.version)?;
-            isolated.verify_discard(lock_id, c)?;
+            let reader = if batch {
+                isolated.verify_discard(lock_id, c)?;
+                let exclusive = FileLease::idle(&doc, &self.version)?;
+                if isolated.copy.file_stamp()? != self.version {
+                    return Err(changed());
+                }
+                exclusive
+            } else {
+                let reader = FileLease::readers_only(&doc, &self.version)?;
+                isolated.verify_discard(lock_id, c)?;
+                reader
+            };
             guard.verify(other)?;
             reader.check()?;
             if !remove_verified(&doc, self.version.id, false) {

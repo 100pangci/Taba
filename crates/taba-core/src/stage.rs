@@ -535,27 +535,40 @@ fn remove_staged_file(path: &Path, record: &Member) -> bool {
 
 #[cfg(windows)]
 fn remove_staged_file(path: &Path, record: &Member) -> bool {
-    remove_windows(path, record.id, false, Some(record))
+    remove_windows(path, record.id, false, Some(record), None, false)
 }
 
 #[cfg(windows)]
 pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
-    remove_windows(path, expected, dir, None)
+    remove_windows(path, expected, dir, None, None, false)
 }
 
 #[cfg(windows)]
-fn remove_windows(path: &Path, expected: u128, dir: bool, stage: Option<&Member>) -> bool {
+pub(crate) fn remove_document(path: &Path, version: &crate::Stamp, exclusive: bool) -> bool {
+    remove_windows(path, version.id, false, None, Some(version), exclusive)
+}
+
+#[cfg(windows)]
+fn remove_windows(
+    path: &Path,
+    expected: u128,
+    dir: bool,
+    stage: Option<&Member>,
+    version: Option<&crate::Stamp>,
+    exclusive: bool,
+) -> bool {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let Ok(file) = File::options()
         .access_mode(FILE_READ_ATTRIBUTES | DELETE)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(if exclusive { 0 } else { FILE_SHARE_READ })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
     else {
         return false;
     };
-    if file_identity(&file, path).ok() != Some(expected)
+    if version.is_some_and(|v| crate::stamp(path).as_ref().ok() != Some(v))
+        || file_identity(&file, path).ok() != Some(expected)
         || file
             .metadata()
             .ok()

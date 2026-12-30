@@ -81,7 +81,12 @@ impl Continuity {
         Ok(found)
     }
 
-    pub(super) fn resolve(&self, copy: &Copy, c: &Control) -> Result<(Archive, [u8; 32])> {
+    pub(super) fn resolve(
+        &self,
+        copy: &Copy,
+        verify: bool,
+        c: &Control,
+    ) -> Result<(Archive, [u8; 32])> {
         let r = &copy.record;
         let proof = self.proof(copy)?;
         let (version, digest) =
@@ -94,11 +99,10 @@ impl Continuity {
             return Err(changed());
         }
         let e = a.member(&r.member.path, c)?;
-        if proof.is_none() {
-            if a.chain != r.chain || e.index != r.member.index {
-                return Err(changed());
-            }
-        } else {
+        if proof.is_none() && (a.chain != r.chain || e.index != r.member.index) {
+            return Err(changed());
+        }
+        if proof.is_some() || verify {
             // Every intervening update verified retained bytes and metadata
             // at each layer. Independently bind the newly resolved leaf to
             // the plaintext baseline, including entries without a CRC.
