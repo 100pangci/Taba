@@ -8,15 +8,15 @@ use std::{
 #[derive(Clone, Copy)]
 pub struct Signals {
     pub interactive: bool,
-    private_console: bool,
+    desktop_launch: bool,
     gui: bool,
     tui: bool,
 }
 impl Signals {
-    pub fn collect() -> Self {
+    pub fn collect(_bare: bool) -> Self {
         let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
         #[cfg(windows)]
-        let private_console = interactive
+        let desktop_launch = interactive
             && io::stderr().is_terminal()
             && std::env::var_os("SSH_CONNECTION").is_none()
             && {
@@ -31,15 +31,54 @@ impl Signals {
                         && !GetConsoleWindow().is_null()
                 }
             };
-        #[cfg(not(windows))]
-        let private_console = false;
+        #[cfg(target_os = "linux")]
+        let desktop_launch = _bare
+            && cfg!(feature = "gui")
+            && !io::stdin().is_terminal()
+            && !io::stdout().is_terminal()
+            && !io::stderr().is_terminal()
+            && linux_desktop_launch();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let desktop_launch = false;
         Self {
             interactive,
-            private_console,
+            desktop_launch,
             gui: cfg!(feature = "gui"),
             tui: cfg!(feature = "tui"),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn has_display() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_desktop_launch() -> bool {
+    use std::os::unix::{fs::FileTypeExt, process::parent_id};
+    if !has_display()
+        || ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+    {
+        return false;
+    }
+    // Dolphin can exec a bare ELF without an activation token on Xwayland.
+    if std::fs::read_link(format!("/proc/{}/exe", parent_id()))
+        .is_ok_and(|path| path.file_name().is_some_and(|name| name == "dolphin"))
+    {
+        return true;
+    }
+    // Launchers may delegate to the session manager. A token inherited by
+    // a script must not turn its captured stdout or output file into a GUI.
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+        && std::fs::metadata("/proc/self/fd/1")
+            .is_ok_and(|m| m.file_type().is_char_device() || m.file_type().is_socket())
 }
 #[derive(Debug, PartialEq)]
 pub enum Route {
@@ -67,7 +106,7 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
     {
         return Route::Cli;
     }
-    let gui = first == Some("--gui") || (!explicit && signals.gui && signals.private_console);
+    let gui = first == Some("--gui") || (!explicit && signals.gui && signals.desktop_launch);
     if gui {
         if !signals.gui {
             return Route::Error("usage.nogui");
@@ -97,16 +136,13 @@ pub fn desktop(path: Option<PathBuf>, _signals: Signals) -> ExitCode {
     #[cfg(feature = "gui")]
     {
         #[cfg(windows)]
-        if _signals.private_console {
+        if _signals.desktop_launch {
             unsafe {
                 windows_sys::Win32::System::Console::FreeConsole();
             }
         }
         #[cfg(target_os = "linux")]
-        if !["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
-        {
+        if !has_display() {
             eprintln!("{}", taba_core::Language::cli().text("cli.nodisplay"));
             return ExitCode::FAILURE;
         }
@@ -125,7 +161,7 @@ mod tests {
     use super::*;
     const TTY: Signals = Signals {
         interactive: true,
-        private_console: false,
+        desktop_launch: false,
         gui: true,
         tui: true,
     };
@@ -139,7 +175,7 @@ mod tests {
             ..TTY
         };
         let desktop = Signals {
-            private_console: true,
+            desktop_launch: true,
             ..TTY
         };
         assert_eq!(decide(&[], pipe), Route::Usage);

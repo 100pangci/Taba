@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         .skip(1)
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
-    let signals = launch::Signals::collect();
+    let signals = launch::Signals::collect(args.len() == 1);
     match launch::route(&args[1..], signals) {
         launch::Route::Gui(path) => return launch::desktop(path, signals),
         launch::Route::Error(message) => {

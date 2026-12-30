@@ -63,6 +63,17 @@ def main():
             return result
         bare = run()
         assert bare.returncode == 0 and b'--help' in bare.stdout and not bare.stderr
+        # A desktop token can leak into a terminal or a script's environment.
+        # Capturing stdout must still print usage, even with a display set.
+        marked = dict(env, DISPLAY=':65534', XDG_ACTIVATION_TOKEN='synthetic')
+        captured = subprocess.run([exe], cwd=root, env=marked, input=b'',
+                                  capture_output=True, timeout=8)
+        assert captured.returncode == 0 and captured.stdout == bare.stdout and not captured.stderr
+        # An SSH session can have a forwarded display and no TTY.
+        remote = subprocess.run([exe], cwd=root, env=dict(marked, SSH_CONNECTION='synthetic'),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=8)
+        assert remote.returncode == 0 and not remote.stderr
         for args in [('--tui',), ('--gui',), ('--gui', '--tui'), ('--tui', '--gui'), ('--unknown',)]:
             error = run(*args)
             assert error.returncode and error.stderr and not error.stdout, args

@@ -2,7 +2,7 @@
 
 Linux 完整包由 `scripts/build-linux.sh` 生成。用 `TABA_TEST_PYTHON=target/p2/pty-env/bin/python scripts/verify-linux.sh --phase26 --suite all --out "$(mktemp -d target/验收.XXXXXXXX)"` 复验，需 pyte、python-xlib、Xwayland、ImageMagick、Tesseract（eng、chi_sim）、7z、系统 rar 和回环 SSH。单格加 `--package full --route gui-keys --scenario 9`，未测项不计通过。
 
-解开后保留 `engine/7z.so` 与程序的相对位置。交互式终端中运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径`；完整包的桌面用 `./taba --gui -- /路径`。全屏终端需要真实 TTY，建议至少 80×24，中文等宽字体。同一个程序支持 GUI、TUI 和 CLI。无显示会话可运行 TUI 或 CLI，仍需安装 XCB、xkbcommon 和 xkbcommon-x11 运行库。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
+解开后保留 `engine/7z.so` 与程序的相对位置。完整包在 KDE Dolphin 中双击 `taba` 即可打开桌面。如有执行确认，请选「启动」。也可在终端运行 `./taba --gui` 或 `./taba --gui -- /路径`。交互式终端中运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径` 进入全屏终端。全屏终端需要真实 TTY，建议至少 80×24，中文等宽字体。同一个程序支持 GUI、TUI 和 CLI。无显示会话可运行 TUI 或 CLI，仍需安装 XCB、xkbcommon 和 xkbcommon-x11 运行库。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
 
 系统 `rar` 不限版本、摘要或 CPU 名。使用顺序：`TABA_RAR`、设置中的绝对路径、安全 PATH、标准安装目录。指定错误时不静默回退；移除环境变量或清空引擎路径、保存并重开设置复检。安装路径、链接链和程序须归 root 所有，普通目录及程序不得允许组或其他用户写入。不从当前目录运行编码器。`engines --json` 的 `rar.available` 表示小样创建、测试和独立读回成功；兼容字段 `official:false` 表示没有验证发行签名，不表示程序一定非官方。`engines` 的 `seven_zip.read` 和 `seven_zip.create` 由随包动态库的实际格式接口探测得出。官方编码程序独立探测。多源 RAR 按各根名称保留层级，重名时需先消歧。暂存盘需要同时容纳来源快照与完整卷组（含恢复记录），可在高级选项更改缓存目录。任务意外中断可能留下未加密来源快照，请在确认身份后清理。跨盘缓存先完成整套卷，再逐卷校验转存，需为两份卷组预留空间。首卷最后发布，多文件交付可能部分完成。请勿在任务运行时移动工作目录或替换其父目录。
 

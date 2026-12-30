@@ -81,6 +81,10 @@ done
 
 ```sh
 status=0
+for backend in wayland xwayland; do
+    bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+        "$exe" "$lab/$backend-double-click" "$backend" double-click || status=1
+done
 for backend in wayland xwayland x11 xwayland-native native-xwayland; do
     for action in drag-open drag-out drag-fast cancel cancel-copy clipboard many incr clipboard-incr create-zip create-7z; do
         bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \

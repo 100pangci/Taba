@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import time
 import zipfile
@@ -579,8 +580,36 @@ def driver_delivery():
     print('verified driver paste, return positions and all hashes', sorted(expected.values()), flush=True)
     take_over()
 
+def double_click_program():
+    # Start only Dolphin. Passing --gui or starting Taba from the test
+    # driver would bypass the launch decision this case has to exercise.
+    assert t.backend in ('wayland', 'xwayland')
+    shutil.copy2(t.exe, t.work / 'taba')
+    manager = t.spawn(['dolphin', '--new-window', str(t.work)], sink=t.trace,
+                      env=dict(t.env, TABA_UI_PROBE='1'))
+    time.sleep(2.3)
+    assert manager.poll() is None
+    t.click(1255, 170, 2)
+    time.sleep(.9)
+    t.click(1618, 862)  # Dolphin's Launch confirmation in the private profile.
+
+    def events():
+        return t.trace.read_text(errors='replace')
+
+    lab.wait(lambda: 'TABA_UI frame active=true loading=false' in events(),
+             'Dolphin opened the Taba window', timeout=15)
+    before = events().count('TABA_UI key')
+    t.key('F9')
+    lab.wait(lambda: events().count('TABA_UI key') > before, 'Taba received F9')
+    t.key('Escape', 'Alt_L+F4')
+    print(json.dumps(dict(backend=t.backend, operation='double-click', ready=True)))
+
+
 with lab.Desktop(*sys.argv[1:4]) as t:
     case = sys.argv[4]
+    if case == 'double-click':
+        double_click_program()
+        sys.exit(0)
     recipient = t.home / 'to'
     recipient.mkdir()
     if case == 'stalled':

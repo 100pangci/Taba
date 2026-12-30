@@ -1,6 +1,6 @@
 # Taba · Linux 与 Windows 压缩管理器
 
-Linux x86_64 本地开发版：解包后在所在目录运行 `./taba --gui -- .`（完整包桌面）、`./taba`（全屏终端）或 `./taba engines --json`（脚本）。不需要先启动桌面。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。
+Linux x86_64 完整包解压后，在 Dolphin 中双击 `taba`，如有提示请选择「启动」。在终端中运行 `./taba --gui -- .` 打开桌面，`./taba` 进入全屏终端，`./taba engines --json` 供脚本使用。终端支持 `m` 菜单和右键，F2 添加、F6 解压、F7 测试、F8 任务。官方 `rar` 需独立安装，不随包分发。用 `./taba engines --json` 复检系统安装，按实际兼容性而非固定版本启用。
 
 [Linux 操作与部署](docs/linux.md) · [外观、语言与图标](docs/appearance.md) · [构建与复验](docs/manual.md)
 
@@ -17,7 +17,7 @@ Windows x64 完整包使用 `taba.exe`，Linux x86_64 完整包使用 `taba`。�
 ./taba repair "损坏.rar" --output "修复副本.rar" --json
 ```
 
-Windows PowerShell 将 `./taba` 换成 `.\taba.exe`。Windows 目前采用控制台子系统，优先保留终端等待、输入和退出码。独占控制台会尝试分离，Explorer 闪窗和 ConPTY 判定仍待实机确认。Linux 无终端且无显式标记时显示用法，桌面快捷方式请明确传 `--gui`。使用 `--` 区分路径和同名命令。
+Windows PowerShell 将 `./taba` 换成 `.\taba.exe`。Windows 目前采用控制台子系统，优先保留终端等待、输入和退出码。独占控制台会尝试分离，Explorer 闪窗和 ConPTY 判定仍待实机确认。Linux 无终端且未识别到桌面启动时显示用法，桌面快捷方式请明确传 `--gui`。使用 `--` 区分路径和同名命令。
 
 ### 用户级打开方式和升级
 
