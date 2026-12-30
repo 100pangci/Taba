@@ -261,7 +261,6 @@ fn noise(path: &Path) {
 }
 fn pause_and_observe(control: &Control, stage: &str, resume: bool) {
     wait(control, |p| p.stage == stage && p.bytes >= 131072);
-    control.pause();
     let before = wait(control, |p| p.phase == Phase::Paused);
     thread::sleep(Duration::from_millis(160));
     let after = control.snapshot();
@@ -288,6 +287,7 @@ fn real_backend_work_stops_and_resumes_or_cancels() {
     noise(&source);
     for resume in [false, true] {
         let c = Control::default();
+        c.pause_at_bytes("压缩", 131072);
         let w = c.clone();
         let p = path.clone();
         let src = source.clone();
@@ -320,6 +320,7 @@ fn real_backend_work_stops_and_resumes_or_cancels() {
     let dest = dir.path().join("out");
     for resume in [false, true] {
         let c = Control::default();
+        c.pause_at_bytes("测试压缩包", 131072);
         let w = c.clone();
         let arc = a.clone();
         let job = thread::spawn(move || test(&arc, None, &w));
@@ -331,6 +332,7 @@ fn real_backend_work_stops_and_resumes_or_cancels() {
             assert_eq!(res.unwrap_err().code, Code::Cancelled);
         }
         let c = Control::default();
+        c.pause_at_bytes("解压并校验", 131072);
         let w = c.clone();
         let arc = a.clone();
         let req = ExtractRequest {

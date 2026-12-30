@@ -109,6 +109,7 @@ struct State {
     paused: Duration,
     stop: Option<Instant>,
     answer: Option<(Conflict, bool)>,
+    pause_at: Option<(&'static str, u64)>,
     cancel_flag: Option<&'static AtomicBool>,
 }
 impl State {
@@ -167,6 +168,7 @@ impl Default for Control {
                 paused: Duration::ZERO,
                 stop: None,
                 answer: None,
+                pause_at: None,
                 cancel_flag: None,
             }),
             Condvar::new(),
@@ -204,6 +206,11 @@ impl Control {
             }
         }
         p
+    }
+    /// Arm a one-shot pause before dispatch, so even a fast worker cannot
+    /// pass the requested progress boundary between two snapshots.
+    pub fn pause_at_bytes(&self, stage: &'static str, bytes: u64) {
+        self.lock().pause_at = Some((stage, bytes));
     }
     pub fn pause(&self) {
         let mut s = self.lock();
@@ -290,7 +297,18 @@ impl Control {
         Ok(s)
     }
     pub fn update(&self, change: impl FnOnce(&mut Progress)) -> Result<()> {
-        change(&mut self.checkpoint()?.p);
+        let mut s = self.checkpoint()?;
+        change(&mut s.p);
+        if s.p.phase == Phase::Running
+            && let Some((stage, bytes)) = s.pause_at
+            && s.p.stage == stage
+            && s.p.bytes >= bytes
+        {
+            s.pause_at = None;
+            s.change(Phase::Pausing);
+            drop(s);
+            self.check()?;
+        }
         Ok(())
     }
     /// Record progress without taking a pause checkpoint.

@@ -710,6 +710,24 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn expired_offer_waits_for_an_active_reader_or_writer() {
+        // Parallel tests spawning children can inherit every open descriptor
+        // between fork and exec, including those marked CLOEXEC. Isolate the
+        // assertion that the last close permits immediate exclusive leasing.
+        const CHILD: &str = "TABA_ISOLATED_OFFER_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let name = std::thread::current().name().unwrap().to_owned();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
         let temp = setup();
         let root = temp.path().join("cache");
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/打印机驱动.zip");
@@ -730,7 +748,10 @@ mod tests {
             drop(set);
             assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap().0, 1);
             assert!(names.iter().all(|p| p.is_file()));
+            let inherited = open.try_clone().unwrap();
             drop(open);
+            assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap().0, 1);
+            drop(inherited);
             assert_eq!(inventory(&root, Duration::ZERO, &c).unwrap(), (0, 0));
             assert!(names.iter().all(|p| !p.exists()));
         }
