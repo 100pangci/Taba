@@ -55,6 +55,7 @@ struct State {
     events: mpsc::Sender<Event>,
     tx: mpsc::Sender<Reader>,
     rx: mpsc::Receiver<Reader>,
+    session: Arc<()>,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 struct Offer {
@@ -136,6 +137,7 @@ impl Wayland {
             events,
             tx,
             rx,
+            session: Arc::new(()),
             workers: Vec::new(),
         };
         let _ = connection.flush();
@@ -226,6 +228,7 @@ impl Driver for Wayland {
 impl Drop for Wayland {
     fn drop(&mut self) {
         let s = &mut self.state;
+        s.session = Arc::new(());
         s.drag = None;
         s.clipboard = None;
         s.selected = None;
@@ -278,6 +281,14 @@ impl State {
                 return Err(stale());
             }
             _ => (),
+        }
+        // A soft quota can shrink *new* pipes to two pages. Fail before
+        // replacing the selection, without waiting on the UI thread. The
+        // actual receiver's descriptor still needs its own reservation.
+        let need = files.uris().len().saturating_add(5).min(BRIDGE_BLOCK);
+        if need > 8192 {
+            let (_reader, writer) = io::pipe()?;
+            ensure_capacity(&writer, need, true)?;
         }
         let source = manager.create_data_source(q, kind);
         for mime in [URI, KDE, GNOME] {
@@ -429,25 +440,28 @@ fn send_error() -> Error {
 // Linux can reduce new pipes to two pages at the per-user soft limit.
 // Resizing may work after a concurrent transfer closes. Never change the
 // system limit or emit a prefix as a substitute for the complete list.
-fn reserve_block(pipe: &File, need: usize, wait: Duration, lifetime: &Weak<()>) -> Result<()> {
+fn ensure_capacity(pipe: &impl AsRawFd, need: usize, grow: bool) -> Result<()> {
     let fd = pipe.as_raw_fd();
+    // SAFETY: the borrowed descriptor stays live and both arguments are integers.
+    if unsafe {
+        libc::fcntl(fd, libc::F_GETPIPE_SZ) >= need as i32
+            || grow && libc::fcntl(fd, libc::F_SETPIPE_SZ, need as i32) >= need as i32
+    } {
+        Ok(())
+    } else {
+        Err(Error::option("transfer.pipe"))
+    }
+}
+
+fn reserve_block(pipe: &File, need: usize, wait: Duration, lifetime: &Weak<()>) -> Result<()> {
     let start = Instant::now();
     loop {
-        // SAFETY: the sending worker owns this descriptor. Both operations
-        // act on this pipe only and take no pointer arguments.
-        let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
         if lifetime.strong_count() == 0 {
             return Err(stale());
         }
-        if capacity >= need as i32 {
-            return Ok(());
-        }
-        if capacity < 0 || start.elapsed() >= wait {
-            return Err(Error::option("transfer.pipe"));
-        }
-        // SAFETY: same live descriptor; the third argument is an integer.
-        if unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, need as i32) } >= need as i32 {
-            return Ok(());
+        let result = ensure_capacity(pipe, need, start.elapsed() < wait);
+        if result.is_ok() || start.elapsed() >= wait {
+            return result;
         }
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -486,11 +500,18 @@ fn write_selection(pipe: &mut File, bytes: &[u8], reserve_wait: Duration) -> Res
     write_offer(pipe, bytes, reserve_wait, &Arc::downgrade(&owner))
 }
 
-fn write_offer(
+#[cfg(test)]
+fn write_offer(pipe: &mut File, bytes: &[u8], wait: Duration, lifetime: &Weak<()>) -> Result<()> {
+    let session = Arc::new(());
+    stream_offer(pipe, bytes, wait, lifetime, &Arc::downgrade(&session))
+}
+
+fn stream_offer(
     pipe: &mut File,
     bytes: &[u8],
     reserve_wait: Duration,
     lifetime: &Weak<()>,
+    session: &Weak<()>,
 ) -> Result<()> {
     let flags = nonblocking(pipe).map_err(|_| send_error())?;
     let fifo = pipe
@@ -509,6 +530,13 @@ fn write_offer(
         reserve_block(pipe, bytes.len().min(BRIDGE_BLOCK), reserve_wait, lifetime)?;
     }
     let mut start = Instant::now();
+    // The requestor owns this stream once the transfer begins. Selection
+    // replacement must not turn a valid URI prefix into an apparent EOF.
+    // Closing the window still revokes all workers, including stalled ones.
+    if lifetime.strong_count() == 0 {
+        return Err(stale());
+    }
+    let lifetime = session;
     for (i, mut block) in bytes.chunks(BRIDGE_BLOCK).enumerate() {
         if incremental {
             if !drained(pipe, start, lifetime) {
@@ -706,12 +734,14 @@ impl Dispatch<source::WlDataSource, SendKind> for State {
                     return;
                 }
                 let lifetime = Arc::downgrade(&owned.lifetime);
+                let session = Arc::downgrade(&s.session);
                 let files = owned.files.clone();
                 let events = s.events.clone();
                 s.workers.push(std::thread::spawn(move || {
                     let mut pipe = File::from(fd);
                     if let Some(bytes) = encoded(&files, &mime_type)
-                        && let Err(error) = write_offer(&mut pipe, &bytes, RESERVE_WAIT, &lifetime)
+                        && let Err(error) =
+                            stream_offer(&mut pipe, &bytes, RESERVE_WAIT, &lifetime, &session)
                         && lifetime.strong_count() > 0
                     {
                         let _ = events.send(Event::SendFailed(id, error));
@@ -916,6 +946,24 @@ mod tests {
         assert!(write_offer(&mut writer, b"file:///stale\r\n", RESERVE_WAIT, &lifetime).is_err());
         drop(writer);
         assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn accepted_stream_survives_selection_replacement() {
+        let (mut reader, mut writer) = test_pipe();
+        let owner = Arc::new(());
+        let lifetime = Arc::downgrade(&owner);
+        let expected = vec![42u8; BRIDGE_BLOCK * 3];
+        let data = expected.clone();
+        let worker =
+            std::thread::spawn(move || write_offer(&mut writer, &data, RESERVE_WAIT, &lifetime));
+        let mut result = vec![0; 1];
+        reader.read_exact(&mut result).unwrap();
+        drop(owner);
+        reader.read_to_end(&mut result).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(result.len(), expected.len());
+        assert!(result == expected);
     }
 
     #[test]

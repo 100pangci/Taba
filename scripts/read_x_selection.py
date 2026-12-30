@@ -28,17 +28,19 @@ def private_display():
 
 
 def read():
+    assert conn.get_selection_owner(clipboard) == owner
     window.convert_selection(clipboard, uri, prop, X.CurrentTime)
     conn.flush()
     event = conn.next_event()
     while event.type != X.SelectionNotify:
         event = conn.next_event()
+    assert event.requestor == window and event.target == uri and event.selection == clipboard
     assert event.property == prop
     header = window.get_full_property(prop, X.AnyPropertyType)
     if dolphin and header.property_type == uri:
         assert header.format == 8
         return bytes(header.value)
-    assert header.property_type == incr and header.format == 32 and len(header.value) == 1
+    assert header.property_type == incr and header.format == 32 and len(header.value) == 1, (conn.get_atom_name(header.property_type), header.format, len(header.value))
     assert header.value[0] <= len(wanted)
     # Each delete acknowledges just our own request, on this private window.
     window.delete_property(prop)
@@ -47,7 +49,8 @@ def read():
     chunks = 0
     while True:
         event = conn.next_event()
-        if event.type != X.PropertyNotify or event.state != X.PropertyNewValue or event.atom != prop:
+        if (event.type != X.PropertyNotify or event.window != window
+                or event.state != X.PropertyNewValue or event.atom != prop):
             continue
         block = window.get_full_property(prop, X.AnyPropertyType)
         assert block.format == 8 and block.property_type == uri
@@ -77,12 +80,17 @@ if __name__ == '__main__':
     uri = conn.intern_atom('text/uri-list')
     prop = conn.intern_atom('TABA_TEST_TRANSFER')
     incr = conn.intern_atom('INCR')
-    window = conn.screen().root.create_window(
-        0, 0, 1, 1, 0, 0, X.InputOnly, X.CopyFromParent, event_mask=X.PropertyChangeMask)
+    owner = conn.get_selection_owner(clipboard)
+    assert owner != X.NONE
     try:
         for attempt in range(1 if dolphin else 50):
+            # A delayed acknowledgement for an earlier request must never
+            # consume a new transfer on the same (window, property) pair.
+            window = conn.screen().root.create_window(
+                0, 0, 1, 1, 0, 0, X.InputOnly, X.CopyFromParent, event_mask=X.PropertyChangeMask)
             try:
                 data = read()
+                assert conn.get_selection_owner(clipboard) == owner
                 if dolphin:
                     # Dolphin may sort differently. Check every URI.
                     print('Dolphin offered', len(data.splitlines()), 'files', flush=True)
@@ -93,7 +101,6 @@ if __name__ == '__main__':
                 print('mismatch on clipboard read', attempt+1, flush=True)
                 raise
     finally:
-        window.destroy()
         conn.close()
     if not dolphin:
         print('50 exact incremental clipboard reads of', len(wanted), 'bytes', flush=True)

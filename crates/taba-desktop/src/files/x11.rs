@@ -83,6 +83,7 @@ struct Send {
     start: Instant,
 }
 struct Read {
+    requestor: u32,
     id: u64,
     selection: Atom,
     owner: u32,
@@ -95,7 +96,7 @@ struct Read {
 // ICCCM INCR properties. The INCR header is a lower bound, not an allocation
 // request. Even a syntactically valid list may only be a truncated prefix.
 fn minimum_bytes(prop: &x::GetPropertyReply) -> Result<usize> {
-    if prop.format != 32 || prop.value_len != 1 || prop.bytes_after != 0 {
+    if prop.format != 32 || prop.value_len != 1 || prop.value.len() != 4 || prop.bytes_after != 0 {
         return Err(Error::option("transfer.invalid"));
     }
     prop.value32()
@@ -531,9 +532,41 @@ impl State {
             return Ok(());
         }
         let target = a.Uri;
-        self.conn
-            .convert_selection(self.proxy, selection, target, a.TABA_URI, time)?;
+        // A timed-out owner can still write to its requestor. Never reuse
+        // the same property on the same window for another clipboard read.
+        // Xdnd sources expect the original negotiated proxy.
+        let requestor = if drag {
+            self.proxy
+        } else {
+            let window = self.conn.generate_id()?;
+            self.conn
+                .create_window(
+                    COPY_FROM_PARENT as u8,
+                    window,
+                    self.root,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    x::WindowClass::INPUT_OUTPUT,
+                    COPY_FROM_PARENT,
+                    &x::CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                )?
+                .check()?;
+            window
+        };
+        if let Err(error) = self
+            .conn
+            .convert_selection(requestor, selection, target, a.TABA_URI, time)
+        {
+            if !drag {
+                let _ = self.conn.destroy_window(requestor);
+            }
+            return Err(error.into());
+        }
         self.read = Some(Read {
+            requestor,
             id,
             selection,
             owner,
@@ -561,7 +594,7 @@ impl State {
             .conn
             .get_property(
                 true,
-                self.proxy,
+                item.requestor,
                 a.TABA_URI,
                 AtomEnum::ANY,
                 0,
@@ -616,6 +649,7 @@ impl State {
                 self.emit(Event::Drop(item.id, result));
             }
         } else {
+            let _ = self.conn.destroy_window(item.requestor);
             self.emit(Event::Read(item.id, result))
         }
     }
@@ -981,10 +1015,9 @@ impl State {
                 self.generation += 1;
             }
             XEvent::SelectionNotify(e)
-                if self
-                    .read
-                    .as_ref()
-                    .is_some_and(|r| e.selection == r.selection && e.target == r.target) =>
+                if self.read.as_ref().is_some_and(|r| {
+                    e.requestor == r.requestor && e.selection == r.selection && e.target == r.target
+                }) =>
             {
                 if e.property == a.TABA_URI {
                     self.received(true)?;
@@ -994,7 +1027,7 @@ impl State {
                 {
                     r.target = a.Gnome;
                     self.conn.convert_selection(
-                        self.proxy,
+                        r.requestor,
                         r.selection,
                         r.target,
                         a.TABA_URI,
@@ -1011,9 +1044,11 @@ impl State {
                 }
             }
             XEvent::PropertyNotify(e)
-                if e.window == self.proxy
-                    && e.atom == a.TABA_URI
-                    && self.read.as_ref().is_some_and(|r| r.minimum.is_some()) =>
+                if e.atom == a.TABA_URI
+                    && self
+                        .read
+                        .as_ref()
+                        .is_some_and(|r| e.window == r.requestor && r.minimum.is_some()) =>
             {
                 self.received(false)?
             }
@@ -1040,5 +1075,33 @@ impl State {
             _ => (),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn incr_requires_one_complete_bounded_word() {
+        let mut reply = x::GetPropertyReply {
+            format: 32,
+            value_len: 1,
+            value: 42u32.to_ne_bytes().to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(minimum_bytes(&reply).unwrap(), 42);
+        reply.value.extend(1u32.to_ne_bytes());
+        assert!(minimum_bytes(&reply).is_err());
+        reply.value.clear();
+        assert!(minimum_bytes(&reply).is_err());
+        reply.value = (MAX_BYTES as u32 + 1).to_ne_bytes().to_vec();
+        assert!(minimum_bytes(&reply).is_err());
+        reply.value = 0u32.to_ne_bytes().to_vec();
+        reply.bytes_after = 4;
+        assert!(minimum_bytes(&reply).is_err());
+        reply.bytes_after = 0;
+        reply.format = 8;
+        assert!(minimum_bytes(&reply).is_err());
     }
 }

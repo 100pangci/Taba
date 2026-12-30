@@ -86,13 +86,25 @@ def long_clipboard():
     t.key('Control_L+a')
     t.frame('marked=' + str(len(wanted)))
     offset = press('Control_L+c')
+    if case == 'clipboard-constrained':
+        t.offers('publish-failed', offset, timeout=45)
+        assert 'TABA_UI files published' not in t.trace.read_bytes()[offset:].decode(errors='replace')
+        assert not files(recipient)
+        t.capture('refused')
+        t.key('Escape', 'BackSpace')
+        return
     t.offers('published', offset, timeout=45)
     t.key('BackSpace')
     t.frame('rows=1', kind='layout')
     t.focus('dolphin')
     t.key('Control_L+v')
-    lab.wait(lambda: len(list(recipient.iterdir())) >= len(wanted),
-             'all clipboard files arrived', timeout=45)
+    try:
+        lab.wait(lambda: len(list(recipient.iterdir())) >= len(wanted),
+                 'all clipboard files arrived', timeout=45)
+    except AssertionError:
+        print('received', len(files(recipient)), 'expected', len(wanted),
+              'send failures', t.trace.read_bytes()[offset:].count(b'TABA_UI files send-failed'), flush=True)
+        raise
     lab.wait(lambda: files(recipient) == wanted, 'long clipboard hashes')
     if case == 'clipboard-ack':
         assert t.backend == 'native-xwayland'
@@ -630,7 +642,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         with zipfile.ZipFile(recipient / 'open.zip', 'w') as z:
             z.writestr('first', b'data')
             z.writestr('second', b'data')
-    if case in ('clipboard-incr', 'clipboard-large', 'clipboard-ack'):
+    if case in ('clipboard-incr', 'clipboard-large', 'clipboard-ack', 'clipboard-constrained'):
         source = t.work/'outer.zip'
         with zipfile.ZipFile(source, 'w') as z:
             for n in range(1024 if case == 'clipboard-incr' else 8500):
@@ -656,7 +668,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         driver_delivery()
     elif case in ('many', 'incr'):
         many()
-    elif case in ('clipboard-incr', 'clipboard-large', 'clipboard-ack'):
+    elif case in ('clipboard-incr', 'clipboard-large', 'clipboard-ack', 'clipboard-constrained'):
         long_clipboard()
     elif case == 'clipboard':
         copy_out()
