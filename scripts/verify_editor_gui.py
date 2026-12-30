@@ -29,12 +29,15 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         wrapper.writestr('inner.zip', buf.getvalue())
         wrapper.writestr('other', b'sentinel')
     store = t.home / 'state/taba/edits'
-    assert sys.argv[4:] in ([], ['--unavailable-at-start'])
-    unavailable = bool(sys.argv[4:])
+    assert set(sys.argv[4:]) <= {'--unavailable-at-start', '--no-watch'}
+    unavailable = '--unavailable-at-start' in sys.argv[4:]
+    no_watch = '--no-watch' in sys.argv[4:]
     if unavailable:
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_bytes(b'synthetic unavailable state')
-    t.launch()
+    trace = t.home/'watch.log'
+    t.launch(['strace', '-qq', '-f', '-o', trace, '-e', 'trace=inotify_add_watch',
+              '-e', 'inject=inotify_add_watch:error=ENOSPC'] if no_watch else ())
     print(t.latest('layout'), flush=True)
     for item in range(2):
         boundary = t.trace.stat().st_size
@@ -87,10 +90,12 @@ with lab.Desktop(*sys.argv[1:4]) as t:
     before = path.stat().st_ino
     identical = path.with_suffix('.saved')
     identical.write_bytes(path.read_bytes())
+    boundary = t.trace.stat().st_size
     identical.replace(path)
     assert path.stat().st_ino != before
-    time.sleep(1.3)
-    t.frame('WriteBack@', kind='layout')
+    t.frame('WriteBack@', kind='layout', offset=boundary)
+    if no_watch:
+        assert any('doc-' in line and 'ENOSPC' in line for line in trace.read_text().splitlines())
     t.key('Left', 'Return')
     lab.wait(lambda: document() == b'bello\n', 'verified nested write')
     t.frame('depth=0', 'loading=false', 'busy=false')
