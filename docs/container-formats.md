@@ -45,3 +45,9 @@ python3 -I scripts/verify_formats.py target/release/taba "$lab/samples" > "$lab/
 从 [Brady BMP41](https://www.bradyid.com/downloads?id=5373fbe6-8a62-48eb-8317-d617cc88e7d5) 和 [Brady i3300](https://www.bradyid.com/downloads?id=5c891cbd-0794-499c-93cb-d642bf79ae83) 下载厂商 ZIP。前者内层为带 186880 字节前缀的固实 7z 自解压包，LZMA2:24、BCJ，148 项。后者自带 16 项的驱动 ZIP，另一个 PE 安装程序未被识别为可浏览的归档。全程只使用解码器。
 
 `python3 -I scripts/driver_samples.py 新建目录 --download --exe 程序` 会校验外包、内包和两对 CAT、INF 的固定 SHA-256，并与系统 7z 的选提结果交叉核对。复用已有目录时去掉 `--download`。用 `bash scripts/isolated-kde.sh python3 -I scripts/verify_dolphin.py 程序 证据目录 wayland bmp41 样本目录` 实测桌面，可将后端换为 `x11`，或把型号换为 `i3300`。每条路线都从原始 ZIP 进入内包、搜索和勾选，再核对右键、F6、拖出、文件粘贴的完整目标清单和摘要，逐层退出时复核光标位置。原有 `driver` 测试仍使用测试 ZIP 中的真实 HP CAB。
+
+## ZIP 旧文件名
+
+普通单卷 ZIP 中，部分旧文件名会被引擎显示为控制字符。例如字节 `82` 在 CP437 中表示 `é`，在部分 Linux 环境会被直接转成 U+0082。Taba 核对中央目录、本地头、成员索引、尺寸和记录边界后，仅对只有一个非 ASCII 字节、且该字节处于 80–9F 的候选使用 CP437 回退。带 UTF-8 标志或 Unicode 路径字段的条目不走此回退。多字节编码仍依赖引擎，当前没有手动选择编码的界面。
+
+选择、预览和安全检查使用恢复后的路径。若两个路径变为同名，写回会被拒绝。普通 ZIP 写回保留原文件名字节。可运行 `cargo test --locked -p taba-core --test transactions legacy_zip` 检查原始名称、提取内容、写回和同名拒绝。

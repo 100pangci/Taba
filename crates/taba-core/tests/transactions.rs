@@ -1469,3 +1469,104 @@ fn grown_edit_counts_actual_logical_bytes_and_remains_recoverable() {
     edit.set_len(1).unwrap();
     checkout().unwrap();
 }
+
+fn legacy_zip_fixture(archive: &Path) -> Vec<u8> {
+    let mut bytes = fs::read(archive).unwrap();
+    let names = bytes
+        .windows(9)
+        .enumerate()
+        .filter_map(|(i, s)| (s == b"other.txt").then_some(i))
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2);
+    for i in names {
+        bytes[i] = 0x82;
+        let flags = if &bytes[i - 30..i - 26] == b"PK\x03\x04" {
+            i - 24
+        } else {
+            i - 38
+        };
+        bytes[flags + 1] &= !8;
+    }
+    bytes
+}
+
+#[test]
+fn legacy_zip_names_survive_selection_and_writeback() {
+    let root = sandbox();
+    let dir = root.path();
+    let archive = dir.join("legacy.zip");
+    let input = dir.join("other.txt");
+    fs::write(&input, b"hello").unwrap();
+    create(
+        &archive,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let bytes = legacy_zip_fixture(&archive);
+    fs::write(&archive, bytes).unwrap();
+    let read = || list(&archive, None, &Control::default()).unwrap();
+    let a = read();
+    assert_eq!(a.entries[0].path, "éther.txt");
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    let copy = store
+        .checkout(&a, "éther.txt", None, &Control::default())
+        .unwrap();
+    assert_eq!(fs::read(copy.path()).unwrap(), b"hello");
+    fs::write(copy.path(), "saved").unwrap();
+    copy.snapshot(&Control::default())
+        .unwrap()
+        .apply(&Control::default())
+        .unwrap();
+    assert_eq!(
+        preview_entry(&read(), "éther.txt", None, &Control::default())
+            .unwrap()
+            .text,
+        "saved"
+    );
+    assert_eq!(
+        fs::read(&archive)
+            .unwrap()
+            .windows(9)
+            .filter(|b| *b == b"\x82ther.txt")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn legacy_zip_collision_is_refused_before_editing() {
+    let root = sandbox();
+    let dir = root.path();
+    let archive = dir.join("collision.zip");
+    let inputs = [dir.join("other.txt"), dir.join("éther.txt")];
+    for item in &inputs {
+        fs::write(item, "original").unwrap();
+    }
+    create(
+        &archive,
+        &inputs,
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let bytes = legacy_zip_fixture(&archive);
+    fs::write(&archive, &bytes).unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    assert_eq!(validate_index(&a).unwrap_err().code, Code::Ambiguous);
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    assert!(
+        store
+            .checkout(&a, "éther.txt", None, &Control::default())
+            .is_err()
+    );
+    assert!(
+        store
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .is_empty()
+    );
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}

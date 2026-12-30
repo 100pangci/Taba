@@ -16,6 +16,7 @@ pub(crate) use verify::permissions;
 #[cfg(target_os = "linux")]
 pub(crate) use verify::{check_permissions, preserve_mode};
 mod zip;
+pub(crate) use zip::recover_names;
 
 #[derive(Clone, Debug)]
 struct Change {

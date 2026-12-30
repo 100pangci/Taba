@@ -75,7 +75,8 @@ struct Directory {
     records: Vec<Record>,
     trailer: Vec<u8>,
 }
-fn extras(mut b: &[u8]) -> Result<()> {
+fn extras(mut b: &[u8]) -> Result<bool> {
+    let mut unicode_path = false;
     while !b.is_empty() {
         // NTFS, Unix times, UID/GID, Unicode comment/name.
         if b.len() < 4
@@ -86,19 +87,26 @@ fn extras(mut b: &[u8]) -> Result<()> {
         {
             return Err(unsupported());
         }
+        unicode_path |= u16_at(b, 0) == 0x7075;
         b = b
             .get(4 + usize::from(u16_at(b, 2))..)
             .ok_or_else(unsupported)?;
     }
-    Ok(())
+    Ok(unicode_path)
 }
 
 impl Directory {
     fn read(f: &mut File, a: &Archive, c: &Control) -> Result<Self> {
-        Self::parse(f, a, c, true)
+        Self::parse(f, a, c, true, |_, _| {})
     }
 
-    fn parse(f: &mut File, a: &Archive, c: &Control, keep: bool) -> Result<Self> {
+    fn parse(
+        f: &mut File,
+        a: &Archive,
+        c: &Control,
+        keep: bool,
+        mut legacy: impl FnMut(usize, &[u8]),
+    ) -> Result<Self> {
         let size = f.metadata()?.len();
         offset(size)?;
         if size < 22 {
@@ -163,7 +171,7 @@ impl Directory {
             }
             let central = directory.get(f, pos, length)?;
             pos += length as u64;
-            extras(&central[46 + name..46 + name + extra])?;
+            let unicode = extras(&central[46 + name..46 + name + extra])?;
             let local_start = u64::from(u32_at(central, 42));
             let head = locals.get(f, local_start, 30)?;
             let local_size = 30 + name + usize::from(u16_at(head, 28));
@@ -181,7 +189,10 @@ impl Directory {
             if local[30..30 + name] != central[46..46 + name] {
                 return Err(unsupported());
             }
-            extras(&local[30 + name..])?;
+            let local_unicode = extras(&local[30 + name..])?;
+            if flags & 0x800 == 0 && !unicode && !local_unicode {
+                legacy(index, &central[46..46 + name]);
+            }
             let saved = keep.then(|| local.to_vec());
             let mut end = local_start + local_size as u64 + u64::from(packed);
             if flags & 8 != 0 {
@@ -222,9 +233,83 @@ impl Directory {
         Ok(Self { records, trailer })
     }
 }
+
+// IBM CP437 equivalents of the C1 byte range.
+const CP437_C1: [char; 32] = [
+    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ', 'Æ',
+    'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ',
+];
+
+fn needs_fallback(path: &str) -> bool {
+    path.chars()
+        .any(|ch| matches!(ch, '\u{80}'..='\u{9f}' | '\u{fffd}') || cfg!(windows) && !ch.is_ascii())
+}
+
+// The SDK can widen an unflagged ZIP byte into a C1 control. Never
+// reinterpret flagged UTF-8 or names carrying a Unicode path extra. Limit
+// this automatic fallback to a single high byte. Multibyte names require
+// a separate encoding decision. Keep the SDK spelling in raw_path.
+pub(crate) fn recover_names(a: &mut Archive, c: &Control) -> Result<()> {
+    if a.parts.len() != 1 || !a.entries.iter().any(|e| needs_fallback(&e.path)) {
+        return Ok(());
+    }
+    let mut file = open_snapshot(&a.parts[0], &a.stamps[0])?;
+    let mut changes = Vec::new();
+    let parsed = Directory::parse(&mut file, a, c, false, |i, raw| {
+        let e = &a.entries[i];
+        if !needs_fallback(&e.path) {
+            return;
+        }
+        let raw = if e.dir() {
+            raw.strip_suffix(b"/").unwrap_or(raw)
+        } else {
+            raw
+        };
+        let mut high = raw.iter().filter(|b| !b.is_ascii());
+        let Some(byte @ 0x80..=0x9f) = high.next().copied() else {
+            return;
+        };
+        if high.next().is_some() {
+            return;
+        }
+        let mut decoded = String::with_capacity(raw.len());
+        let mut sdk = e.path.chars();
+        for &b in raw {
+            let Some(ch) = sdk.next() else { return };
+            if b == byte && !ch.is_ascii() {
+                decoded.push(CP437_C1[usize::from(byte - 128)]);
+            } else if ch == char::from(b) || (b == b'\\' && ch == '/') {
+                decoded.push(ch);
+            } else {
+                return;
+            }
+        }
+        if sdk.next().is_none() && relative(&decoded).is_ok() {
+            changes.push((i, decoded));
+        }
+    });
+    match parsed {
+        Ok(_) => {
+            for (i, path) in changes {
+                a.entries[i].path = path;
+            }
+            Ok(())
+        }
+        Err(e) if e.code == Code::ReadOnly => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn check(a: &Archive, c: &Control) -> Result<()> {
     let (parts, stamps) = a.sdk_parts();
-    Directory::parse(&mut open_snapshot(&parts[0], &stamps[0])?, a, c, false).map(drop)
+    Directory::parse(
+        &mut open_snapshot(&parts[0], &stamps[0])?,
+        a,
+        c,
+        false,
+        |_, _| {},
+    )
+    .map(drop)
 }
 
 fn copy(

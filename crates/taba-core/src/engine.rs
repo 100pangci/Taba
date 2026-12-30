@@ -419,7 +419,7 @@ pub(crate) fn list_parts(
             .ok_or_else(|| Error::option("modify.source"))?,
     )?
     .id;
-    let arc = Archive {
+    let mut arc = Archive {
         backing: None,
         parent: None,
         chain: Vec::new(),
@@ -442,6 +442,9 @@ pub(crate) fn list_parts(
         solid: index.solid,
         directory_id,
     };
+    if format == Format::Zip && !salvage {
+        crate::update::recover_names(&mut arc, c)?;
+    }
     arc.check_source_with(c)?;
     crate::compound::open(arc, hint, c)
 }
