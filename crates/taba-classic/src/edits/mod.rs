@@ -122,12 +122,29 @@ impl Action {
                     .map(|store| store.inventory(c))
                     .transpose()?
                     .unwrap_or_default();
+                let count = saved.copies.len() + saved.damaged.len();
+                let mut used = 0u64;
+                let mut unknown = saved.damaged.len();
+                let mut choices = Vec::with_capacity(saved.copies.len());
+                for (i, item) in saved.copies.iter().enumerate() {
+                    c.check()?;
+                    let tag = match item.file_stamp() {
+                        Ok(info) => {
+                            used = used.saturating_add(info.size);
+                            reference(item, &info)
+                        }
+                        Err(_) => {
+                            unknown += 1;
+                            format!("{}  ?", item.id())
+                        }
+                    };
+                    choices.push(format!("{}.  {tag}  {}", i + 1, item.logical_name()));
+                }
                 let mut d = if saved.copies.is_empty() {
                     let mut d = Dialog::named(Sheet::Message, "cmd.Edits", &[Button::Ok]);
                     d.message(Message::text("edit.none"));
                     d
                 } else {
-                    let choices = choices(&saved.copies, c)?;
                     let items = saved.copies.into_iter().map(Arc::new).collect();
                     let mut d = Dialog::named(
                         Sheet::Document(DocumentDialog::Pending(items)),
@@ -140,6 +157,31 @@ impl Action {
                     d.focus_button(Button::Ok);
                     d
                 };
+                if count > 0 {
+                    d.message(Message::new(
+                        "edit.usage",
+                        [
+                            ("count", Argument::Raw(count.to_string())),
+                            ("maximum", Argument::Raw(edit::MAX_COPIES.to_string())),
+                            ("used", Argument::Raw(size(used))),
+                            ("total", Argument::Raw(size(edit::TOTAL_BYTES))),
+                            (
+                                "left",
+                                Argument::Raw(if unknown == 0 {
+                                    size(edit::TOTAL_BYTES.saturating_sub(used))
+                                } else {
+                                    "?".into()
+                                }),
+                            ),
+                            ("unknown", Argument::Raw(unknown.to_string())),
+                        ],
+                    ));
+                    if count >= (edit::MAX_COPIES * 9).div_ceil(10)
+                        || used >= edit::TOTAL_BYTES * 9 / 10
+                    {
+                        d.message(Message::text("edit.near_limit"));
+                    }
+                }
                 if !saved.damaged.is_empty() {
                     d.message(Message::text("edit.invalid"));
                     d.lines
@@ -198,25 +240,11 @@ fn reference(copy: &edit::Copy, version: &Stamp) -> String {
     format!("[{id}]  {}  {date}", size(version.size))
 }
 
-fn choices(copies: &[edit::Copy], c: &Control) -> Result<Vec<String>> {
-    copies
-        .iter()
-        .enumerate()
-        .map(|(i, copy)| {
-            c.check()?;
-            if copies.len() == 1 {
-                return Ok(copy.logical_name());
-            }
-            let tag = copy
-                .file_stamp()
-                .map(|stamp| reference(copy, &stamp))
-                .unwrap_or_else(|_| format!("{}  ?", copy.id()));
-            Ok(format!("{}.  {tag}  {}", i + 1, copy.logical_name()))
-        })
-        .collect()
-}
-
 fn describe(d: &mut Dialog, snapshot: &edit::Snapshot) {
+    if snapshot.copy.encrypted_source() {
+        d.message(Message::text("edit.plaintext"));
+        d.lines.push(snapshot.copy.path().display().to_string());
+    }
     d.lines.push(snapshot.copy.logical_name());
     d.lines.push(reference(&snapshot.copy, &snapshot.version));
 }
@@ -425,7 +453,11 @@ impl Ui {
             source: b.snapshot(true),
             engine: None,
         };
-        if explicit || self.terminal || r.encrypted {
+        if explicit
+            || self.terminal
+            || r.encrypted
+            || b.archive().is_some_and(|a| edit::protected_chain(a))
+        {
             self.choose_application(source, binding);
         } else {
             self.document_action(Action::Open(source, edit::Editor::Default), binding);
@@ -434,6 +466,13 @@ impl Ui {
     fn choose_application(&mut self, source: Origin, binding: Binding) {
         let title = source.label();
         let saved = !matches!(source, Origin::Disk(_));
+        let protected = match &source {
+            Origin::Member(a, _) => {
+                edit::protected_chain(a) || self.browser.row().is_some_and(|r| r.encrypted)
+            }
+            Origin::Saved(copy) => copy.encrypted_source(),
+            Origin::Disk(_) => false,
+        };
         let read_only = match &source {
             Origin::Disk(_) => false,
             Origin::Saved(copy) => !copy.writable(),
@@ -449,6 +488,14 @@ impl Ui {
         );
         d.binding = binding;
         d.lines.push(title);
+        if protected {
+            let Ok(root) = edit::Store::system_path() else {
+                self.fail(Error::option("service.state"));
+                return;
+            };
+            d.message(Message::text("edit.plaintext"));
+            d.lines.push(root.display().to_string());
+        }
         if read_only {
             d.message(Message::text("edit.readonly"));
         }
@@ -468,6 +515,9 @@ impl Ui {
             String::new()
         };
         d.fields.push(Field::text("program", "edit.app", app));
+        if protected {
+            d.focus_button(Button::Close);
+        }
         self.push(d);
     }
     pub(super) fn show_edits(&mut self) {

@@ -473,7 +473,10 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     call('create', locked, target, '--encrypt-names', secret=secret)
     secure = call('edit', 'checkout', locked, '--entry', target.name, secret=secret)
     assert not secure['writable']
-    assert secret.strip() not in (Path(secure['file']).parent / 'record.json').read_bytes()
+    manifest = (Path(secure['file']).parent / 'record.json').read_bytes()
+    assert secret.strip() not in manifest
+    assert json.loads(manifest)['encrypted_source'] is True
+    assert not call('edit', 'check', secure['id'])['changed']
     other = Path(secure['file']).with_name('backup')
     other.write_bytes(b'not owned')
     call('edit', 'discard', secure['id'], '--sha256', secure['sha256'], error={'conflict'})

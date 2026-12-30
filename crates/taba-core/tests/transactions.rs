@@ -1429,3 +1429,43 @@ fn sibling_edits_reject_missing_proof_and_external_replacement() {
         assert_eq!(fs::read(target).unwrap(), b"B");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn grown_edit_counts_actual_logical_bytes_and_remains_recoverable() {
+    let dir = sandbox();
+    let archive = dir.path().join("small.zip");
+    let input = dir.path().join("sample.txt");
+    fs::write(&input, "x").unwrap();
+    create(
+        &archive,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    let store = edit::Store::open(&dir.path().join("edits")).unwrap();
+    let checkout = || store.checkout(&a, "sample.txt", None, &Control::default());
+    let first = checkout().unwrap();
+    // A sparse edit changes the exact logical quota without allocating 8 GiB.
+    let edit = File::options().write(true).open(first.path()).unwrap();
+    edit.set_len(edit::TOTAL_BYTES - 1).unwrap();
+    let second = checkout().unwrap();
+    assert_eq!(checkout().unwrap_err().code, Code::Limit);
+    edit.set_len(edit::TOTAL_BYTES + 1).unwrap();
+    assert_eq!(checkout().unwrap_err().code, Code::Limit);
+    assert_eq!(
+        store.inventory(&Control::default()).unwrap().copies.len(),
+        2
+    );
+    let target = dir.path().join("saved.txt");
+    second
+        .snapshot(&Control::default())
+        .unwrap()
+        .export(&target, &Control::default())
+        .unwrap();
+    assert_eq!(fs::read(target).unwrap(), b"x");
+    edit.set_len(1).unwrap();
+    checkout().unwrap();
+}

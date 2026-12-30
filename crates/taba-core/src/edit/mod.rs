@@ -13,7 +13,8 @@ mod document;
 pub use document::{Document, Editor, Launch, candidate};
 const MANIFEST: &str = "record.json";
 const LIMIT: u64 = 512 * 1024 * 1024;
-const MAX_COPIES: usize = 64;
+pub const MAX_COPIES: usize = 64;
+pub const TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_RECORD: u64 = 1024 * 1024;
 
 fn bad() -> Error {
@@ -79,6 +80,8 @@ struct Record {
     member: Member,
     baseline: [u8; 32],
     read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encrypted_source: Option<bool>,
 }
 #[derive(Clone, Debug)]
 pub struct Copy {
@@ -120,12 +123,39 @@ fn document_name(member: &Member) -> String {
     format!("document.{}", ext.to_string_lossy())
 }
 
+/// Includes encrypted headers and the actual member carrying each nested layer.
+pub fn protected_chain(mut a: &Archive) -> bool {
+    loop {
+        if a.header_encrypted {
+            return true;
+        }
+        let Some(parent) = a.parent.as_deref() else {
+            return false;
+        };
+        let Some(member) = a.chain.last() else {
+            return true;
+        };
+        if parent
+            .entries
+            .get(member.index as usize)
+            .is_none_or(|e| e.path != member.path || e.encrypted)
+        {
+            return true;
+        }
+        a = parent;
+    }
+}
+
 impl Store {
+    /// Display the intended location without creating a plaintext store.
+    pub fn system_path() -> Result<PathBuf> {
+        Ok(base()?.join("edits"))
+    }
     pub fn system() -> Result<Self> {
-        Self::open(&base()?.join("edits"))
+        Self::open(&Self::system_path()?)
     }
     pub fn existing() -> Result<Option<Self>> {
-        let root = base()?.join("edits");
+        let root = Self::system_path()?;
         if existing(&root)?.is_none() {
             return Ok(None);
         }
@@ -222,7 +252,7 @@ impl Store {
             c.check()?;
             used = used.saturating_add(copy.file_stamp()?.size);
         }
-        if used > 8 * 1024 * 1024 * 1024 {
+        if used > TOTAL_BYTES {
             return Err(limit());
         }
         Ok(())
@@ -288,6 +318,7 @@ impl Store {
             },
             baseline,
             read_only,
+            encrypted_source: (e.encrypted || protected_chain(a)).then_some(true),
         };
         c.check()?;
         let manifest = tmp.path().join(MANIFEST);
@@ -344,6 +375,9 @@ impl Copy {
         let mut place = self.location();
         place.base.clone_from(&self.record.member.path);
         place.address(true)
+    }
+    pub fn encrypted_source(&self) -> bool {
+        self.record.encrypted_source == Some(true)
     }
     pub fn writable(&self) -> bool {
         !self.record.read_only

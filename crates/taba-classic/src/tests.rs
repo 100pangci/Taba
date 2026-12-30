@@ -4285,3 +4285,35 @@ fn preview_encoding_warning_switches_language_without_changing_the_document() {
         );
     }
 }
+
+#[test]
+fn encrypted_document_defaults_to_cancel_before_checkout() {
+    let dir = sandbox();
+    let encrypted = dir.path().join("protected.zip");
+    create(
+        &encrypted,
+        &[dir.path().join("说明.txt")],
+        &CreateOptions {
+            password: Some(Secret::new("synthetic".into())),
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(&encrypted, terminal);
+        keys(&mut ui, "end");
+        assert!(ui.browser.row().unwrap().encrypted);
+        ui.open_document(false);
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.button(), Some(Button::Close));
+        assert!(
+            d.lines
+                .iter()
+                .any(|l| l.contains("Ctrl+E") && l.contains("明文"))
+        );
+        assert!(d.lines.iter().any(|l| l.contains("edits")));
+        keys(&mut ui, "enter");
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+    }
+}
