@@ -262,6 +262,18 @@ class Audit(unittest.TestCase):
         for number,label in [(7,'双文件读回'),(10,'成功项不变'),(13,'暂停')]:
             self.assertIn(label,missing(number))
 
+    def test_navigation_needs_the_actual_folder_on_both_input_routes(self):
+        keyboard = self.folder.parent/'gui-keys-1'
+        shutil.copytree(SOURCE/'full/gui-keys-1', keyboard)
+        for valid in (True, False):
+            if not valid:
+                shutil.copyfile(keyboard/'keyboard-main.png', keyboard/'keyboard-folder.png')
+            self.check_cell('通过')
+            audit = json.loads((self.root/'matrix.json').read_text())['command_audit']
+            for command in ('Enter', 'Up'):
+                self.assertEqual(audit[command]['full/gui-mouse'], '通过')
+                self.assertEqual(audit[command]['full/gui-keys'], '通过' if valid else '未测试')
+
     def test_empty_image(self):
         next(self.folder.glob('*.png')).write_bytes(b'')
         self.check_cell('失败')

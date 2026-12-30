@@ -336,7 +336,7 @@ for package in [kind]:
                             path=p.parent/f'{mode}-{stage}.png'
                             pixels=subprocess.check_output(['magick',path,'-crop',crop,'+repage','-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%','png:-'],timeout=8)
                             return ''.join(subprocess.check_output(['tesseract','stdin','stdout','-l','chi_sim+eng','--psm','7'],input=pixels,timeout=10).decode().split())
-                        entered=r'Drivers\x64' in visible('folder','480x22+105+104')
+                        entered=r'Drivers\x64' in visible('folder','285x22+300+104')
                         returned=visible('return','100x22+583+207')==str((repo/'crates/taba-core/tests/data/打印机驱动.zip').stat().st_size)+'B'
                     else:
                         stage='marked' if mode=='mouse' else 'folder'
