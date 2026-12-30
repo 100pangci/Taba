@@ -25,7 +25,7 @@ use wayland_client::{
     },
 };
 type Data = Vec<PathBuf>;
-type Reader = (u64, bool, Result<Data>);
+type Reader = (u64, bool, Result<Option<Data>>);
 
 pub(super) struct Wayland {
     queue: EventQueue<State>,
@@ -73,6 +73,7 @@ struct Landing {
     id: u64,
     offer: Offer,
     dropped: bool,
+    requested_again: bool,
     data: Option<Result<Data>>,
 }
 struct Owned {
@@ -154,16 +155,13 @@ impl Wayland {
         }
         while let Ok((id, drag, result)) = self.state.rx.try_recv() {
             if drag {
-                if let Some(slot) = self.state.landing.as_mut().filter(|v| v.id == id) {
-                    slot.data = Some(result);
-                    self.state.deliver();
-                }
+                self.state.drag_read(id, result);
             } else if let Some((requested, epoch)) = self.state.selection_read
                 && requested == id
             {
                 self.state.selection_read = None;
                 let result = if epoch == self.state.epoch {
-                    result
+                    result.and_then(|data| data.ok_or_else(|| Error::option("transfer.empty")))
                 } else {
                     Err(stale())
                 };
@@ -335,6 +333,25 @@ impl State {
         }));
         Ok(())
     }
+    fn drag_read(&mut self, id: u64, result: Result<Option<Data>>) {
+        let Some(slot) = self.landing.as_mut().filter(|slot| slot.id == id) else {
+            return;
+        };
+        if let Some(data) = resolve_drag(result, slot.dropped, &mut slot.requested_again) {
+            slot.data = Some(data);
+            self.deliver();
+            return;
+        }
+        let object = slot.offer.object.clone();
+        let mime = slot
+            .offer
+            .mime
+            .expect("landing requires a negotiated MIME type");
+        let lifetime = Arc::downgrade(&slot.offer.lifetime);
+        if let Err(error) = self.receive(id, true, &object, mime, lifetime) {
+            self.drag_read(id, Err(error));
+        }
+    }
     fn deliver(&mut self) {
         if !self
             .landing
@@ -399,7 +416,28 @@ fn ready(
     }
     false
 }
-fn receive_pipe(mut pipe: io::PipeReader, lifetime: &Weak<()>, timeout: Duration) -> Result<Data> {
+// A bridge can close the first pipe without delivering a single byte.
+// Only the same live hover may request a fresh pipe. Never combine streams
+// or request another transfer after drop, malformed input or a read error.
+fn resolve_drag(
+    result: Result<Option<Data>>,
+    dropped: bool,
+    requested_again: &mut bool,
+) -> Option<Result<Data>> {
+    match result {
+        Ok(None) if !dropped && !*requested_again => {
+            *requested_again = true;
+            None
+        }
+        other => Some(other.and_then(|data| data.ok_or_else(unavailable))),
+    }
+}
+
+fn receive_pipe(
+    mut pipe: io::PipeReader,
+    lifetime: &Weak<()>,
+    timeout: Duration,
+) -> Result<Option<Data>> {
     nonblocking(&pipe)?;
     let mut start = Instant::now();
     let mut bytes = Vec::new();
@@ -409,7 +447,8 @@ fn receive_pipe(mut pipe: io::PipeReader, lifetime: &Weak<()>, timeout: Duration
             return Err(unavailable());
         }
         match pipe.read(&mut block) {
-            Ok(0) => return parse_uris(&bytes),
+            Ok(0) if bytes.is_empty() => return Ok(None),
+            Ok(0) => return parse_uris(&bytes).map(Some),
             Ok(n) if bytes.len() + n <= MAX_BYTES => {
                 bytes.extend_from_slice(&block[..n]);
                 start = Instant::now();
@@ -844,6 +883,7 @@ impl Dispatch<device::WlDataDevice, ()> for State {
                     id,
                     offer,
                     dropped: false,
+                    requested_again: false,
                     data,
                 });
                 s.emit(Event::Hover(id, x as f32, y as f32));
@@ -967,6 +1007,37 @@ mod tests {
     }
 
     #[test]
+    fn only_an_empty_live_drag_can_request_one_fresh_stream() {
+        let owner = Arc::new(());
+        let read = |bytes: &[u8]| {
+            let (reader, mut writer) = test_pipe();
+            writer.write_all(bytes).unwrap();
+            drop(writer);
+            receive_pipe(reader, &Arc::downgrade(&owner), DEADLINE)
+        };
+        let mut again = false;
+        assert!(resolve_drag(read(b""), false, &mut again).is_none());
+        assert!(resolve_drag(read(b""), false, &mut again).unwrap().is_err());
+        let mut fresh = false;
+        for input in [
+            read(b"file:///a\r\nbad"),
+            read(b"# comment\n"),
+            Err(unavailable()),
+        ] {
+            assert!(resolve_drag(input, false, &mut fresh).unwrap().is_err());
+        }
+        assert!(resolve_drag(read(b""), true, &mut fresh).unwrap().is_err());
+        assert!(!fresh);
+        assert!(resolve_drag(read(b""), false, &mut fresh).is_none());
+        assert_eq!(
+            resolve_drag(read(b"file:///a\r\nfile:///b\r\n"), true, &mut fresh)
+                .unwrap()
+                .unwrap(),
+            vec![PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+    }
+
+    #[test]
     fn slow_receive_uses_an_idle_deadline() {
         let owner = Arc::new(());
         let (reader, mut writer) = test_pipe();
@@ -978,7 +1049,7 @@ mod tests {
         });
         let result = receive_pipe(reader, &Arc::downgrade(&owner), Duration::from_millis(350));
         task.join().unwrap();
-        assert_eq!(result.unwrap(), vec![PathBuf::from("/example"); 6]);
+        assert_eq!(result.unwrap(), Some(vec![PathBuf::from("/example"); 6]));
     }
 
     #[test]

@@ -335,3 +335,13 @@ bash scripts/isolated-kde.sh python -I scripts/verify_gpui_soak.py "$exe" "$lab/
 交互矩阵通过后仍须核对共享命令。第 3 格只在文件夹地址包含大小写完全匹配的 `Drivers\x64` 且返回画面显示样本压缩包的实际大小时，才给 Enter 和 Up 记分。GUI 识别区域排除随机的临时目录前缀。用 `python -I scripts/test_matrix26.py 完整包证据目录` 检查识别和反例，`TABA_DIST_DIR` 指向同一份下载包目录。把文件夹截图替换为主页时，两条命令都必须保持未测试。
 
 Linux 文件回收测试在独立进程内验证最后一个句柄关闭后的行为，避免并行测试在 fork 与 exec 之间暂时持有同一把锁。损坏清单用例还会复制锁句柄，核对持锁时跳过且文件保留，释放后明确拒绝回收。可运行 `cargo test --locked -p taba-core --lib`。
+
+跨协议拖入时，如果桥接端在写入任何字节之前关闭了管道，Taba 只会在原拖放仍处于悬停状态时向同一个来源再请求一次相同格式。不会拼接两个流。松开鼠标后不再请求，读取失败或清单无效时不导入。可用 `cargo test --locked -p taba-desktop only_an_empty_live_drag` 检查空管道、坏清单、松手和完整交付。
+
+运行整套交互测试前，在 Linux 上用 `quota -s` 和 `df -h /tmp` 分别检查用户配额和磁盘余量。多个并行任务会同时生成 128 MiB 的输入、归档和输出，另有后台建包样本。请使用有足够余量的短路径临时目录。前台暂停用例将 GPUI 事件写入匿名内存文件，避免诊断日志自身跨磁盘块改变进程写入计数。用磁盘目录运行以下回归，两种输入都应在暂停期间保持五次采样的进程写入量和暂存字节数不变。
+
+```sh
+for mode in mouse keyboard; do
+    TMPDIR=/var/tmp bash scripts/isolated-kde.sh python -I scripts/gui_engine25.py "$exe" "$lab/pause-$mode" "$mode" 131
+done
+```

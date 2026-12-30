@@ -253,7 +253,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     server=sp.Popen(['/usr/bin/Xwayland','-displayfd',str(w),'-nolisten','tcp','-geometry','1200x800','-auth',auth,'-noreset'],pass_fds=(w,),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     os.close(w)
     app=bus=None
-    tty_master=tty_slave=None
+    tty_master=tty_slave=probe_fd=None
     try:
         assert select.select([r],[],[],10)[0]
         n=os.read(r,32).strip();os.close(r);assert n.isdigit()
@@ -275,6 +275,10 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if not os.environ['DBUS_SESSION_BUS_ADDRESS']:raise RuntimeError('隔离总线启动失败')
         d=display.Display(name);screen=d.screen().root
         trace=root/'events'
+        if scenario=='131':
+            # Keep GPUI's own probe output out of the process disk-write counter.
+            probe_fd=os.memfd_create('taba-foreground-probe')
+            trace=Path(f'/proc/self/fd/{probe_fd}')
         def wait_frame(*conditions,after=0):
             deadline=time.monotonic()+8
             while time.monotonic()<deadline and app.poll() is None:
@@ -1685,7 +1689,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     finally:
         if app:
             (out/'events.txt').write_bytes(b''.join(l for l in trace.read_bytes().splitlines(True) if l.startswith(b'TABA_UI ')))
-        for fd in (tty_master,tty_slave):
+        for fd in (tty_master,tty_slave,probe_fd):
             if fd is not None:os.close(fd)
         for p in [app,bus,server]:
             if p and p.poll() is None:
