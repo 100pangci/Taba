@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod continuity;
 mod document;
 pub use document::{Document, Editor, Launch, candidate};
 const MANIFEST: &str = "record.json";
@@ -431,22 +432,19 @@ impl Snapshot {
         let _guard = copy.check()?;
         let _lease = lock_sidecar(&copy.folder.join(MANIFEST), c)?;
         self.validate(c)?;
-        let r = &copy.record;
+        let history = continuity::Continuity::lock(&copy, c)?;
         let place = copy.location();
         let source = &place.source;
-        if stamp(source)? != r.original || source_digest(source, &r.original, c)? != r.archive_hash
-        {
-            return Err(Error::msg(Code::Changed, "update.changed").at(source));
-        }
+        let (a, verified_digest) = history.resolve(&copy, c)?;
         if !self.modified() {
             return Ok(copy);
         }
-        let a = list_chain(source, &place.chain, None, c)?;
-        if a.chain != r.chain || a.stamps[0] != r.original {
-            return Err(changed());
-        }
-        let plan = UpdatePlan::replace_member(&a, &r.member, &copy.path(), c)?;
-        if plan.source_digest() != r.archive_hash {
+        copy.record.member.index = a.member(&copy.record.member.path, c)?.index;
+        copy.record.chain.clone_from(&a.chain);
+        copy.record.original = a.stamps[0].clone();
+        let plan = UpdatePlan::replace_member(&a, &copy.record.member, &copy.path(), c)?;
+        copy.record.archive_hash = verified_digest;
+        if plan.source_digest() != copy.record.archive_hash {
             return Err(changed());
         }
         let mut published = None;
@@ -475,6 +473,7 @@ impl Snapshot {
                 return Err(changed());
             }
             let e = updated.member(&copy.record.member.path, c)?;
+            history.advance(&copy.record, &version, digest, c)?;
             copy.record.member.index = e.index;
             copy.record.chain = updated.chain;
             copy.record.original = version;

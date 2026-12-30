@@ -1275,3 +1275,157 @@ fn concurrent_zip_directory_reads_keep_identical_timestamps() {
         }
     });
 }
+
+#[test]
+fn sibling_edits_follow_verified_commits_across_restarts() {
+    for format in [Format::Zip, Format::Seven] {
+        let root = sandbox();
+        let dir = root.path();
+        let source = dir.join(format!("outer.{}", format.extension()));
+        let create_layer = |target: &Path, inputs: &[std::path::PathBuf]| {
+            create(
+                target,
+                inputs,
+                &CreateOptions {
+                    format,
+                    ..Default::default()
+                },
+                &Control::default(),
+            )
+            .unwrap();
+        };
+        let files = [dir.join("a.txt"), dir.join("b.txt")];
+        for file in &files {
+            fs::write(file, "base").unwrap();
+        }
+        let inner = dir.join(format!("inner.{}", format.extension()));
+        create_layer(&inner, &files);
+        let other = dir.join(format!("other.{}", format.extension()));
+        fs::copy(&inner, &other).unwrap();
+        create_layer(
+            &source,
+            &[
+                files[0].clone(),
+                files[1].clone(),
+                inner.clone(),
+                other.clone(),
+            ],
+        );
+        let storage = dir.join("edits");
+        let store = || edit::Store::open(&storage).unwrap();
+        let layer = |p: &Path| vec![p.file_name().unwrap().to_str().unwrap().to_owned()];
+        let cases = [
+            (vec![], "a.txt"),
+            (vec![], "b.txt"),
+            (layer(&inner), "a.txt"),
+            (layer(&inner), "b.txt"),
+            (layer(&other), "a.txt"),
+            (vec![], "a.txt"),
+        ];
+        let read =
+            |chain: &[String]| list_chain(&source, chain, None, &Control::default()).unwrap();
+        let copies = cases
+            .iter()
+            .map(|(chain, name)| {
+                store()
+                    .checkout(&read(chain), name, None, &Control::default())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for (i, text) in [
+            (0, "A"),
+            (1, "B"),
+            (0, "AA"),
+            (2, "inner-A"),
+            (3, "inner-B"),
+            (4, "other-A"),
+            (2, "again"),
+        ] {
+            fs::write(copies[i].path(), text).unwrap();
+            store()
+                .load(copies[i].id())
+                .unwrap()
+                .snapshot(&Control::default())
+                .unwrap()
+                .apply(&Control::default())
+                .unwrap();
+        }
+        for ((chain, name), expected) in
+            cases.iter().zip(["AA", "B", "again", "inner-B", "other-A"])
+        {
+            assert_eq!(
+                preview_entry(&read(chain), name, None, &Control::default())
+                    .unwrap()
+                    .text,
+                expected
+            );
+        }
+        let unchanged = fs::read(&source).unwrap();
+        fs::write(copies[5].path(), "conflict").unwrap();
+        assert_eq!(
+            copies[5]
+                .snapshot(&Control::default())
+                .unwrap()
+                .apply(&Control::default())
+                .unwrap_err()
+                .code,
+            Code::Changed
+        );
+        assert_eq!(fs::read(&source).unwrap(), unchanged);
+        assert_eq!(fs::read(copies[5].path()).unwrap(), b"conflict");
+    }
+}
+
+#[test]
+fn sibling_edits_reject_missing_proof_and_external_replacement() {
+    for replace in [false, true] {
+        let root = sandbox();
+        let dir = root.path();
+        let archive = dir.join("work.zip");
+        let inputs = [dir.join("a.txt"), dir.join("b.txt")];
+        for file in &inputs {
+            fs::write(file, "base").unwrap();
+        }
+        create(
+            &archive,
+            &inputs,
+            &CreateOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let store = edit::Store::open(&dir.join("edits")).unwrap();
+        let a = list(&archive, None, &Control::default()).unwrap();
+        let checkout = |name| store.checkout(&a, name, None, &Control::default()).unwrap();
+        let first = checkout("a.txt");
+        let second = checkout("b.txt");
+        fs::write(first.path(), "A").unwrap();
+        fs::write(second.path(), "B").unwrap();
+        let pending = second.snapshot(&Control::default()).unwrap();
+        first
+            .snapshot(&Control::default())
+            .unwrap()
+            .apply(&Control::default())
+            .unwrap();
+        let before = fs::read(&archive).unwrap();
+        if replace {
+            let external = dir.join("external.zip");
+            fs::write(&external, &before).unwrap();
+            fs::rename(external, &archive).unwrap();
+        } else {
+            let proof = fs::read_dir(store.root())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|e| e == "json"))
+                .unwrap();
+            fs::remove_file(proof).unwrap();
+        }
+        assert_eq!(
+            pending.apply(&Control::default()).unwrap_err().code,
+            Code::Changed
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        let target = dir.join("export.txt");
+        pending.export(&target, &Control::default()).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"B");
+    }
+}
