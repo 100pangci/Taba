@@ -1,6 +1,7 @@
 //! Shared document commands. All filesystem, association, digest and codec
 //! work runs on the existing cancellable job runner or the edit monitor.
 use crate::*;
+mod manage;
 mod watch;
 use watch::{Monitor, Notice, Request};
 
@@ -33,6 +34,9 @@ impl Origin {
 pub enum DocumentDialog {
     With(Origin),
     Pending(Vec<Arc<edit::Copy>>),
+    Filter(Vec<Arc<edit::Copy>>),
+    Batch(Vec<Arc<edit::Snapshot>>),
+    Cleanup(Vec<Arc<edit::Snapshot>>),
     Check(Arc<edit::Snapshot>),
     Export(Arc<edit::Snapshot>),
     Discard(Arc<edit::Snapshot>),
@@ -43,6 +47,8 @@ pub enum DocumentDialog {
 pub(super) enum Action {
     Open(Origin, edit::Editor),
     Pending,
+    Inspect(Vec<Arc<edit::Copy>>, String),
+    Clean(Vec<Arc<edit::Snapshot>>),
     Check(Arc<edit::Copy>),
     Write(Arc<edit::Snapshot>),
     Export(Arc<edit::Snapshot>, PathBuf),
@@ -55,6 +61,7 @@ pub(super) enum Event {
     Dialog(Box<Dialog>),
     Updated(Arc<edit::Copy>),
     Discarded(String),
+    Cleaned(Vec<String>, Box<Dialog>, bool),
     MemberChanges(PathBuf),
     Exported,
 }
@@ -62,6 +69,8 @@ impl Action {
     pub(super) fn label(&self) -> &'static str {
         match self {
             Self::Open(..) => "cmd.OpenWith",
+            Self::Inspect(..) => "edit.inspect",
+            Self::Clean(_) => "edit.clean",
             Self::Pending | Self::Check(_) => "cmd.Edits",
             Self::Write(_) => "edit.write",
             Self::Export(..) => "edit.save",
@@ -72,7 +81,7 @@ impl Action {
     pub(super) fn object(&self) -> String {
         match self {
             Self::Open(origin, _) => origin.label(),
-            Self::Pending => String::new(),
+            Self::Inspect(..) | Self::Clean(_) | Self::Pending => String::new(),
             Self::Check(copy) => copy.logical_name(),
             Self::Write(snapshot) | Self::Discard(snapshot) | Self::Export(snapshot, _) => {
                 snapshot.copy.logical_name()
@@ -117,6 +126,8 @@ impl Action {
                 })?;
                 Ok(Event::Launched(copy, terminal))
             }
+            Self::Inspect(items, q) => manage::inspect(items, q, c),
+            Self::Clean(items) => Ok(manage::clean(items, c)),
             Self::Pending => {
                 let saved = edit::Store::existing()?
                     .map(|store| store.inventory(c))
@@ -149,7 +160,13 @@ impl Action {
                     let mut d = Dialog::named(
                         Sheet::Document(DocumentDialog::Pending(items)),
                         "cmd.Edits",
-                        &[Button::Ok, Button::Reopen, Button::Reveal, Button::Close],
+                        &[
+                            Button::Ok,
+                            Button::Reopen,
+                            Button::Reveal,
+                            Button::Inspect,
+                            Button::Close,
+                        ],
                     );
                     d.message(Message::text("edit.retain"));
                     d.fields
@@ -406,6 +423,16 @@ impl Ui {
                 "edit.success"
             }
             Event::Exported => "edit.exported",
+            Event::Cleaned(ids, dialog, _) => {
+                for id in ids {
+                    if let Some(m) = &self.edits.monitor {
+                        let _ = m.tx.send(Request::Forget(id.clone()));
+                    }
+                    self.edits.pending.retain(|item| item.copy.id() != id);
+                }
+                self.push(*dialog);
+                return;
+            }
             Event::Discarded(id) => {
                 if let Some(m) = &self.edits.monitor {
                     let _ = m.tx.send(Request::Forget(id.clone()));
@@ -576,6 +603,32 @@ impl Ui {
                 return Ok(true);
             }
             (Confirm(a, plan), Button::Apply) => Action::Commit(a.clone(), plan.clone()),
+            (Pending(entries), Button::Inspect) => {
+                let mut form = Dialog::named(
+                    Sheet::Document(Filter(entries.clone())),
+                    "edit.inspect",
+                    &[Button::Inspect, Button::Close],
+                );
+                form.fields.push(Field::text("query", "edit.filter", ""));
+                form.message(Message::text("edit.scan"));
+                self.pop();
+                self.push(form);
+                return Ok(true);
+            }
+            (Filter(items), Button::Inspect) => {
+                Action::Inspect(items.clone(), d.get("query").to_owned())
+            }
+            (Batch(items), Button::Clean) => {
+                let form = manage::confirm(items, d.get("numbers"))?;
+                self.push(form);
+                return Ok(true);
+            }
+            (Cleanup(items), Button::Clean) => {
+                if d.index("closed") != 1 {
+                    return Err(Error::option("edit.close_note"));
+                }
+                Action::Clean(items.clone())
+            }
             (Pending(entries), Button::Ok | Button::Reopen | Button::Reveal) => {
                 let item = entries[d.index("member")].clone();
                 if b == Button::Reopen {
@@ -640,7 +693,7 @@ impl Ui {
             (Discard(state), Button::Discard) => Action::Discard(state.clone()),
             _ => return Ok(false),
         };
-        let nested = matches!(sheet, Export(_) | Discard(_));
+        let nested = matches!(sheet, Export(_) | Discard(_) | Cleanup(_));
         let binding = d.binding.clone();
         self.pop();
         if nested {

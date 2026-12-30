@@ -353,6 +353,9 @@ fn result_phase(res: &Result<Outcome>) -> Phase {
     match res {
         Ok(Outcome::Summary(warnings, _)) if *warnings != 0 => Phase::Partial,
         Ok(Outcome::Batch(batch)) => batch.phase(),
+        Ok(Outcome::Document(e)) if matches!(**e, edits::Event::Cleaned(_, _, true)) => {
+            Phase::Partial
+        }
         Ok(Outcome::Written(r)) if r.is_partial() => Phase::Partial,
         Ok(_) => Phase::Completed,
         Err(e) if e.code == Code::Cancelled => Phase::Cancelled,
@@ -384,6 +387,9 @@ impl Job {
         self.control.finish(phase);
     }
     fn final_result(&self, res: Result<Outcome>) -> Result<Outcome> {
+        if matches!(&res,Ok(Outcome::Document(e)) if matches!(**e,edits::Event::Cleaned(..))) {
+            return res;
+        }
         let waiting = matches!(
             &res,
             Ok(Outcome::Plan(_)
