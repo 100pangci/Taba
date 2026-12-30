@@ -10,6 +10,7 @@ use std::{
     io::{self, Read, Write},
     os::fd::{AsFd, AsRawFd},
     os::unix::fs::FileTypeExt,
+    sync::Weak,
     time::{Duration, Instant},
 };
 use taba_core::transfer::{MAX_BYTES, parse_uris};
@@ -57,6 +58,7 @@ struct State {
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 struct Offer {
+    lifetime: Arc<()>,
     object: offer::WlDataOffer,
     mime: Option<&'static str>,
     copy: bool,
@@ -73,6 +75,7 @@ struct Landing {
     data: Option<Result<Data>>,
 }
 struct Owned {
+    lifetime: Arc<()>,
     source: source::WlDataSource,
     id: u64,
     files: Arc<FileSet>,
@@ -196,14 +199,23 @@ impl Driver for Wayland {
                 }
             }
             FileRequest::Read(id) => {
+                // A superseding request revokes the previous pipe, even
+                // when the compositor is still offering the same selection.
                 let ok = s
                     .selected
-                    .as_ref()
-                    .and_then(|v| v.mime.map(|mime| (v.object.clone(), mime)))
-                    .is_some_and(|(object, mime)| s.receive(id, false, &object, mime).is_ok());
+                    .as_mut()
+                    .and_then(|v| {
+                        v.lifetime = Arc::new(());
+                        v.mime
+                            .map(|mime| (v.object.clone(), mime, Arc::downgrade(&v.lifetime)))
+                    })
+                    .is_some_and(|(object, mime, lifetime)| {
+                        s.receive(id, false, &object, mime, lifetime).is_ok()
+                    });
                 if ok {
                     s.selection_read = Some((id, s.epoch));
                 } else {
+                    s.selection_read = None;
                     s.emit(Event::Read(id, Err(empty())))
                 }
             }
@@ -219,6 +231,11 @@ impl Drop for Wayland {
         s.selected = None;
         s.candidate = None;
         s.landing = None;
+        // All offer tokens are revoked. Nonblocking workers wake within
+        // a poll interval and drop the last file-set lease on their way out.
+        for worker in s.workers.drain(..) {
+            let _ = worker.join();
+        }
         if let Some(d) = s.device.take() {
             d.release();
         }
@@ -266,7 +283,12 @@ impl State {
         for mime in [URI, KDE, GNOME] {
             source.offer(mime.into());
         }
-        let record = Owned { source, id, files };
+        let record = Owned {
+            source,
+            id,
+            files,
+            lifetime: Arc::new(()),
+        };
         match kind {
             SendKind::Clipboard => {
                 device.set_selection(Some(&record.source), serial);
@@ -287,6 +309,7 @@ impl State {
         drag: bool,
         object: &offer::WlDataOffer,
         mime: &str,
+        lifetime: Weak<()>,
     ) -> Result<()> {
         if self.workers.len() >= 8 {
             return Err(unavailable());
@@ -296,7 +319,7 @@ impl State {
         drop(writer);
         let tx = self.tx.clone();
         self.workers.push(std::thread::spawn(move || {
-            let result = receive_pipe(read);
+            let result = receive_pipe(read, &lifetime, DEADLINE);
             let _ = tx.send((id, drag, result));
         }));
         Ok(())
@@ -334,17 +357,30 @@ fn nonblocking(file: &impl AsRawFd) -> io::Result<i32> {
 }
 // Poll a single transfer descriptor on its worker. Sleeping between
 // partial writes can leave a gap right at an Xwayland INCR boundary.
-fn ready(file: &impl AsRawFd, events: i16, started: Instant) -> bool {
+fn ready(
+    file: &impl AsRawFd,
+    events: i16,
+    started: Instant,
+    lifetime: &Weak<()>,
+    timeout: Duration,
+) -> bool {
     let mut fds = libc::pollfd {
         fd: file.as_raw_fd(),
         events,
         revents: 0,
     };
-    while let Some(left) = DEADLINE.checked_sub(started.elapsed()) {
+    while let Some(left) = timeout.checked_sub(started.elapsed()) {
+        if lifetime.strong_count() == 0 {
+            return false;
+        }
+        let interval = left.as_millis().clamp(1, 50) as i32;
         // SAFETY: The worker owns one live descriptor and one writable pollfd.
-        let n = unsafe { libc::poll(&mut fds, 1, left.as_millis() as i32) };
-        if n >= 0 {
-            return n > 0 && fds.revents & libc::POLLNVAL == 0;
+        let n = unsafe { libc::poll(&mut fds, 1, interval) };
+        if n == 0 {
+            continue;
+        }
+        if n > 0 {
+            return fds.revents & libc::POLLNVAL == 0;
         }
         if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             break;
@@ -352,21 +388,24 @@ fn ready(file: &impl AsRawFd, events: i16, started: Instant) -> bool {
     }
     false
 }
-fn receive_pipe(mut pipe: io::PipeReader) -> Result<Data> {
+fn receive_pipe(mut pipe: io::PipeReader, lifetime: &Weak<()>, timeout: Duration) -> Result<Data> {
     nonblocking(&pipe)?;
-    let start = Instant::now();
+    let mut start = Instant::now();
     let mut bytes = Vec::new();
     let mut block = [0u8; 16384];
     loop {
-        if start.elapsed() > DEADLINE {
+        if lifetime.strong_count() == 0 || start.elapsed() > timeout {
             return Err(unavailable());
         }
         match pipe.read(&mut block) {
             Ok(0) => return parse_uris(&bytes),
-            Ok(n) if bytes.len() + n <= MAX_BYTES => bytes.extend_from_slice(&block[..n]),
+            Ok(n) if bytes.len() + n <= MAX_BYTES => {
+                bytes.extend_from_slice(&block[..n]);
+                start = Instant::now();
+            }
             Ok(_) => return Err(Error::option("transfer.limit")),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if !ready(&pipe, libc::POLLIN, start) {
+                if !ready(&pipe, libc::POLLIN, start, lifetime, timeout) {
                     return Err(unavailable());
                 }
             }
@@ -390,35 +429,43 @@ fn send_error() -> Error {
 // Linux can reduce new pipes to two pages at the per-user soft limit.
 // Resizing may work after a concurrent transfer closes. Never change the
 // system limit or emit a prefix as a substitute for the complete list.
-fn reserve_block(pipe: &File, wait: Duration) -> Result<()> {
+fn reserve_block(pipe: &File, need: usize, wait: Duration, lifetime: &Weak<()>) -> Result<()> {
     let fd = pipe.as_raw_fd();
     let start = Instant::now();
     loop {
         // SAFETY: the sending worker owns this descriptor. Both operations
         // act on this pipe only and take no pointer arguments.
         let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
-        if capacity >= BRIDGE_BLOCK as i32 {
+        if lifetime.strong_count() == 0 {
+            return Err(stale());
+        }
+        if capacity >= need as i32 {
             return Ok(());
         }
         if capacity < 0 || start.elapsed() >= wait {
             return Err(Error::option("transfer.pipe"));
         }
         // SAFETY: same live descriptor; the third argument is an integer.
-        if unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 64 * 1024) } >= BRIDGE_BLOCK as i32 {
+        if unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, need as i32) } >= need as i32 {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(30));
     }
 }
 
-fn drained(pipe: &impl AsRawFd, started: Instant) -> bool {
+fn drained(pipe: &impl AsRawFd, mut started: Instant, lifetime: &Weak<()>) -> bool {
+    let mut previous = i32::MAX;
     let fd = pipe.as_raw_fd();
-    while started.elapsed() < DEADLINE {
+    while lifetime.strong_count() > 0 && started.elapsed() < DEADLINE {
         let mut unread: libc::c_int = 0;
         // SAFETY: the descriptor stays open for this worker, and FIONREAD
         // writes one integer. Only called for a pipe.
         if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut unread) } < 0 {
             return false;
+        }
+        if unread < previous {
+            previous = unread;
+            started = Instant::now();
         }
         if unread == 0 {
             return true;
@@ -428,11 +475,23 @@ fn drained(pipe: &impl AsRawFd, started: Instant) -> bool {
     false
 }
 
+#[cfg(test)]
 fn send_bytes(pipe: &mut File, bytes: &[u8]) -> Result<()> {
     write_selection(pipe, bytes, RESERVE_WAIT)
 }
 
+#[cfg(test)]
 fn write_selection(pipe: &mut File, bytes: &[u8], reserve_wait: Duration) -> Result<()> {
+    let owner = Arc::new(());
+    write_offer(pipe, bytes, reserve_wait, &Arc::downgrade(&owner))
+}
+
+fn write_offer(
+    pipe: &mut File,
+    bytes: &[u8],
+    reserve_wait: Duration,
+    lifetime: &Weak<()>,
+) -> Result<()> {
     let flags = nonblocking(pipe).map_err(|_| send_error())?;
     let fifo = pipe
         .metadata()
@@ -444,13 +503,15 @@ fn write_selection(pipe: &mut File, bytes: &[u8], reserve_wait: Duration) -> Res
         // Packet mode would split a write into PIPE_BUF records.
         return Err(Error::option("transfer.pipe"));
     }
-    if incremental {
-        reserve_block(pipe, reserve_wait)?;
+    // Even a sub-block list can exceed this particular pipe's capacity.
+    // Reserve the entire first write before exposing any URI to the reader.
+    if fifo {
+        reserve_block(pipe, bytes.len().min(BRIDGE_BLOCK), reserve_wait, lifetime)?;
     }
-    let start = Instant::now();
+    let mut start = Instant::now();
     for (i, mut block) in bytes.chunks(BRIDGE_BLOCK).enumerate() {
         if incremental {
-            if !drained(pipe, start) {
+            if !drained(pipe, start, lifetime) {
                 return Err(send_error());
             }
             if i > 0 {
@@ -460,14 +521,17 @@ fn write_selection(pipe: &mut File, bytes: &[u8], reserve_wait: Duration) -> Res
             }
         }
         while !block.is_empty() {
-            if start.elapsed() >= DEADLINE {
+            if lifetime.strong_count() == 0 || start.elapsed() >= DEADLINE {
                 return Err(send_error());
             }
             match pipe.write(block) {
                 Ok(0) => return Err(send_error()),
-                Ok(n) => block = &block[n..],
+                Ok(n) => {
+                    block = &block[n..];
+                    start = Instant::now();
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if !ready(pipe, libc::POLLOUT, start) {
+                    if !ready(pipe, libc::POLLOUT, start, lifetime, DEADLINE) {
                         return Err(send_error());
                     }
                 }
@@ -641,12 +705,14 @@ impl Dispatch<source::WlDataSource, SendKind> for State {
                     s.emit(Event::SendFailed(id, send_error()));
                     return;
                 }
+                let lifetime = Arc::downgrade(&owned.lifetime);
                 let files = owned.files.clone();
                 let events = s.events.clone();
                 s.workers.push(std::thread::spawn(move || {
                     let mut pipe = File::from(fd);
                     if let Some(bytes) = encoded(&files, &mime_type)
-                        && let Err(error) = send_bytes(&mut pipe, &bytes)
+                        && let Err(error) = write_offer(&mut pipe, &bytes, RESERVE_WAIT, &lifetime)
+                        && lifetime.strong_count() > 0
                     {
                         let _ = events.send(Event::SendFailed(id, error));
                     }
@@ -705,6 +771,7 @@ impl Dispatch<device::WlDataDevice, ()> for State {
         match e {
             device::Event::DataOffer { id } => {
                 s.candidate = Some(Offer {
+                    lifetime: Arc::new(()),
                     object: id,
                     mime: None,
                     copy: false,
@@ -739,7 +806,10 @@ impl Dispatch<device::WlDataDevice, ()> for State {
                 let id = s.sequence;
                 // Read the bounded URI description on enter, never the files.
                 // The user must drop before any path is accessed.
-                let data = s.receive(id, true, &obj, mime).err().map(Err);
+                let data = s
+                    .receive(id, true, &obj, mime, Arc::downgrade(&offer.lifetime))
+                    .err()
+                    .map(Err);
                 s.landing = Some(Landing {
                     id,
                     offer,
@@ -807,6 +877,60 @@ mod tests {
         let mut actual = Vec::new();
         reader.read_to_end(&mut actual).unwrap();
         assert_eq!(actual, small);
+    }
+
+    #[test]
+    fn stalled_receiver_below_bridge_threshold_never_gets_a_prefix() {
+        let (mut reader, mut writer) = test_pipe();
+        // SAFETY: This fresh pipe belongs exclusively to this test.
+        let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+        assert!(capacity > 0);
+        if capacity as usize >= BRIDGE_BLOCK {
+            return;
+        }
+        let bytes = vec![b'x'; capacity as usize + 1];
+        let result = write_selection(&mut writer, &bytes, Duration::ZERO);
+        drop(writer);
+        let mut seen = Vec::new();
+        reader.read_to_end(&mut seen).unwrap();
+        assert_eq!(seen.len(), 0);
+        assert_eq!(
+            result.unwrap_err().message,
+            Error::option("transfer.pipe").message
+        );
+    }
+
+    #[test]
+    fn owner_loss_interrupts_blocked_receive_and_stale_send() {
+        let owner = Arc::new(());
+        let lifetime = Arc::downgrade(&owner);
+        let (reader, _held_writer) = test_pipe();
+        let ticket = lifetime.clone();
+        let task = std::thread::spawn(move || receive_pipe(reader, &ticket, DEADLINE));
+        std::thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        drop(owner);
+        assert!(task.join().unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let (mut reader, mut writer) = test_pipe();
+        assert!(write_offer(&mut writer, b"file:///stale\r\n", RESERVE_WAIT, &lifetime).is_err());
+        drop(writer);
+        assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn slow_receive_uses_an_idle_deadline() {
+        let owner = Arc::new(());
+        let (reader, mut writer) = test_pipe();
+        let task = std::thread::spawn(move || {
+            for _ in 0..6 {
+                writer.write_all(b"file:///example\r\n").unwrap();
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        });
+        let result = receive_pipe(reader, &Arc::downgrade(&owner), Duration::from_millis(350));
+        task.join().unwrap();
+        assert_eq!(result.unwrap(), vec![PathBuf::from("/example"); 6]);
     }
 
     #[test]

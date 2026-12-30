@@ -587,6 +587,7 @@ impl State {
         if let Some(minimum) = item.minimum {
             if !prop.value.is_empty() {
                 item.bytes.extend_from_slice(&prop.value);
+                item.start = Instant::now();
                 return Ok(());
             }
             if item.bytes.len() < minimum {
@@ -596,7 +597,12 @@ impl State {
         }
         item.bytes.extend(prop.value);
         let result = parse_uris(&item.bytes);
-        self.deliver(result);
+        let (selection, owner) = (item.selection, item.owner);
+        if self.owner(selection)? != owner {
+            self.abort_read(stale());
+        } else {
+            self.deliver(result);
+        }
         Ok(())
     }
     fn abort_read(&mut self, error: Error) {
