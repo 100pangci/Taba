@@ -1000,7 +1000,11 @@ impl Scene {
         for (i, cmd) in commands.iter().enumerate() {
             let why = &ui.menu_reasons[i];
             let hot = i == ui.menu_item;
-            let hint = cmd.displayed_keys(self.terminal);
+            let hint = if menu == Menu::Context && *cmd == Cmd::Actions {
+                String::new()
+            } else {
+                cmd.displayed_keys(self.terminal)
+            };
             let label = format!(
                 "{} {}  {}",
                 match (hot, *cmd == Cmd::Mouse && ui.mouse, why.is_some()) {
@@ -1012,7 +1016,11 @@ impl Scene {
                     _ => " ",
                 },
                 ui.menu_label(menu, *cmd),
-                why.as_deref().unwrap_or(&hint)
+                if why.is_some() && menu == Menu::Context {
+                    ""
+                } else {
+                    why.as_deref().unwrap_or(&hint)
+                }
             );
             self.put(
                 x,
@@ -1035,6 +1043,9 @@ impl Scene {
         // The footer of the popup states what the menu works on, so the scope
         // is never left to the label of a single entry.
         let mut status = format!(" {}", lang.text("menu.close"));
+        if let Some(Some(reason)) = ui.menu_reasons.get(ui.menu_item) {
+            status = format!(" {reason}");
+        }
         if menu == Menu::Context
             && let Some(scope) = ui.context_scope()
         {

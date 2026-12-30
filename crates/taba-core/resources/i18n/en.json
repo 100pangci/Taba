@@ -40,6 +40,8 @@
   "menu.help": "Help",
   "menu.more": "More ▾",
   "menu.action": "Actions ▾",
+  "menu.selection": "Selection and advanced  ›",
+  "menu.previous": "‹  Back",
   "menu.close": "Close menu",
   "menu.scope": "{count} selected",
   "menu.test_archive": "Test entire archive",

@@ -40,6 +40,8 @@
   "menu.help": "帮助",
   "menu.more": "更多 ▾",
   "menu.action": "操作 ▾",
+  "menu.selection": "选择与高级操作  ›",
+  "menu.previous": "‹  返回上级",
   "menu.close": "关闭菜单",
   "menu.scope": "已选 {count} 项",
   "menu.test_archive": "测试整个压缩包",

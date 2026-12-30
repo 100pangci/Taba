@@ -58,6 +58,25 @@ pub enum Pointer {
     Wheel(i32),
     Pan(isize),
 }
+pub(super) struct ParentMenu {
+    commands: Vec<Cmd>,
+    reasons: Vec<Option<String>>,
+    cursor: usize,
+}
+
+const SECONDARY: &[Cmd] = &[
+    Cmd::Locate,
+    Cmd::Select,
+    Cmd::Anchor,
+    Cmd::Range,
+    Cmd::All,
+    Cmd::Clear,
+    Cmd::Invert,
+    Cmd::OpenArchive,
+    Cmd::OpenWith,
+    Cmd::Salvage,
+];
+
 impl Ui {
     pub fn select_menu(&mut self, menu: Menu, x: i32, y: i32) {
         self.stop_preflight();
@@ -68,7 +87,29 @@ impl Ui {
         if matches!(menu, Menu::Context | Menu::Main(2)) && self.repair_source().is_some() {
             self.request_rar();
         }
+        self.menu_parent = None;
         self.menu_snapshot = self.commands(menu);
+        if menu == Menu::Context {
+            self.menu_snapshot.retain(|c| !SECONDARY.contains(c));
+            for cmd in [
+                Cmd::Enter,
+                Cmd::Extract,
+                Cmd::Add,
+                Cmd::Test,
+                Cmd::Preview,
+                Cmd::Delete,
+                Cmd::Find,
+                Cmd::Info,
+                Cmd::Append,
+                Cmd::CopyFiles,
+                Cmd::PasteFiles,
+                Cmd::Actions,
+            ] {
+                if !self.menu_snapshot.contains(&cmd) {
+                    self.menu_snapshot.push(cmd)
+                }
+            }
+        }
         let b = &self.browser;
         self.menu_context = (b.generation, b.selection_revision, b.pos.cursor);
         self.menu_reasons = self
@@ -100,6 +141,17 @@ impl Ui {
         }
         false
     }
+    fn return_context(&mut self) {
+        if let Some(menu) = self.menu_parent.take() {
+            self.invalidate_input();
+            self.menu_snapshot = menu.commands;
+            self.menu_reasons = menu.reasons;
+            self.menu_item = menu.cursor;
+        } else {
+            self.close_menu()
+        }
+    }
+
     fn activate_menu(&mut self, i: usize) {
         if self.menu_changed() {
             return;
@@ -107,6 +159,26 @@ impl Ui {
         let Some(&cmd) = self.menu_snapshot.get(i) else {
             return;
         };
+        if self.menu == Some(Menu::Context) && cmd == Cmd::Actions {
+            if self.menu_parent.is_some() {
+                self.return_context();
+                return;
+            }
+            self.invalidate_input();
+            let mut children = SECONDARY.to_vec();
+            if !self.menu_snapshot.contains(&Cmd::Repair) {
+                children.push(Cmd::Repair)
+            }
+            children.push(Cmd::Actions);
+            let reasons = children.iter().map(|&cmd| self.reason(cmd)).collect();
+            self.menu_parent = Some(ParentMenu {
+                commands: std::mem::replace(&mut self.menu_snapshot, children),
+                reasons: std::mem::replace(&mut self.menu_reasons, reasons),
+                cursor: i,
+            });
+            self.menu_item = 0;
+            return;
+        }
         if let Some(reason) = self.menu_reasons[i].clone() {
             self.close_menu();
             self.message = reason;
@@ -140,6 +212,7 @@ impl Ui {
         }
     }
     pub fn close_menu(&mut self) {
+        self.menu_parent = None;
         self.menu_reasons.clear();
         self.menu_engine = None;
         self.menu_snapshot.clear();
@@ -1473,7 +1546,15 @@ impl Ui {
             }
             self.menu_item %= n;
             match k {
-                "escape" => self.close_menu(),
+                "escape" => self.return_context(),
+                "left" if self.menu_parent.is_some() => self.return_context(),
+                "right" if menu == Menu::Context && commands[self.menu_item] == Cmd::Actions => {
+                    self.activate_menu(self.menu_item)
+                }
+                "tab" if menu == Menu::Context => self.menu_item = (self.menu_item + 1) % n,
+                "shift-tab" if menu == Menu::Context => {
+                    self.menu_item = (self.menu_item + n - 1) % n
+                }
                 "up" => self.menu_item = (self.menu_item + n - 1) % n,
                 "down" => self.menu_item = (self.menu_item + 1) % n,
                 "left" | "right" | "tab" | "shift-tab" => {

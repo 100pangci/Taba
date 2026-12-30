@@ -4441,3 +4441,31 @@ fn explicit_clipboard_range_is_bound_to_the_marked_view() {
     assert!(!ui.busy());
     assert!(ui.take_file_request().is_none());
 }
+
+#[test]
+fn context_levels_restore_focus_and_keep_disabled_commands_bound() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        ui.select_menu(Menu::Context, 0, 0);
+        let i = ui
+            .menu_snapshot
+            .iter()
+            .position(|c| *c == Cmd::Actions)
+            .unwrap();
+        ui.menu_item = i;
+        ui.key("right", false);
+        assert!(ui.menu_snapshot.contains(&Cmd::Select));
+        assert!(ui.menu_snapshot.contains(&Cmd::Locate));
+        ui.key("escape", false);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(ui.menu_item, i);
+        click(&mut ui, Target::MenuItem(i));
+        let disabled = ui.menu_reasons.iter().position(Option::is_some).unwrap();
+        ui.menu_item = disabled;
+        let reason = ui.menu_reasons[disabled].clone().unwrap();
+        ui.key("enter", false);
+        assert_eq!(ui.message, reason);
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+    }
+}

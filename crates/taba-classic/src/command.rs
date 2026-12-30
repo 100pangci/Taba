@@ -245,6 +245,15 @@ impl Ui {
         }
         // Integrity checks always cover the open archive, even when only
         // a few entries are marked for extraction.
+        if cmd == Cmd::Actions {
+            return lang
+                .text(if self.menu_parent.is_some() {
+                    "menu.previous"
+                } else {
+                    "menu.selection"
+                })
+                .into();
+        }
         if cmd == Cmd::Test && b.archive().is_some() {
             return lang.text("menu.test_archive").into();
         }
