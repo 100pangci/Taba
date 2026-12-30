@@ -68,3 +68,14 @@ taba extract lha_lh7.lzh --dest regular --skip-links --json
 ```
 
 `--plan` 仅预览包内成员处理，不授权替换磁盘文件。指定 `--entry`、子目录或后台队列时不接受这些全包策略。用 `python3 -I scripts/verify_member_policies.py "$exe" "$lab/samples"` 复验，保留严格模式测试的独立结果。Notepad++ 8.7.5 NSIS 保留两份时写出 248 项，跳过重复项时写出 247 项。LH7 LZH 提取 4 项，另有 2 条链接被跳过。
+
+## ZIP 文件名编码
+
+打开 ZIP 后，从“信息”选择文件名编码，点“预览文件名”。核对示例后应用。返回该层根目录时会清除搜索和选择。选 `auto` 恢复自动。选择只影响当前归档层，重新打开时不保留。
+
+```sh
+taba list old.zip --encoding cp932 --json
+taba extract old.zip --encoding gbk --entry 说明.txt --dest output
+```
+
+前台 list、test、extract 支持 auto、utf-8、gbk（cp936）、gb18030、cp932、cp437。自动模式沿用引擎结果，未标记名称中的单个 C1 字节可按 CP437 恢复。手动解码限普通单卷 ZIP，要求本地头和中央目录相符。UTF-8 标志或 Unicode 路径字段存在时沿用引擎解析，不强制覆盖。手动选项不能无损往返或存在危险路径、重名冲突时拒绝应用。改变名称映射后只读，可将内容提取到新目录。选 auto 后重新评估可写性。

@@ -4387,3 +4387,32 @@ fn special_member_choices_preview_and_cancel_in_both_shells() {
         assert!(!a.suggested.exists());
     }
 }
+
+#[test]
+fn zip_name_preview_has_safe_focus_and_clears_previous_marks() {
+    let dir = sandbox();
+    let source = dir.path().join("simple.zip");
+    create(
+        &source,
+        &[dir.path().join("说明.txt")],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(&source, terminal);
+        ui.browser.mark_all(false);
+        let current = ui.browser.archive().unwrap().clone();
+        ui.archive_action(current.clone(), Cmd::Info);
+        click(&mut ui, Target::Field(0));
+        click(&mut ui, Target::Option(5));
+        ui.press(Button::Decode);
+        settle(&mut ui);
+        assert_eq!(ui.dialogs.last().unwrap().button(), Some(Button::Close));
+        assert!(Arc::ptr_eq(ui.browser.archive().unwrap(), &current));
+        ui.press(Button::Apply);
+        settle(&mut ui);
+        assert_eq!(ui.browser.archive().unwrap().zip_encoding(), "cp437");
+        assert!(ui.browser.pos.marked.is_empty());
+    }
+}

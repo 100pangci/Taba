@@ -32,6 +32,8 @@ impl Origin {
     }
 }
 pub enum DocumentDialog {
+    Names(Arc<Archive>),
+    Decoded(Arc<Archive>, Arc<Archive>),
     With(Origin),
     Pending(Vec<Arc<edit::Copy>>),
     Filter(Vec<Arc<edit::Copy>>),
@@ -45,6 +47,8 @@ pub enum DocumentDialog {
 }
 
 pub(super) enum Action {
+    Decode(Arc<Archive>, usize),
+    Install(Arc<Archive>, Arc<Archive>, Location, Sort),
     Open(Origin, edit::Editor),
     Pending,
     Inspect(Vec<Arc<edit::Copy>>, String),
@@ -57,6 +61,7 @@ pub(super) enum Action {
     Commit(Arc<Archive>, Arc<UpdatePlan>),
 }
 pub(super) enum Event {
+    Reindex(Arc<Archive>, Box<View>),
     Launched(Option<Arc<edit::Copy>>, Option<Box<edit::Launch>>),
     Dialog(Box<Dialog>),
     Updated(Arc<edit::Copy>),
@@ -68,6 +73,7 @@ pub(super) enum Event {
 impl Action {
     pub(super) fn label(&self) -> &'static str {
         match self {
+            Self::Decode(..) | Self::Install(..) => "zip.preview",
             Self::Open(..) => "cmd.OpenWith",
             Self::Inspect(..) => "edit.inspect",
             Self::Clean(_) => "edit.clean",
@@ -80,6 +86,7 @@ impl Action {
     }
     pub(super) fn object(&self) -> String {
         match self {
+            Self::Decode(a, _) | Self::Install(a, ..) => a.logical_name(),
             Self::Open(origin, _) => origin.label(),
             Self::Inspect(..) | Self::Clean(_) | Self::Pending => String::new(),
             Self::Check(copy) => copy.logical_name(),
@@ -96,6 +103,39 @@ impl Action {
         binding: &Binding,
     ) -> Result<Event> {
         match self {
+            Self::Decode(a, index) => {
+                let decoded = a.zip_names(ZIP_ENCODINGS[*index], c)?;
+                let mut d = Dialog::named(
+                    Sheet::Document(DocumentDialog::Decoded(a.clone(), decoded.clone())),
+                    "zip.preview",
+                    &[Button::Close, Button::Apply],
+                );
+                d.message(Message::pair("zip.names", decoded.zip_encoding()));
+                d.message(Message::text("zip.rules"));
+                for (i, entry) in decoded.entries.iter().enumerate() {
+                    if d.lines.len() >= 26 {
+                        break;
+                    }
+                    if i % 256 == 0 {
+                        c.check()?
+                    }
+                    let old = &a.entries[i];
+                    if entry.path != old.path || i < 3 {
+                        d.lines.push(format!(
+                            "{} → {}",
+                            safe_text(&old.path),
+                            safe_text(&entry.path)
+                        ));
+                    }
+                }
+                Ok(Event::Dialog(Box::new(d)))
+            }
+            Self::Install(old, new, loc, sort) => {
+                let cat = Catalog::from_archive(new.clone(), c)?;
+                let view = View::read(cat, loc.clone(), *sort, c)?;
+                new.check_source_with(c)?;
+                Ok(Event::Reindex(old.clone(), Box::new(view)))
+            }
             Self::Open(origin, editor) => {
                 let (copy, launch) = match origin {
                     Origin::Disk(path) => (None, edit::Launch::prepare(path, editor, c)?),
@@ -398,6 +438,20 @@ impl Ui {
     pub(super) fn document_event(&mut self, event: Event) {
         let mut refresh = None;
         let notice = match event {
+            Event::Reindex(old, view) => {
+                if self
+                    .browser
+                    .archive()
+                    .is_some_and(|current| Arc::ptr_eq(current, &old))
+                {
+                    self.invalidate_input();
+                    self.browser.install_decoded(*view);
+                    self.address.set(self.browser.address());
+                    self.browser.ensure_visible(self.page);
+                    self.focus = Focus::List;
+                }
+                return;
+            }
             Event::Dialog(d) => {
                 self.push(*d);
                 return;
@@ -580,6 +634,24 @@ impl Ui {
         };
         use DocumentDialog::*;
         let action = match (sheet, b) {
+            (Names(_), Button::Ok) => {
+                self.pop();
+                return Ok(true);
+            }
+            (Names(a), Button::Decode) => Action::Decode(a.clone(), d.index("encoding")),
+            (Decoded(old, new), Button::Apply) => {
+                if !self
+                    .browser
+                    .archive()
+                    .is_some_and(|current| Arc::ptr_eq(current, old))
+                {
+                    return Err(Error::msg(Code::Changed, "model.changed"));
+                }
+                let mut loc = self.browser.view.location.clone();
+                loc.place.base.clear();
+                loc.filter = None;
+                Action::Install(old.clone(), new.clone(), loc, self.browser.view.sort)
+            }
             (With(source), Button::Ok) => {
                 let program = d.get("program").trim();
                 let editor = if self.terminal {

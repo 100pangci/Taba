@@ -566,7 +566,29 @@ impl Ui {
                 let packed = arc.layer_size();
                 let shown = |n: Option<u64>| n.map(size).unwrap_or_else(|| "–".into());
                 use Argument::{Count, Raw, Text};
-                let mut info = Dialog::named(Sheet::Message, "form.info", &[Button::Ok]);
+                let mut info = if arc.format == Format::Zip
+                    && self.browser.archive().is_some_and(|a| Arc::ptr_eq(a, &arc))
+                {
+                    let mut form = Dialog::named(
+                        Sheet::Document(DocumentDialog::Names(arc.clone())),
+                        "form.info",
+                        &[Button::Ok, Button::Decode],
+                    );
+                    let choice = ZIP_ENCODINGS
+                        .iter()
+                        .position(|s| *s == arc.zip_encoding())
+                        .unwrap_or_default();
+                    form.fields.push(Field::choice(
+                        "encoding",
+                        "zip.names",
+                        ZIP_ENCODINGS,
+                        choice,
+                    ));
+                    form.focus_button(Button::Ok);
+                    form
+                } else {
+                    Dialog::named(Sheet::Message, "form.info", &[Button::Ok])
+                };
                 info.lines.push(arc.logical_name());
                 info.message(Message::new(
                     "archive.summary",
