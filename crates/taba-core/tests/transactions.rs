@@ -1709,3 +1709,61 @@ fn manual_zip_mapping_is_scoped_and_preserves_member_identity() {
     ));
     assert_eq!(fs::read(archive).unwrap(), bytes);
 }
+
+#[test]
+fn reversible_zip_encoding_reopens_each_layer_and_preserves_original_name_bytes() {
+    let root = sandbox();
+    let dir = root.path();
+    let c = &Control::default();
+    let inner = dir.join("old.zip");
+    let input = dir.join("other.txt");
+    fs::write(&input, "text").unwrap();
+    create(&inner, &[input], &CreateOptions::default(), c).unwrap();
+    let mut bytes = legacy_zip_fixture(&inner);
+    for i in 0..bytes.len() - 8 {
+        if &bytes[i..i + 9] == b"\x82ther.txt" {
+            bytes[i..i + 2].copy_from_slice(b"\xd6\xd0")
+        }
+    }
+    fs::write(&inner, &bytes).unwrap();
+    let outer = dir.join("outer.zip");
+    create(
+        &outer,
+        std::slice::from_ref(&inner),
+        &CreateOptions::default(),
+        c,
+    )
+    .unwrap();
+    for (source, chain) in [(&inner, vec![]), (&outer, vec![String::from("old.zip")])] {
+        let read = || {
+            std::sync::Arc::new(list_chain(source, &chain, None, c).unwrap())
+                .zip_names("gbk", c)
+                .unwrap()
+        };
+        let store = edit::Store::open(&dir.join("edits")).unwrap();
+        let copy = store.checkout(&read(), "中her.txt", None, c).unwrap();
+        assert!(copy.writable());
+        for text in ["saved", "again"] {
+            fs::write(copy.path(), text).unwrap();
+            store
+                .load(copy.id())
+                .unwrap()
+                .snapshot(c)
+                .unwrap()
+                .apply(c)
+                .unwrap();
+            assert_eq!(
+                preview_entry(&read(), "中her.txt", None, c).unwrap().text,
+                text
+            );
+        }
+    }
+    assert_eq!(
+        fs::read(inner)
+            .unwrap()
+            .windows(9)
+            .filter(|b| *b == b"\xd6\xd0her.txt")
+            .count(),
+        2
+    );
+}

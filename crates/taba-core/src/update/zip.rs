@@ -496,6 +496,28 @@ fn decode_name(raw: &[u8], choice: &str) -> Result<String> {
 }
 
 impl Archive {
+    pub(crate) fn encoding_chain(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut layer = Some(self);
+        while let Some(a) = layer {
+            names.push(a.zip_encoding().to_owned());
+            layer = a.parent.as_deref();
+        }
+        names.reverse();
+        if names.iter().all(|name| name == "auto") {
+            names.clear()
+        }
+        names
+    }
+
+    pub(crate) fn decoded(self, encoding: &str, c: &Control) -> Result<Self> {
+        if encoding == "auto" {
+            return Ok(self);
+        }
+        let archive = std::sync::Arc::new(self).zip_names(encoding, c)?;
+        Ok(std::sync::Arc::unwrap_or_clone(archive))
+    }
+
     pub fn zip_encoding(&self) -> &'static str {
         self.manual_names.as_ref().map_or("auto", |(name, _)| *name)
     }
@@ -534,7 +556,7 @@ impl Archive {
             match decode_name(raw, choice) {
                 Ok(name) if name != entry.path => {
                     entry.path = name;
-                    result.protected = true;
+                    // Deletion does not replay the decoder. Checked updates do.
                     result.metadata_lock = true;
                 }
                 Err(e) => failure = Some(e),

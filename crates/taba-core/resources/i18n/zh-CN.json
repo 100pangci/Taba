@@ -1213,7 +1213,7 @@
   "zip.encoding": "仅指定当前 ZIP 层的文件名编码，默认 auto。只处理无 UTF-8 标志且无 Unicode 路径字段的名称。",
   "zip.invalid_encoding": "无法无损转换 ZIP 原始名称，请更换编码。",
   "zip.preview": "预览文件名",
-  "zip.rules": "仅显示示例。UTF-8 标志和 Unicode 路径优先。应用后清除搜索和选择，名称映射改变时只读。选 auto 恢复自动。",
+  "zip.rules": "仅显示示例。UTF-8 标志和 Unicode 路径优先。应用后清除搜索和选择，可逆名称写回时按原始字节核验。选 auto 恢复自动。",
   "edit.same": "编辑内容未改变",
   "edit.recovered": "有 {count} 份编辑副本，按 Ctrl+E 检查或清理",
   "edit.launched": "已打开私有明文副本，Ctrl+E 检查、另存或清理",

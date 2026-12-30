@@ -84,6 +84,8 @@ struct Record {
     encrypted_source: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    encodings: Vec<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Copy {
@@ -225,6 +227,12 @@ impl Store {
         if record.version != 1
             || !record.source.is_absolute()
             || record.directory != stamp(&folder)?.id
+            || (!record.encodings.is_empty()
+                && (record.encodings.len() != record.chain.len() + 1
+                    || record
+                        .encodings
+                        .iter()
+                        .any(|v| !ZIP_ENCODINGS.contains(&v.as_str()))))
             || record.chain.len() >= MAX_LAYERS
             || !candidate(&record.member.path)
             || record
@@ -321,6 +329,7 @@ impl Store {
             baseline,
             read_only,
             written: None,
+            encodings: a.encoding_chain(),
             encrypted_source: (e.encrypted || protected_chain(a)).then_some(true),
         };
         c.check()?;
@@ -363,6 +372,17 @@ impl Copy {
     }
     pub fn path(&self) -> PathBuf {
         self.folder.join(document_name(&self.record.member))
+    }
+    fn reopen(&self, c: &Control) -> Result<Archive> {
+        let r = &self.record;
+        let codec = |i: usize| r.encodings.get(i).map_or("auto", String::as_str);
+        let mut archive = list(&r.source, None, c)?.decoded(codec(0), c)?;
+        for (i, member) in r.chain.iter().enumerate() {
+            archive = std::sync::Arc::new(archive)
+                .enter(&member.path, None, c)?
+                .decoded(codec(i + 1), c)?;
+        }
+        Ok(archive)
     }
     pub fn location(&self) -> Place {
         Place {
@@ -523,7 +543,7 @@ impl Snapshot {
         let mut report = result?;
         let rebase = (|| -> Result<()> {
             let (version, digest) = published.ok_or_else(changed)?;
-            let updated = list_chain(source, &place.chain, None, c)?;
+            let updated = copy.reopen(c)?;
             if updated.stamps[0] != version || source_digest(source, &version, c)? != digest {
                 return Err(changed());
             }

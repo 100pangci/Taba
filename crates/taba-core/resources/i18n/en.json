@@ -1213,7 +1213,7 @@
   "zip.encoding": "ZIP name encoding for this layer only (default auto). Explicit choices apply to unflagged names without Unicode path fields.",
   "zip.invalid_encoding": "Cannot decode and round-trip the original ZIP name. Choose another encoding.",
   "zip.preview": "Preview names",
-  "zip.rules": "Sample only. UTF-8 flags and Unicode paths take precedence. Applying clears the search and selection. Changed name mappings are read-only. Choose auto to reset.",
+  "zip.rules": "Sample only. UTF-8 flags and Unicode paths take precedence. Applying clears the search and selection. Updates verify reversible names against the original bytes. Choose auto to reset.",
   "edit.same": "Document unchanged",
   "edit.recovered": "Edit copies retained  {count}  ·  Ctrl+E to review or discard",
   "edit.launched": "Private plaintext copy opened. Ctrl+E to check, export or discard.",

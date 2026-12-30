@@ -78,4 +78,4 @@ taba list old.zip --encoding cp932 --json
 taba extract old.zip --encoding gbk --entry 说明.txt --dest output
 ```
 
-前台 list、test、extract 支持 auto、utf-8、gbk（cp936）、gb18030、cp932、cp437。自动模式沿用引擎结果，未标记名称中的单个 C1 字节可按 CP437 恢复。手动解码限普通单卷 ZIP，要求本地头和中央目录相符。UTF-8 标志或 Unicode 路径字段存在时沿用引擎解析，不强制覆盖。手动选项不能无损往返或存在危险路径、重名冲突时拒绝应用。改变名称映射后只读，可将内容提取到新目录。选 auto 后重新评估可写性。
+前台 list、test、extract 和 edit checkout 支持 auto、utf-8、gbk（cp936）、gb18030、cp932、cp437。自动模式沿用引擎结果，未标记名称中的单个 C1 字节可按 CP437 恢复。手动解码限普通单卷 ZIP，要求本地头和中央目录相符。UTF-8 标志或 Unicode 路径字段存在时沿用引擎解析，不强制覆盖。手动选项不能无损往返或存在危险路径、重名冲突时拒绝应用。可逆且唯一的名称可在原有可写条件下写回。编辑记录只保存该副本逐层使用的编码。重开、暂存和替换后按相同编码校验，保留原始名。不同编码的并行副本不自动跨版本推进。手动改变名字后仍禁用删除。选 auto 后重新评估。

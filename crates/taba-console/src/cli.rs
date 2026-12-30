@@ -213,6 +213,8 @@ pub enum EditTask {
         archive: PathBuf,
         #[arg(long,help=help_text("cli.inner"))]
         inner: Vec<String>,
+        #[arg(long,value_parser=["auto","utf-8","gbk","cp936","gb18030","cp932","cp437"],ignore_case=true,help=help_text("zip.encoding"))]
+        encoding: Option<String>,
         #[arg(long,help=help_text("cli.edit_member"))]
         entry: String,
         #[arg(long,help=help_text("cli.stdin"))]
@@ -392,11 +394,17 @@ fn edit_task(action: EditTask, c: &Control) -> Result<Response> {
             archive,
             inner,
             entry,
+            encoding,
             password_stdin,
         } => {
             let pass = password(password_stdin)?;
             let secret = pass.as_ref().map(|s| s.as_str());
-            let a = list_chain(&archive, &inner, secret, c)?;
+            let a = std::sync::Arc::new(list_chain(&archive, &inner, secret, c)?);
+            let a = if let Some(name) = encoding {
+                a.zip_names(&name.to_ascii_lowercase(), c)?
+            } else {
+                a
+            };
             let copy = store.checkout(&a, &entry, secret, c)?;
             checked(&copy)
         }

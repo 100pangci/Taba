@@ -101,7 +101,7 @@ impl Continuity {
         if stamp(&r.source)? != *version || source_digest(&r.source, version, c)? != digest {
             return Err(Error::msg(Code::Changed, "update.changed").at(&r.source));
         }
-        let a = list_chain(&r.source, &copy.location().chain, None, c)?;
+        let a = copy.reopen(c)?;
         if a.stamps[0] != *version {
             return Err(changed());
         }
@@ -155,6 +155,7 @@ impl Continuity {
                 prior.map_or((&r.original, r.archive_hash), |p| (&p.version, p.digest));
             let (target, sum) = if r.source == writer.source {
                 if r.read_only
+                    || r.encodings != writer.encodings
                     || *old != writer.original
                     || hash != writer.archive_hash
                     || !independent(writer, r)

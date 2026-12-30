@@ -41,6 +41,7 @@ pub struct UpdatePlan {
     directory_id: u128,
     digest: [u8; 32],
     chain: Vec<Member>,
+    encodings: Vec<String>,
     changes: Vec<Change>,
     merged_dirs: Vec<FileItem>,
     targets: Vec<UpdateTarget>,
@@ -332,6 +333,7 @@ impl UpdatePlan {
             stamp: a.stamps[0].clone(),
             directory_id: a.directory_id,
             chain: a.chain.clone(),
+            encodings: a.encoding_chain(),
             digest,
             changes,
             merged_dirs,
@@ -360,6 +362,7 @@ impl UpdatePlan {
     fn check(&self, a: &Archive, c: &Control) -> Result<()> {
         if a.path != self.source
             || a.chain != self.chain
+            || a.encoding_chain() != self.encodings
             || a.directory_id != self.directory_id
             || a.stamps.first() != Some(&self.stamp)
         {
@@ -461,7 +464,7 @@ impl UpdatePlan {
             // program wins a subsequent race, preserve both the old backup and
             // the editor's data; never blindly roll back over the new writer.
             let confirmed = (|| -> Result<()> {
-                let published = list(source, None, c)?;
+                let published = list(source, None, c)?.decoded(current.zip_encoding(), c)?;
                 if published.entries != expected.entries
                     || published.stamps[0].id != expected.stamps[0].id
                     || source_digest(source, &published.stamps[0], c)? != wanted
@@ -495,7 +498,7 @@ fn build_layer(
     a.check_source_with(c)?;
     modify::duplicate(tmp, &a.sdk_parts().0[0], &copy, c)?;
     a.check_source_with(c)?;
-    let cloned = list(&copy, None, c)?;
+    let cloned = list(&copy, None, c)?.decoded(a.zip_encoding(), c)?;
     if cloned.entries != a.entries || cloned.format != a.format {
         return Err(changed(&a.path));
     }
@@ -511,7 +514,7 @@ fn build_layer(
         verify::preserve_mode(a, &tmp.open_owned(&new, false)?)?;
     }
     tmp.seal(&new)?;
-    let updated = list(&new, None, c)?;
+    let updated = list(&new, None, c)?.decoded(a.zip_encoding(), c)?;
     test(&updated, None, c)?;
     verify::contents(&cloned, &updated, changes, tmp.path(), c)?;
     Ok((new, updated))
