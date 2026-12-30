@@ -71,7 +71,15 @@ taba extract lha_lh7.lzh --dest regular --skip-links --json
 
 ## ZIP 文件名编码
 
-打开 ZIP 后，从“信息”选择文件名编码，点“预览文件名”。核对示例后应用。返回该层根目录时会清除搜索和选择。选 `auto` 恢复自动。选择只影响当前归档层，重新打开时不保留。
+打开 ZIP 后按 Alt+Enter，从“信息”选择文件名编码。确认下拉选项或用方向键切换后，后台核验名称并显示预览。可以继续切换编码。默认焦点在取消按钮，按 Esc 保持原视图。核对示例后再应用。返回该层根目录时会清除搜索和选择。选 `auto` 恢复自动。选择只影响当前归档层，重新打开时不保留。
+
+同一份 GBK 样本在隔离 X11 桌面选择 gbk 后的实拍。旧版来自 45e5396 的 Linux 完整包，新版使用本地 GUI 构建。截图裁去地址栏。
+
+| 环境 | 之前，需要手动预览 | 现在，选择后显示转换结果 |
+| --- | --- | --- |
+| 中文浅色 100% | ![中文原界面](assets/phase3d/baseline-light-zh-100.png) | ![中文预览](assets/phase3d/after-light-zh-100.png) |
+| 英文深色 150% | ![英文原界面](assets/phase3d/baseline-dark-en-150.png) | ![英文预览](assets/phase3d/after-dark-en-150.png) |
+
 
 ```sh
 taba list old.zip --encoding cp932 --json

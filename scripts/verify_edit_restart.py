@@ -39,9 +39,17 @@ def scenario(fault, external=False, new_save=False):
                             '-e', 'trace=renameat2', '-e', 'inject=renameat2:' + fault,
                             exe, 'edit', *args, '--json'], cwd=root, env=env,
                            input=b'', capture_output=True, timeout=20)
-        before = fault.endswith('when=1')
+        step = int(fault.split('when=')[1])
+        target = ['outer.zip', 'restore.archive', 'history-', 'record.json'][step-1]
+        assert target in trace.read_text().splitlines()[step-1]
+        before = step == 1 or (step == 2 and 'ENOSPC' in fault)
+        unproven = not before and step < 4
         if 'ENOSPC' in fault:
-            assert p.returncode == 4 and 'record.json' in trace.read_text() and 'ENOSPC' in trace.read_text()
+            assert 'ENOSPC' in trace.read_text()
+            if before:
+                assert p.returncode == 1 and json.loads(p.stdout)['error']['code'] == 'space'
+            else:
+                assert p.returncode == 4 and json.loads(p.stdout)['status'] == 'partial'
         else:
             assert p.returncode == -signal.SIGKILL, (p.returncode, trace.read_text())
         assert (source.read_bytes() == original) == before
@@ -58,7 +66,7 @@ def scenario(fault, external=False, new_save=False):
         version = source.stat()
         for _ in range(2):
             assert edit('list')['data']['copies'][0]['id'] == copy['id']
-            if external or new_save:
+            if unproven or external or new_save:
                 assert edit(*args, code=3)['error']['code'] == 'changed'
             elif before:
                 assert edit('check', copy['id'])['data']['changed']
@@ -66,6 +74,13 @@ def scenario(fault, external=False, new_save=False):
                 assert not edit(*args)['data']['changed']
             assert source.stat().st_ino == version.st_ino and source.stat().st_ctime_ns == version.st_ctime_ns
             assert document.read_bytes() == (b'later' if new_save else b'saved')
+        if unproven:
+            # Without the published digest there is no authority to rebase.
+            # Preserve the editor's bytes and allow independent recovery.
+            export = root/'rescued.txt'
+            edit('save', copy['id'], '--output', export)
+            assert export.read_bytes() == document.read_bytes()
+            assert source.stat().st_ctime_ns == version.st_ctime_ns
         if before:
             assert not edit(*args)['data']['changed']
         print(fault, external, new_save, 'OK')
@@ -73,8 +88,8 @@ def scenario(fault, external=False, new_save=False):
 
 if not __debug__:
     raise RuntimeError('assertions required')
-scenario('signal=SIGKILL:when=1')
-scenario('signal=SIGKILL:when=4')
-scenario('error=ENOSPC:when=4')
+for fault in ('signal=SIGKILL', 'error=ENOSPC'):
+    for index in range(1, 5):
+        scenario(f'{fault}:when={index}')
 scenario('error=ENOSPC:when=4', external=True)
 scenario('error=ENOSPC:when=4', new_save=True)

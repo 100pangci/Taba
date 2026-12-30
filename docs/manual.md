@@ -104,7 +104,7 @@ test "$status" = 0
 
 KWin 可能把原生来源直接送到 X11 主窗口。GPUI 0.3 只读取属性前 4 KiB。Taba 在 X11 线程核对完整的 URI 数据，包括[分块协议](https://xorg.freedesktop.org/archive/current/doc/xorg-docs/icccm/icccm.html)中的最小字节数与结束标记。拒绝远端 URI、超限、跨次混合或不完整数据。拖出时延后声明 X 到 X 的选择，防止合成器先消费 Esc。原生目标由 [KWin 的 Xwayland 拖放桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/drag_x.cpp)处理。同一次拖动若已进入原生桥接，随后转到普通 X 窗口时会停止，避免误投递。此时请直接拖到目标或使用复制粘贴。
 
-Wayland 读写在工作线程等待管道就绪。[KWin 的 Xwayland 桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/transfer.cpp#L125-L213)使用 63 KiB 数据块。若上一块的属性确认恰好落在下一块的几次短读之间，接收端可能读到不完整的清单。Wayland 来源无法辨别接收端是否经过这个桥接。Taba 在发送超过 63 KiB 的清单前检查管道能否容纳整块，按块等待管道排空，块间留出 16 毫秒。遇到 [Linux 管道额度](https://man7.org/linux/man-pages/man7/pipe.7.html)不足时，最多用 600 毫秒尝试扩大当前管道至 64 KiB，不更改系统限制。若仍不足或管道使用分包模式，本次请求不发送任何条目，并保留剪贴板供重试。也可分批选择，或用 F6 直接提取。接收端中途断开时应检查目标内容。接收清单和实际完成落盘是两个步骤。
+Wayland 读写在工作线程等待管道就绪。[KWin 的 Xwayland 桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/transfer.cpp#L125-L213)使用 63 KiB 数据块。若上一块的属性确认恰好落在下一块的几次短读之间，接收端可能读到不完整的清单。Wayland 来源无法辨别接收端是否经过这个桥接。Taba 发布大清单前先用新管道检查可用容量。若此时无法容纳首块，直接提示失败，保留原剪贴板。发布后还会对接收方的实际管道重新检查，按块等待管道排空，块间留出 16 毫秒。遇到 [Linux 管道额度](https://man7.org/linux/man-pages/man7/pipe.7.html)不足时，最多用 600 毫秒尝试扩大当前管道至 64 KiB，不更改系统限制。若仍不足或管道使用分包模式，本次请求不发送任何条目，并保留剪贴板供重试。也可分批选择，或用 F6 直接提取。已经开始的请求在剪贴板换主后继续发送同一份快照。X11 每次粘贴使用独立请求窗口，拒绝无效 INCR 头和少于所声明下限的内容。Wayland 没有目标端落盘确认。程序退出、接收端中途断开或超时后应检查目标内容。接收清单和实际完成落盘是两个步骤。
 
 ## Windows Phase 1
 
@@ -306,7 +306,28 @@ Ctrl+E 会显示已知明文大小、剩余额度和异常数。存在无法核�
 
 以下 Linux 脚本的“程序”参数使用同一解包目录中的可执行文件。用独立测试目录并保留脚本退出码。
 
-- 用 `python3 -I scripts/verify_edit_restart.py 程序` 注入中断和空间不足，需要 strace。每个场景重启两次，检查后续修改、目录和文件身份。
+- 用 `python3 -I scripts/verify_edit_restart.py 程序` 注入中断和空间不足，需要 strace。覆盖交换原件、保留备份、写入归档历史和写入副本清单。每个场景重启两次。缺少已发布版本证明时拒绝再次写回，核对另存结果。
 - 用 `python3 -I scripts/verify_edit_capacity.py 程序 临时目录` 实写边界数据。所在卷至少留出 24 GiB 可用空间。常规回归用 verify_edit_quota.py，稀疏文件不代表实际分配量。
 - 在装有 pyte 的环境运行 `python3 -I scripts/verify_edit_soak.py 程序 --seconds 3600`。记录终端进程资源、临时占用、明文和退出恢复。短时冒烟使用 12 秒，不计作一小时验收。
 - 右键或按菜单键后，进入“选择与高级操作”再执行“切换标记”。用方向键进入子菜单，Esc 逐级返回。第 2 格验收同时检查两层菜单画面、标记数、列宽和混合输入。
+
+
+### Linux 补充回归
+
+以下命令使用已有的测试 Python 环境。真实满盘用例需要允许无特权用户和挂载命名空间，只写入私有的 16 MiB tmpfs。桌面脚本沿用前述隔离 KDE 环境。长测的输出目录与日志路径应为本次测试专用。
+
+```sh
+unshare -Urnm python -I scripts/verify_edit_storage.py "$exe"
+python -I scripts/verify_zip_records.py "$exe"
+bash scripts/isolated-kde.sh python -I scripts/verify_editor_gui.py "$exe" "$lab/watch" wayland --no-watch --unavailable-at-start
+for style in light dark; do
+    bash scripts/isolated-kde.sh python -I scripts/verify_zip_preview.py "$exe" "$lab/preview" "$style"
+done
+bash scripts/isolated-kde.sh python -I scripts/verify_gpui_soak.py "$exe" "$lab/soak" wayland 3600 > "$lab/soak.log"
+```
+
+- `verify_edit_storage.py` 用旧版清单、同一份文件的替换保存、过期摘要、写满磁盘后的写回与另存、并发提交不同成员测试重启恢复。不会填满宿主文件系统。
+- `verify_zip_records.py` 交叉测试三种数据描述符布局、三种原始名字节、两种压缩方式和两种归档注释长度。每格拒绝一次未确认覆盖，执行四次写回，并用系统 7z 独立测试。
+- `--no-watch` 通过 strace 对测试进程的 inotify_add_watch 注入 ENOSPC，确认实际副本目录的注册失败后仍能在 KWrite 保存、撤销和再次替换。
+- `clipboard-ack` 每轮用 50 个独立请求窗口逐块延迟确认，检查所有权及完整字节。另在独立测试用户的新管道为 8192 字节且扩容返回 EPERM 时，运行 `clipboard-constrained` 验证发布前拒绝和空目标目录。拒绝不计入正常传输成功数。
+- `verify_gpui_soak.py` 循环进入 128 项 ZIP、预览编码、打开菜单、返回列表和切换主题与语言。时长含输入间隔和渲染等待，不能当作单帧耗时。每轮记录进程 RSS、内存高水位、线程、文件描述符、子进程、CPU 时间和临时目录字节。结束时要求正常退出且临时目录为空。
