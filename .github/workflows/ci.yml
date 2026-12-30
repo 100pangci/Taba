@@ -110,6 +110,7 @@ jobs:
           scripts/verify-linux.sh target/debug/taba
           python3 -I scripts/verify_edit_quota.py target/debug/taba
           python3 -I scripts/verify_edit_restart.py target/debug/taba
+          python3 -I scripts/verify_zip_records.py target/debug/taba
           /usr/bin/python3 -I scripts/verify_edit_soak.py target/debug/taba --seconds 12
           python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
       - name: Windows 中文 ZIP 与 JSON 契约

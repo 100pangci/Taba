@@ -110,7 +110,13 @@ impl Action {
                     "zip.preview",
                     &[Button::Close, Button::Apply],
                 );
-                d.message(Message::pair("zip.names", decoded.zip_encoding()));
+                d.fields.push(Field::choice(
+                    "encoding",
+                    "zip.names",
+                    ZIP_ENCODINGS,
+                    *index,
+                ));
+                d.focus_button(Button::Close);
                 d.message(Message::text("zip.rules"));
                 for (i, entry) in decoded.entries.iter().enumerate() {
                     if d.lines.len() >= 26 {
@@ -639,7 +645,9 @@ impl Ui {
                 self.pop();
                 return Ok(true);
             }
-            (Names(a), Button::Decode) => Action::Decode(a.clone(), d.index("encoding")),
+            (Names(a) | Decoded(a, _), Button::Decode) => {
+                Action::Decode(a.clone(), d.index("encoding"))
+            }
             (Decoded(old, new), Button::Apply) => {
                 if !self
                     .browser

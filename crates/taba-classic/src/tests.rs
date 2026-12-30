@@ -4406,10 +4406,19 @@ fn zip_name_preview_has_safe_focus_and_clears_previous_marks() {
         ui.archive_action(current.clone(), Cmd::Info);
         click(&mut ui, Target::Field(0));
         click(&mut ui, Target::Option(5));
-        ui.press(Button::Decode);
+        // Selecting an encoding must preview without another button press.
         settle(&mut ui);
         assert_eq!(ui.dialogs.last().unwrap().button(), Some(Button::Close));
         assert!(Arc::ptr_eq(ui.browser.archive().unwrap(), &current));
+        assert_eq!(ui.dialogs.last().unwrap().index("encoding"), 5);
+        click(&mut ui, Target::Field(0));
+        click(&mut ui, Target::Option(1));
+        settle(&mut ui);
+        assert_eq!(ui.dialogs.last().unwrap().index("encoding"), 1);
+        assert!(Arc::ptr_eq(ui.browser.archive().unwrap(), &current));
+        click(&mut ui, Target::Field(0));
+        click(&mut ui, Target::Option(5));
+        settle(&mut ui);
         ui.press(Button::Apply);
         settle(&mut ui);
         assert_eq!(ui.browser.archive().unwrap().zip_encoding(), "cp437");
@@ -4467,5 +4476,51 @@ fn context_levels_restore_focus_and_keep_disabled_commands_bound() {
         ui.key("enter", false);
         assert_eq!(ui.message, reason);
         assert!(ui.dialogs.is_empty() && !ui.busy());
+    }
+}
+
+#[test]
+fn manager_rechecks_each_confirmed_copy_and_keeps_later_saves() {
+    for terminal in [true, false] {
+        let dir = sandbox();
+        let c = Control::default();
+        let source = dir.path().join("documents.zip");
+        let inputs = ["a.txt", "b.txt", "c.txt"].map(|name| dir.path().join(name));
+        for input in &inputs {
+            fs::write(input, b"original").unwrap();
+        }
+        create(&source, &inputs, &CreateOptions::default(), &c).unwrap();
+        let original = fs::read(&source).unwrap();
+        let archive = list(&source, None, &c).unwrap();
+        let store = edit::Store::open(&dir.path().join("copies")).unwrap();
+        let copies = ["a.txt", "b.txt", "c.txt"]
+            .map(|name| Arc::new(store.checkout(&archive, name, None, &c).unwrap()));
+        fs::write(copies[2].path(), b"pending").unwrap();
+        let mut ui = run(&source, terminal);
+        ui.push(Dialog::named(
+            Sheet::Document(DocumentDialog::Pending(copies.to_vec())),
+            "edit.inspect",
+            &[Button::Inspect],
+        ));
+        ui.press(Button::Inspect);
+        ui.dialogs.last_mut().unwrap().set("query", ".TXT");
+        ui.press(Button::Inspect);
+        settle(&mut ui);
+        let d = ui.dialogs.last_mut().unwrap();
+        assert!(
+            matches!(&d.sheet, Sheet::Document(DocumentDialog::Batch(items)) if items.len() == 2)
+        );
+        assert_eq!(d.button(), Some(Button::Close));
+        d.set("numbers", "1，2");
+        ui.press(Button::Clean);
+        assert!(ui.document_button(Button::Clean).is_err());
+        fs::write(copies[0].path(), b"later").unwrap();
+        ui.dialogs.last_mut().unwrap().fields[0].value = Value::Check(true);
+        ui.press(Button::Clean);
+        settle(&mut ui);
+        assert_eq!(fs::read(copies[0].path()).unwrap(), b"later");
+        assert!(!copies[1].path().exists());
+        assert_eq!(fs::read(copies[2].path()).unwrap(), b"pending");
+        assert_eq!(fs::read(&source).unwrap(), original);
     }
 }

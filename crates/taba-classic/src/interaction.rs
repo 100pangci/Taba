@@ -778,6 +778,15 @@ impl Ui {
         }
     }
     pub fn changed(&mut self) {
+        if self.dialogs.last().is_some_and(|d| {
+            matches!(
+                d.sheet,
+                Sheet::Document(DocumentDialog::Names(_) | DocumentDialog::Decoded(..))
+            )
+        }) {
+            self.press(Button::Decode);
+            return;
+        }
         if let Some(d) = self.dialogs.last_mut() {
             d.clear_problem();
             if d.suggestion.is_some() {
