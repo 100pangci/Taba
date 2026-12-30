@@ -333,3 +333,5 @@ bash scripts/isolated-kde.sh python -I scripts/verify_gpui_soak.py "$exe" "$lab/
 - `verify_gpui_soak.py` 循环进入 128 项 ZIP、预览编码、打开菜单、返回列表和切换主题与语言。时长含输入间隔和渲染等待，不能当作单帧耗时。每轮记录进程 RSS、内存高水位、线程、文件描述符、子进程、CPU 时间和临时目录字节。结束时要求正常退出且临时目录为空。
 
 交互矩阵通过后仍须核对共享命令。第 3 格只在文件夹地址包含大小写完全匹配的 `Drivers\x64` 且返回画面显示样本压缩包的实际大小时，才给 Enter 和 Up 记分。GUI 识别区域排除随机的临时目录前缀。用 `python -I scripts/test_matrix26.py 完整包证据目录` 检查识别和反例，`TABA_DIST_DIR` 指向同一份下载包目录。把文件夹截图替换为主页时，两条命令都必须保持未测试。
+
+Linux 文件回收测试在独立进程内验证最后一个句柄关闭后的行为，避免并行测试在 fork 与 exec 之间暂时持有同一把锁。损坏清单用例还会复制锁句柄，核对持锁时跳过且文件保留，释放后明确拒绝回收。可运行 `cargo test --locked -p taba-core --lib`。

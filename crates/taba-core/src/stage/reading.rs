@@ -179,6 +179,10 @@ mod tests {
 
     #[test]
     fn only_reap_complete_unmodified_layers_after_the_last_reader() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("layers");
         for index in [None, Some(17)] {
@@ -203,10 +207,17 @@ mod tests {
 
     #[test]
     fn never_infer_cleanup_permission_from_the_folder_name_or_a_partial_record() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("layers");
         for alteration in 0..5 {
-            let dir = abandon(fixture(&root, Some(9)));
+            let stage = fixture(&root, Some(9));
+            #[cfg(target_os = "linux")]
+            let copy = stage.reader.as_ref().unwrap().try_clone().unwrap();
+            let dir = abandon(stage);
             let path = dir.join("9");
             match alteration {
                 0 => fs::write(dir.join("other"), b"unrelated").unwrap(),
@@ -219,6 +230,15 @@ mod tests {
                 _ => fs::remove_file(dir.join(PIN)).unwrap(),
             }
             let before = stamp(&path).unwrap();
+            #[cfg(target_os = "linux")]
+            {
+                if alteration != 4 {
+                    reap(&dir).unwrap();
+                    assert_eq!(stamp(&path).unwrap(), before);
+                    assert!(dir.join(NOTICE).is_file());
+                }
+                drop(copy);
+            }
             assert!(reap(&dir).is_err());
             assert_eq!(stamp(&path).unwrap(), before);
             assert!(dir.join(NOTICE).is_file());

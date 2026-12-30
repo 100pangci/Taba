@@ -833,6 +833,10 @@ mod linux_tests {
 
     #[test]
     fn competing_preflight_and_replacement_cannot_break_the_publishers_read_lease() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("shared");
         fs::write(&path, b"original").unwrap();

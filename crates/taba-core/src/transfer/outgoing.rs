@@ -581,6 +581,10 @@ mod tests {
     }
     #[test]
     fn transfers_preserve_relative_roots_pin_the_copy_and_clean_after_release() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let temp = setup();
         let dir = temp.path();
         let one = dir.join("first/取消 %.txt");
@@ -681,6 +685,10 @@ mod tests {
 
     #[test]
     fn an_unfinished_offer_does_not_authorize_recursive_cleanup() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let temp = setup();
         let root = temp.path().join("cache");
         edit::private(&root, true).unwrap();
@@ -710,22 +718,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn expired_offer_waits_for_an_active_reader_or_writer() {
-        // Parallel tests spawning children can inherit every open descriptor
-        // between fork and exec, including those marked CLOEXEC. Isolate the
-        // assertion that the last close permits immediate exclusive leasing.
-        const CHILD: &str = "TABA_ISOLATED_OFFER_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let name = std::thread::current().name().unwrap().to_owned();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &name])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success()
-                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
-                "{result:?}"
-            );
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
             return;
         }
         let temp = setup();
@@ -759,6 +753,10 @@ mod tests {
 
     #[test]
     fn interrupted_session_never_reaps_unrecognized_changes() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let temp = setup();
         let root = temp.path().join("cache");
         let c = Control::default();
