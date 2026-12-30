@@ -207,7 +207,10 @@ fn choices(copies: &[edit::Copy], c: &Control) -> Result<Vec<String>> {
             if copies.len() == 1 {
                 return Ok(copy.logical_name());
             }
-            let tag = reference(copy, &copy.file_stamp()?);
+            let tag = copy
+                .file_stamp()
+                .map(|stamp| reference(copy, &stamp))
+                .unwrap_or_else(|_| format!("{}  ?", copy.id()));
             Ok(format!("{}.  {tag}  {}", i + 1, copy.logical_name()))
         })
         .collect()

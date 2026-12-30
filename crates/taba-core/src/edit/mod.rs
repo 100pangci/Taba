@@ -156,9 +156,6 @@ impl Store {
             let Some(id) = name.to_str().filter(|n| valid_id(n)) else {
                 continue;
             };
-            if result.copies.len() + result.damaged.len() >= MAX_COPIES {
-                return Err(limit());
-            }
             match self.load(id) {
                 Ok(copy) => result.copies.push(copy),
                 Err(_) => result.damaged.push(entry.path()),
@@ -585,6 +582,20 @@ pub(crate) fn isolate_private<T>(
             // Never overwrite a directory created by another save.
             linux::publish_tree(&other, folder, guard, &parent).map_err(|_| bad().at(&other))?;
             Err(error)
+        }
+    }
+}
+
+#[test]
+fn recovery_remains_available_above_checkout_limit() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let store = Store::open(&sandbox.path().join("edits")).unwrap();
+    let control = Control::default();
+    for count in 1..=MAX_COPIES + 1 {
+        fs::create_dir(store.root().join(format!("doc-{count:016}"))).unwrap();
+        if count >= MAX_COPIES - 1 {
+            assert_eq!(store.inventory(&control).unwrap().damaged.len(), count);
+            assert_eq!(store.admit(0, &control).is_ok(), count < MAX_COPIES);
         }
     }
 }
