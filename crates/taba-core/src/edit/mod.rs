@@ -255,7 +255,7 @@ impl Store {
     fn admit(&self, len: u64, c: &Control) -> Result<()> {
         let existing = self.inventory(c)?;
         if existing.copies.len() + existing.damaged.len() >= MAX_COPIES {
-            return Err(limit());
+            return Err(Error::msg(Code::Limit, "edit.count_limit"));
         }
         let mut used = len;
         for copy in existing.copies {
@@ -263,7 +263,7 @@ impl Store {
             used = used.saturating_add(copy.file_stamp()?.size);
         }
         if used > TOTAL_BYTES {
-            return Err(limit());
+            return Err(Error::msg(Code::Limit, "edit.bytes_limit"));
         }
         Ok(())
     }

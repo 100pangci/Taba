@@ -43,7 +43,12 @@ pub(super) fn inspect(entries: &[Arc<edit::Copy>], query: &str, c: &Control) -> 
         if !name.to_lowercase().contains(&filter) && !copy.id().to_lowercase().contains(&filter) {
             continue;
         }
+        if copy.encrypted_source() {
+            lines.push(Message::pair("edit.plaintext", copy.path().display()))
+        }
+        let mut content = None;
         let result = copy.snapshot(c).and_then(|s| {
+            content = Some((s.modified(), reference(copy, &s.version)));
             s.cleanup_candidate(c)?;
             Ok(s)
         });
@@ -65,10 +70,16 @@ pub(super) fn inspect(entries: &[Arc<edit::Copy>], query: &str, c: &Control) -> 
                 items.push(Arc::new(s));
             }
             Err(e) => {
-                lines.push(Message::pair(
-                    "edit.excluded",
-                    format!("{}  {name}", copy.id()),
-                ));
+                let label = match (&content, e.code) {
+                    (None, _) => "edit.unverified",
+                    (_, Code::NotFound) => "edit.source_missing",
+                    (_, Code::Changed) => "edit.conflict",
+                    (_, Code::ReadOnly) => "edit.read_only_state",
+                    (Some((true, _)), Code::Conflict) => "edit.pending",
+                    _ => "edit.excluded",
+                };
+                let tag = content.map_or_else(|| copy.id().to_owned(), |(_, tag)| tag);
+                lines.push(Message::pair(label, format!("{tag}  {name}")));
                 lines.push(Message::error(e));
             }
         }

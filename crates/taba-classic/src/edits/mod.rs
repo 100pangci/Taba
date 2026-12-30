@@ -75,7 +75,7 @@ impl Action {
         match self {
             Self::Decode(..) | Self::Install(..) => "zip.preview",
             Self::Open(..) => "cmd.OpenWith",
-            Self::Inspect(..) => "edit.inspect",
+            Self::Inspect(..) => "edit.checking",
             Self::Clean(_) => "edit.clean",
             Self::Pending | Self::Check(_) => "cmd.Edits",
             Self::Write(_) => "edit.write",
@@ -208,6 +208,7 @@ impl Action {
                             Button::Close,
                         ],
                     );
+                    d.message(Message::text("edit.unchecked"));
                     d.message(Message::text("edit.retain"));
                     d.fields
                         .push(Field::choice("member", "edit.document", choices, 0));
