@@ -26,6 +26,10 @@ try {
     'docs/recovery.md'='docs/recovery.md'
     'docs/container-formats.md'='docs/container-formats.md'
     'docs/assets/keyboard-extract.png'='docs/assets/keyboard-extract.png'
+    'docs/assets/phase3d/after-dark-en-150.png'='docs/assets/phase3d/after-dark-en-150.png'
+    'docs/assets/phase3d/after-light-zh-100.png'='docs/assets/phase3d/after-light-zh-100.png'
+    'docs/assets/phase3d/baseline-dark-en-150.png'='docs/assets/phase3d/baseline-dark-en-150.png'
+    'docs/assets/phase3d/baseline-light-zh-100.png'='docs/assets/phase3d/baseline-light-zh-100.png'
   }
   foreach($part in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt','README.md'){
     $inputs["engine/$part"]="engine/$part"

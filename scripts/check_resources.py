@@ -178,6 +178,11 @@ def check():
         assert b"href=" not in raw and b"<script" not in raw
         if name.endswith("_color.svg"):
             assert b"Gradient" in raw and b"url(#" in raw, name
+    package = (ROOT / "scripts/package.ps1").read_text(encoding="utf-8")
+    for manual in (ROOT / "docs").glob("*.md"):
+        for link in re.findall(r"!\[[^\]]*\]\((assets/[^)]+)\)", manual.read_text(encoding="utf-8")):
+            assert (manual.parent / link).is_file(), link
+            assert f"'docs/{link}'='docs/{link}'" in package, link
     print(f"{len(commands)} commands, {len(labels)} messages, {len(roles)} colors, {len(refs)} Fluent icons")
 
 
