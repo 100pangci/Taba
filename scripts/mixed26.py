@@ -60,11 +60,14 @@ with tempfile.TemporaryDirectory(prefix='mixed26-') as temp:
         restored=terminal.capture('restored',ui.fixture.name)
         if '已选 1 项' not in restored:raise RuntimeError('窗口恢复后丢失原来选区')
         terminal.click_text('操作',max_y=2)
+        terminal.click_text('选择与高级操作')
         terminal.capture('alternative','切换标记')
-        terminal.key('esc')
+        terminal.key('esc','esc')
         x,y,_=terminal.find(ui.fixture.name,min_y=5)
         os.write(terminal.fd,f'\x1b[<2;{x};{y}M\x1b[<2;{x};{y}m'.encode())
         terminal.counts['mouse']+=1
+        terminal.wait_for('选择与高级操作')
+        terminal.click_text('选择与高级操作')
         terminal.wait_for('切换标记');terminal.capture('right-click','切换标记')
         terminal.click_text('切换标记')
         terminal.wait_for('已选 0 项')
@@ -72,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix='mixed26-') as temp:
         terminal.click_text('操作',max_y=2)
         # 空选区打开操作菜单会先标记当前项，避免默认提取整个目录。
         terminal.capture('alternative-again','已选 1 项')
+        terminal.click_text('选择与高级操作')
         terminal.click_text('切换标记')
         terminal.capture('after-alternative','已选 0 项')
         terminal.key('space')

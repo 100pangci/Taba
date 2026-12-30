@@ -259,7 +259,7 @@ for package in [kind]:
                         return (p.parent/name).is_file() and not (p.parent/name).is_symlink()
                     def selection_commands(*cmds):
                         for cmd in cmds:links.setdefault(cmd,{})[column]=dict(check='selection_counts' if cmd in ('Range','All','Clear','Invert','Anchor') else 'context_toggle' if cmd in ('Actions','Select') else 'column_width',evidence=str(p.relative_to(root)),scenario=n)
-                    if checks.get('context_toggle') and all(selection_stage(k) for k in ('one','context','toggled')):
+                    if checks.get('context_toggle') and all(selection_stage(k) for k in ('one','context','selection-submenu','toggled')):
                         mark(0,8);selection_commands('Actions','Select')
                     if checks.get('column_width') and checks.get('layout_reset') and all(selection_stage(k) for k in ('layout','width','resized','reset')):
                         mark(6);selection_commands('Layout','Reset')

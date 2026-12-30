@@ -199,16 +199,21 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: 独立显示下复验 GPUI 选提、嵌套写回与取消替换
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb xkb-data x11-xkb-utils dbus dbus-x11 python3-xlib fonts-noto-cjk fonts-dejavu-core libvulkan1 mesa-vulkan-drivers imagemagick
+          sudo apt-get install -y --no-install-recommends xvfb xkb-data x11-xkb-utils dbus dbus-x11 python3-xlib python3-pyte vim fonts-noto-cjk fonts-dejavu-core libvulkan1 mesa-vulkan-drivers imagemagick
           name=$(python3 -I scripts/distribution.py --stem full)
           unpack=$(mktemp -d)
           tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
+          for route in keyboard mouse; do
+            env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_edit_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" "$route"
+          done
       - name: 保存已遮盖路径的合成样本操作截图
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gpui-evidence
-          path: ${{ runner.temp }}/taba-views/*.png
+          path: |
+            ${{ runner.temp }}/taba-views/*.png
+            ${{ runner.temp }}/taba-views/*.txt
           if-no-files-found: error
           retention-days: 30
       - name: 保存无头测试包与 SHA-256
