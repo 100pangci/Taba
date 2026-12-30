@@ -113,6 +113,48 @@ def vim(path, replace):
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
+def sibling_edits(kind):
+    archive = root / ('siblings.' + kind)
+    files = [root / 'a.txt', root / 'b.txt', root / 'untouched.bin']
+    for p in files:
+        p.write_bytes(b'hello\n')
+    call('create', archive, *files)
+    a, b = [call('edit', 'checkout', archive, '--entry', p.name) for p in files[:2]]
+
+    def submit(copy):
+        state = call('edit', 'check', copy['id'])
+        assert state['changed']
+        if gate:
+            gate.wait(timeout=10)
+        result = call('edit', 'apply', copy['id'], '--sha256', state['sha256'])
+        assert not result['changed']
+
+    def verify():
+        sp.run(['7z', 't', archive], cwd=root, env=env, input=b'', capture_output=True, check=True, timeout=30)
+        with tempfile.TemporaryDirectory(dir=root) as out:
+            sp.run(['7z', 'x', '-o' + out, archive], cwd=root, env=env, input=b'',
+                   capture_output=True, check=True, timeout=30)
+            assert {p.name: p.read_bytes() for p in Path(out).iterdir()} == {
+                'a.txt': Path(a['file']).read_bytes(), 'b.txt': Path(b['file']).read_bytes(),
+                'untouched.bin': b'hello\n'}
+
+    gate = None
+    for item, replace in ((a, False), (b, False), (a, True)):
+        vim(Path(item['file']), replace)
+        submit(item)
+        verify()
+    gate = Barrier(2)
+    for item in (a, b):
+        Path(item['file']).write_bytes(item['id'].encode())
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(submit, (a, b)))
+    verify()
+    for item in (a, b):
+        state = call('edit', 'check', item['id'])
+        call('edit', 'discard', item['id'], '--sha256', state['sha256'])
+    print('Vim A/B/A, two parallel sibling writers and independent 7z extraction OK', kind)
+
+
 def edit(archive, layer):
     args = ['edit', 'checkout', archive, '--entry', 'a/doc.txt']
     if layer:
@@ -392,6 +434,7 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     edit(nested, True)
     if options.concurrent:
         for fmt in ('zip', '7z'):
+            sibling_edits(fmt)
             concurrent_apply(fmt, options.concurrent)
     retry_after_rollback(plain)
     if options.faults:

@@ -35,6 +35,8 @@ Windows PowerShell 将 `./taba` 换成 `.\taba.exe`。Windows 目前采用控制
 | 复制文件 | 勾选后拖出或按 Ctrl+C，到文件管理器粘贴 | Ctrl+C 记住选区，到同一主机磁盘目录按 Ctrl+V 提取 |
 | 新建或打开 | 拖到磁盘视图的“添加”建包，拖一个包到地址栏区域打开 | F2 新建，Ctrl+O 打开 |
 
+同一可写归档中的不同文档可以依次写回。Taba 会核对之前写回的版本和目标原文。同一成员的另一份副本、外部改包或缺少版本记录时，请先另存编辑内容并核对归档。
+
 **编辑副本为明文。** 退出、编辑器关闭和写回成功都会保留副本。确认不再需要后在 Ctrl+E 中放弃。Linux 记录位于 `$XDG_STATE_HOME/taba/edits`，默认 `~/.local/state/taba/edits`。Windows 使用 `%LOCALAPPDATA%\taba\edits`。不要把该目录、编辑记录或包含路径的 JSON 分享到公开日志。有关拖出暂存、取消、CLI 写回和恢复的例子见 [Linux 操作说明](docs/linux.md)。
 
 ### 格式和修复边界

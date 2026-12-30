@@ -291,3 +291,9 @@ ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256
 在 Linux 运行 `python3 -I scripts/verify_edit_quota.py target/debug/taba`。脚本使用临时状态目录，在 63 份时让两个进程争最后一个名额，再加入一条损坏记录。此时 `edit list --json` 返回 partial 和非零退出码，仍可按编号导出正常副本。64 份限制用于取出，已有记录超过上限时仍可检查。
 
 外部保存稳定后最多同时核验三份副本。连续读取失败时，每份分别等待 1、2、4、8、16 秒，之后每次等待 30 秒，第三次失败提示一次。可按 Ctrl+E 选择副本直接检查。`persistent_snapshot_failure_is_bounded_under_noise` 模拟十分钟的调度，不测实际磁盘吞吐量。
+
+### 同包文档连续写回
+
+执行 `cargo test --locked -p taba-core --test transactions sibling_edits` 验证 ZIP、非固实 7z、两个内包、重启、来源替换和缺少版本记录。Linux 可运行 `python3 -I scripts/verify_edits.py "$exe" --concurrent 2`，用 Vim 保存并通过系统 7z 独立测试和提取。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_sibling_editor.py "$exe" "$lab"` 在私有 Xwayland 同时打开两个 KWrite 窗口，通过 CLI 依次写回 A、B、A。
+
+私有编辑目录下的 history 文件按副本清单摘要和版本记录已核验的外包身份与摘要。仅在写回事务验证每层未修改成员、发布后重新核对归档后推进其他独立文档的版本。另一份副本的文件和清单保持原样。写回时重新解析路径和索引，复核原文摘要。如果版本证据丢失、同一成员已被写回或外部替换归档，请先另存，再重新打开归档。不能通过删除历史文件来解决冲突。
