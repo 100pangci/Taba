@@ -4416,3 +4416,28 @@ fn zip_name_preview_has_safe_focus_and_clears_previous_marks() {
         assert!(ui.browser.pos.marked.is_empty());
     }
 }
+
+#[test]
+fn explicit_clipboard_range_is_bound_to_the_marked_view() {
+    let dir = sandbox();
+    let mut ui = x64(dir.path(), false);
+    ui.browser.mark_all(false);
+    let total = ui.browser.pos.marked.len();
+    assert!(total > 1);
+    let wanted = ui.browser.view.at(2).unwrap().id.clone();
+    ui.key("alt-c", false);
+    let d = ui.dialogs.last_mut().unwrap();
+    d.set("first", "2");
+    d.set("last", "2");
+    ui.transfer_button(Button::Ok).unwrap();
+    let confirm = ui.dialogs.last().unwrap();
+    assert_eq!(confirm.button(), Some(Button::Close));
+    let Sheet::CopyConfirm(_, _, names) = &confirm.sheet else {
+        panic!()
+    };
+    assert_eq!(names.as_ref(), &HashSet::from([wanted]));
+    ui.browser.clear_marks();
+    assert!(ui.transfer_button(Button::Apply).is_err());
+    assert!(!ui.busy());
+    assert!(ui.take_file_request().is_none());
+}

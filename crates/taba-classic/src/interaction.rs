@@ -478,6 +478,9 @@ impl Ui {
                 for id in ["help.open", "help.keys", "help.extract"] {
                     d.message(Message::new(id, []));
                 }
+                if cmd == Help && !self.terminal {
+                    d.message(Message::text("transfer.batch_hint"));
+                }
                 if cmd == Help {
                     for &command in COMMANDS {
                         if command.displayed_keys(self.terminal).is_empty()
@@ -1390,6 +1393,10 @@ impl Ui {
                 return;
             }
             if !self.busy() && !self.is_loading() {
+                if k == "alt-c" && !self.terminal && self.reason(Cmd::CopyFiles).is_none() {
+                    self.choose_copy_range();
+                    return;
+                }
                 if k == "ctrl-c" && self.reason(Cmd::CopyFiles).is_none() {
                     self.execute(Cmd::CopyFiles);
                     return;

@@ -310,12 +310,34 @@ impl Ui {
             self.receive_files(zone, generation, paths);
         }
     }
+    pub(super) fn choose_copy_range(&mut self) {
+        let b = &self.browser;
+        let count = b.pos.marked.len();
+        if count == 0 || b.view.location.filter.is_some() {
+            self.message = self.language().text("transfer.batch_hint").to_owned();
+            self.dirty = true;
+            return;
+        }
+        let mut d = Dialog::named(
+            Sheet::CopyRange(b.generation, b.selection_revision),
+            "transfer.batch",
+            &[Button::Ok, Button::Close],
+        );
+        d.message(Message::pair("transfer.total", count));
+        d.message(Message::text("transfer.batch_hint"));
+        d.fields.push(Field::text("first", "transfer.first", "1"));
+        d.fields.push(Field::text("last", "transfer.last", ""));
+        self.push(d)
+    }
+
     pub(super) fn copy_files(&mut self, kind: SendKind) {
+        self.copy_selection(kind, self.browser.pos.marked.clone())
+    }
+    fn copy_selection(&mut self, kind: SendKind, marked: Arc<HashSet<String>>) {
         let b = &self.browser;
         let Some(archive) = b.archive().cloned() else {
             return;
         };
-        let marked = b.pos.marked.clone();
         let current = if marked.is_empty() {
             b.row().map(|r| r.id.clone())
         } else {
@@ -537,6 +559,71 @@ impl Ui {
             return Ok(false);
         };
         match (&d.sheet, button) {
+            (Sheet::CopyRange(g, r), Button::Ok) => {
+                let b = &self.browser;
+                if (*g, *r) != (b.generation, b.selection_revision)
+                    || self.reason(Cmd::CopyFiles).is_some()
+                {
+                    return Err(Error::option("error.context"));
+                }
+                let count = b.pos.marked.len();
+                let number = |id| {
+                    d.get(id)
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=count).contains(n))
+                        .ok_or_else(|| Error::option("hint.range"))
+                };
+                let first = number("first")?;
+                let last = number("last")?;
+                if first > last {
+                    return Err(Error::option("hint.range"));
+                }
+                let selected = (1..=b.count())
+                    .filter_map(|i| b.view.at(i))
+                    .map(|row| &row.id)
+                    .filter(|name| b.pos.marked.contains(*name))
+                    .skip(first - 1)
+                    .take(last - first + 1)
+                    .collect::<Vec<_>>();
+                if selected.len() != last - first + 1 {
+                    return Err(Error::option("error.context"));
+                }
+                let names = selected.iter().map(|s| (*s).clone()).collect();
+                let mut prompt = Dialog::named(
+                    Sheet::CopyConfirm(*g, *r, Arc::new(names)),
+                    "transfer.batch",
+                    &[Button::Close, Button::Apply],
+                );
+                prompt.message(Message::new(
+                    "transfer.range",
+                    [
+                        ("first", Argument::Raw(first.to_string())),
+                        ("last", Argument::Raw(last.to_string())),
+                        ("count", Argument::Raw(selected.len().to_string())),
+                        ("left", Argument::Raw((count - last).to_string())),
+                    ],
+                ));
+                prompt.lines.push(safe_text(selected[0]));
+                if selected.len() > 1 {
+                    prompt.lines.push(safe_text(selected[selected.len() - 1]))
+                }
+                prompt.message(Message::text("transfer.next_batch"));
+                prompt.focus_button(Button::Close);
+                self.push(prompt)
+            }
+            (Sheet::CopyConfirm(g, r, selected), Button::Apply) => {
+                if (*g, *r) != (self.browser.generation, self.browser.selection_revision)
+                    || self.reason(Cmd::CopyFiles).is_some()
+                {
+                    return Err(Error::option("error.context"));
+                }
+                let selected = selected.clone();
+                self.pop();
+                self.pop();
+                self.copy_selection(SendKind::Clipboard, selected);
+            }
             (Sheet::TransferExit, Button::SaveCopy) => {
                 self.pop();
                 if let Some((_, clip)) = &self.transfers.clipboard
