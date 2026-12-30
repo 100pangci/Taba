@@ -1021,6 +1021,7 @@ impl Browser {
             }
             Scope::Folder => return Ok(s),
             Scope::Archive => return Ok(Selection::all()),
+            Scope::Resolve(_) => return Err(Error::option("extract.policy_scope")),
         };
         if s.entries.is_empty() {
             return Err(Error::option("hint.range"));
@@ -1102,6 +1103,7 @@ pub enum Scope {
     Current,
     Folder,
     Archive,
+    Resolve(MemberPolicy),
 }
 impl Scope {
     pub fn name(self) -> &'static str {
@@ -1113,6 +1115,7 @@ impl Scope {
             Self::Current => "form.current",
             Self::Folder => "form.folder",
             Self::Archive => "form.archive",
+            Self::Resolve(policy) => policy.label(),
         }
     }
 }

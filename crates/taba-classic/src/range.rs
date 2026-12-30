@@ -40,6 +40,7 @@ impl Ui {
         d.mapping_read = None;
         d.previewed = None;
         d.top = 0;
+        let special = scopes.iter().any(|s| matches!(s.scope, Scope::Resolve(_)));
         let Some(choice) = scopes.get_mut(index) else {
             d.set_problem(lang, Message::text("hint.range"));
             return;
@@ -72,8 +73,19 @@ impl Ui {
                 ],
             )
         };
+        if special && choice.scope == Scope::Archive {
+            let range = scope_line(None);
+            d.message(range);
+            d.message(Message::text("extract.choose_policy"));
+            return;
+        }
+        let policy = if let Scope::Resolve(p) = choice.scope {
+            Some(p)
+        } else {
+            None
+        };
         if choice.summary.is_none() {
-            if arc.entries.len() > sync_limit {
+            if policy.is_some() || arc.entries.len() > sync_limit {
                 let (tx, result) = mpsc::channel();
                 let control = Control::default();
                 let (c, source, selection) = (control.clone(), arc.clone(), s.clone());
@@ -81,7 +93,12 @@ impl Ui {
                     if c.check().is_err() {
                         return;
                     }
-                    let _ = tx.send(mapping_summary_with_control(&source, &selection, &c));
+                    let result = if let Some(p) = policy {
+                        p.plan(&source, &c).map(|plan| plan.summary())
+                    } else {
+                        mapping_summary_with_control(&source, &selection, &c)
+                    };
+                    let _ = tx.send(result);
                 });
                 d.mapping_read = Some(MappingRead {
                     index,
@@ -109,7 +126,11 @@ impl Ui {
             let range = scope_line(Some(summary));
             d.message(range);
             d.message(Message::new(
-                "display.output",
+                if policy.is_some() {
+                    "extract.policy_preview"
+                } else {
+                    "display.output"
+                },
                 [("examples", Argument::Raw(examples))],
             ));
             if warnings != 0 {

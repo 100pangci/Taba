@@ -155,6 +155,12 @@ pub enum Command {
         entries: Vec<String>,
         #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","ask"],hide_possible_values=true, hide_default_value=true, help=help_text("cli.conflict"))]
         on_conflict: String,
+        #[arg(long, value_parser=["rename","skip"],conflicts_with="skip_links",help=help_text("cli.duplicates"))]
+        duplicates: Option<String>,
+        #[arg(long,help=help_text("cli.skip_links"))]
+        skip_links: bool,
+        #[arg(long,help=help_text("cli.extract_plan"))]
+        plan: bool,
     },
     #[command(about=help_text("cli.update"),help_template=help_template(false))]
     Update {
@@ -649,7 +655,23 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             base,
             entries,
             on_conflict,
+            duplicates,
+            skip_links,
+            plan,
         } => {
+            let policy = match duplicates.as_deref() {
+                Some("rename") => Some(MemberPolicy::KeepBoth),
+                Some("skip") => Some(MemberPolicy::SkipDuplicates),
+                _ if skip_links => Some(MemberPolicy::SkipLinks),
+                _ => None,
+            };
+            #[cfg(target_os = "linux")]
+            if (policy.is_some() || plan) && source.common.background {
+                return Err(Error::option("extract.policy_scope"));
+            }
+            if (policy.is_some() || plan) && (!base.is_empty() || !entries.is_empty()) {
+                return Err(Error::option("extract.policy_scope"));
+            }
             let conflict = match on_conflict.as_str() {
                 #[cfg(target_os = "linux")]
                 "ask" if source.common.background => Conflict::Ask,
@@ -673,9 +695,14 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 );
             }
             let (a, pass) = read(&source, c)?;
-            Ok(written(extract(
+            if plan {
+                let policy = policy.ok_or_else(|| Error::option("extract.policy_scope"))?;
+                return Ok(extra(serde_json::json!(policy.plan(&a, c)?)));
+            }
+            Ok(written(extract_with_policy(
                 &a,
                 &req,
+                policy,
                 pass.as_ref().map(|s| s.as_str()),
                 c,
             )?))

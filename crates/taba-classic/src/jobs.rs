@@ -56,7 +56,7 @@ pub(super) enum Operation {
     Salvage(PathBuf, PathBuf),
     Repair(PathBuf, PathBuf, Option<Arc<rar::RecoveryPlan>>),
     Test(Arc<Archive>),
-    Extract(Arc<Archive>, ExtractRequest),
+    Extract(Arc<Archive>, ExtractRequest, Option<MemberPolicy>),
     Batch(batch::BatchPlans),
 }
 impl Operation {
@@ -74,7 +74,7 @@ impl Operation {
             Self::Read(_, Cmd::Test) | Self::Test(_) => "cmd.Test",
             Self::Read(_, Cmd::Extract) => "cmd.Extract",
             Self::Read(_, _) => "task.read",
-            Self::Extract(_, _) => "cmd.Extract",
+            Self::Extract(..) => "cmd.Extract",
             Self::Batch(_) => "task.batch",
         }
     }
@@ -100,7 +100,7 @@ impl Operation {
             Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
                 Message::raw(format!("{} → {}", src.display(), dst.display()))
             }
-            Self::Extract(a, r) => {
+            Self::Extract(a, r, _) => {
                 Message::raw(format!("{} → {}", a.logical_name(), r.dest.display()))
             }
             Self::Batch(plans) => Message::value(Argument::Count("archives", plans.infos().len())),
@@ -124,7 +124,10 @@ impl Operation {
                     lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::Extract(_, r) => {
+            Self::Extract(_, r, policy) => {
+                if let Some(policy) = policy {
+                    lines.push(lang.text(policy.label()).to_owned());
+                }
                 lines.push(lang.format(
                     "task.location",
                     &[
@@ -216,7 +219,7 @@ impl Operation {
                         )?],
                         options.password.as_ref().map(|p| p.as_str()),
                     ),
-                    Self::Extract(a, req) if a.chain.is_empty() => {
+                    Self::Extract(a, req, None) if a.chain.is_empty() => {
                         let plan = queue::Plan::read_with(a.path.clone(), Some(req), c)?;
                         a.check_source_with(c)?;
                         (vec![plan], pass)
@@ -282,8 +285,16 @@ impl Operation {
             Self::PreviewEntry(a, path) => Ok(Outcome::Text(preview_entry(a, path, pass, c)?)),
             Self::Read(p, cmd) => {
                 let archive = Arc::new(list(p, pass, c)?);
-                if *cmd == Cmd::Extract {
-                    validate_index_with_control(&archive, c)?
+                let mut special = false;
+                if *cmd == Cmd::Extract
+                    && let Err(e) = validate_index_with_control(&archive, c)
+                {
+                    if MemberPolicy::choices(archive.format).is_empty()
+                        || !matches!(e.code, Code::Ambiguous | Code::UnsafePath)
+                    {
+                        return Err(e);
+                    }
+                    special = true;
                 }
                 if *cmd == Cmd::Test {
                     Self::Test(archive).run(pass, c, terminal, binding)
@@ -291,6 +302,7 @@ impl Operation {
                     Ok(Outcome::Archive(
                         archive,
                         *cmd,
+                        special,
                         pass.map(|s| Secret::new(s.to_owned())),
                     ))
                 }
@@ -316,7 +328,9 @@ impl Operation {
                     ],
                 ))
             }
-            Self::Extract(a, r) => Ok(Outcome::Written(extract(a, r, pass, c)?)),
+            Self::Extract(a, r, policy) => Ok(Outcome::Written(extract_with_policy(
+                a, r, *policy, pass, c,
+            )?)),
             Self::Batch(plans) => Ok(Outcome::Batch(Box::new(crate::batch::run_plans(
                 plans, pass, c,
             )?))),
@@ -330,7 +344,7 @@ enum Outcome {
     Submitted(serde_json::Value),
     Plan(Box<Dialog>),
     Text(Preview),
-    Archive(Arc<Archive>, Cmd, Option<Secret>),
+    Archive(Arc<Archive>, Cmd, bool, Option<Secret>),
     Summary(u64, Vec<Message>),
     Written(Report),
     Batch(Box<batch::BatchReport>),
@@ -870,8 +884,8 @@ impl Ui {
                 self.display_preview(v);
                 return;
             }
-            Ok(Outcome::Archive(a, cmd, pass)) => {
-                self.archive_action(a, cmd);
+            Ok(Outcome::Archive(a, cmd, special, pass)) => {
+                self.archive_form(a, cmd, special);
                 if cmd == Cmd::Extract
                     && let Some(d) = self.dialogs.last_mut()
                 {

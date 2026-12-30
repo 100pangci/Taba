@@ -1,7 +1,9 @@
+mod members;
 use crate::{
     engine::{FileItem, Mode, Run},
     *,
 };
+pub use members::{MemberPlan, MemberPolicy};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -35,20 +37,29 @@ pub fn validate_index_with_control(archive: &Archive, c: &Control) -> Result<()>
     check_index(archive, Some(c))
 }
 pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Result<()> {
+    check_paths(
+        archive.entries.iter().map(|e| (e, e.path.as_str())),
+        control,
+    )
+}
+fn check_paths<'a>(
+    entries: impl Iterator<Item = (&'a Entry, &'a str)>,
+    control: Option<&Control>,
+) -> Result<()> {
     let mut budget = IndexBudget::default();
     let mut paths = HashMap::<String, (&str, bool, bool)>::new();
-    for e in &archive.entries {
+    for (e, output) in entries {
         if e.index.is_multiple_of(256)
             && let Some(c) = control
         {
             c.check()?;
         }
-        IndexBudget::path_depth(&e.path)?;
+        IndexBudget::path_depth(output)?;
         if e.link {
-            return Err(Error::msg(Code::UnsafePath, "extract.link").at(&e.path));
+            return Err(Error::msg(Code::UnsafePath, "extract.link").at(output));
         }
-        relative(&e.path)?;
-        let mut name = e.path.as_str();
+        relative(output)?;
+        let mut name = output;
         let mut exact = true;
         while !name.is_empty() {
             let dir = !exact || e.dir();
@@ -784,8 +795,34 @@ pub fn extract(
     password: Option<&str>,
     c: &Control,
 ) -> Result<Report> {
+    extract_with_policy(archive, req, None, password, c)
+}
+pub fn extract_with_policy(
+    archive: &Archive,
+    req: &ExtractRequest,
+    policy: Option<MemberPolicy>,
+    password: Option<&str>,
+    c: &Control,
+) -> Result<Report> {
     c.begin("stage.mapping", None)?;
-    let mapped = map_with_control(archive, &req.selection, Some(c))?;
+    let mut report = Report {
+        warnings: archive.warnings,
+        ..Default::default()
+    };
+    let mapped = if let Some(policy) = policy {
+        if req.selection != Selection::all() {
+            return Err(Error::option("extract.policy_scope"));
+        }
+        let plan = policy.plan(archive, c)?;
+        report.skipped = plan
+            .skipped
+            .into_iter()
+            .map(|e| format!("#{} {}", e.index, e.path))
+            .collect();
+        plan.mapped
+    } else {
+        map_with_control(archive, &req.selection, Some(c))?
+    };
     if password.is_none()
         && (archive.header_encrypted
             || mapped
@@ -798,10 +835,6 @@ pub fn extract(
     archive.check_source_with(c)?;
     let base = nearest(&root)?;
     let _guard = DirGuard::take(&base, false)?;
-    let mut report = Report {
-        warnings: archive.warnings,
-        ..Default::default()
-    };
     // A pending decision may follow successful skips. Carry those decisions
     // into all later error paths, including preflight and staging cancellation.
     let result = (|| {
@@ -864,7 +897,15 @@ pub fn extract(
                 }
                 if d.id.is_some() {
                     report.completed.push(d.relative.clone());
-                    if let Some(from) = &d.rename {
+                    if let Some(id) = d.id
+                        && policy.is_some()
+                        && archive.entries[id as usize].path != d.relative
+                    {
+                        report.renamed.push((
+                            format!("#{id} {}", archive.entries[id as usize].path),
+                            d.relative.clone(),
+                        ));
+                    } else if let Some(from) = &d.rename {
                         report.renamed.push((from.clone(), d.relative.clone()));
                     }
                 }

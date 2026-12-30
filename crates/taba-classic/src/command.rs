@@ -293,7 +293,11 @@ impl Ui {
         let archive = b.archive().is_some();
         let package = archive || b.package_row().is_some();
         let empty = b.row().is_none();
-        if (cmd == Delete || cmd == Extract && empty)
+        if (cmd == Delete
+            || cmd == Extract
+                && empty
+                && b.archive()
+                    .is_none_or(|a| MemberPolicy::choices(a.format).is_empty()))
             && let Some(reason) = &b.view.catalog.unsafe_reason
         {
             return Some(self.language().diagnostic(reason));

@@ -38,6 +38,8 @@ pub enum Review {
         background: bool,
         source: PathBuf,
         request: ExtractRequest,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        policy: Option<MemberPolicy>,
     },
     Delete {
         source: PathBuf,
@@ -95,12 +97,17 @@ impl Ui {
                 if !d.range_ready() {
                     return Err(Error::option("task.wait_scope"));
                 }
-                let selection = scopes
-                    .get(d.index("scope"))
-                    .ok_or_else(missing)?
-                    .selection
-                    .as_ref()
-                    .clone();
+                let choice = scopes.get(d.index("scope")).ok_or_else(missing)?;
+                let policy = match choice.scope {
+                    Scope::Resolve(p) => {
+                        if d.index("background") == 1 {
+                            return Err(Error::option("task.background_unsupported"));
+                        }
+                        Some(p)
+                    }
+                    _ => None,
+                };
+                let selection = choice.selection.as_ref().clone();
                 let conflict = POLICIES[d.index("conflict")];
                 Ok(Operation::Extract(
                     arc.clone(),
@@ -109,6 +116,7 @@ impl Ui {
                         dest,
                         conflict,
                     },
+                    policy,
                 ))
             }
             Sheet::Delete { arc, req, .. } => Ok(Operation::Delete(arc.clone(), req.clone())),
@@ -143,7 +151,8 @@ impl Ui {
                 recovery_percent: o.recovery_percent,
                 cache_dir: o.cache_dir.clone(),
             },
-            Operation::Extract(a, request) => Review::Extract {
+            Operation::Extract(a, request, policy) => Review::Extract {
+                policy,
                 background,
                 source: a.path.clone(),
                 request,

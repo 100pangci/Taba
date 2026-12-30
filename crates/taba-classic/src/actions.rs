@@ -1120,7 +1120,7 @@ impl Ui {
                         None
                     }
                 });
-                if let Operation::Extract(archive, request) = &op
+                if let Operation::Extract(archive, request, _) = &op
                     && request.conflict == Conflict::Overwrite
                 {
                     if !matches!(d.sheet, Sheet::ConfirmOverwrite) {

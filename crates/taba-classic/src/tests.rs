@@ -4317,3 +4317,73 @@ fn encrypted_document_defaults_to_cancel_before_checkout() {
         assert!(ui.dialogs.is_empty() && !ui.busy());
     }
 }
+
+#[test]
+fn special_member_choices_preview_and_cancel_in_both_shells() {
+    let dir = sandbox();
+    let mut a = list(
+        &dir.path().join("打印机驱动.zip"),
+        None,
+        &Control::default(),
+    )
+    .unwrap();
+    let file = a.entries.iter().find(|e| !e.dir()).unwrap().clone();
+    a.format = Format::Nsis;
+    a.entries = (0..3)
+        .map(|index| Entry {
+            index,
+            path: if index == 2 {
+                "file (2).txt".into()
+            } else {
+                "file.txt".into()
+            },
+            ..file.clone()
+        })
+        .collect();
+    let a = Arc::new(a);
+    for terminal in [true, false] {
+        let mut ui = run(dir.path(), terminal);
+        ui.archive_form(a.clone(), Cmd::Extract, true);
+        assert!(!ui.dialogs.last().unwrap().range_ready());
+        assert!(ui.review().is_err());
+        let field = ui
+            .dialogs
+            .last()
+            .unwrap()
+            .fields
+            .iter()
+            .position(|f| f.id == "scope")
+            .unwrap();
+        click(&mut ui, Target::Field(field));
+        click(&mut ui, Target::Option(1));
+        settle(&mut ui);
+        assert!(
+            ui.dialogs
+                .last()
+                .unwrap()
+                .lines
+                .iter()
+                .any(|l| l.contains("file (3).txt"))
+        );
+        assert!(matches!(
+            ui.review().unwrap(),
+            Review::Extract {
+                policy: Some(MemberPolicy::KeepBoth),
+                ..
+            }
+        ));
+        click(&mut ui, Target::Field(field));
+        keys(&mut ui, "down enter");
+        settle(&mut ui);
+        assert!(matches!(
+            ui.review().unwrap(),
+            Review::Extract {
+                policy: Some(MemberPolicy::SkipDuplicates),
+                ..
+            }
+        ));
+        keys(&mut ui, "escape");
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+        assert!(!a.suggested.exists());
+    }
+}

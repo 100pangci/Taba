@@ -51,3 +51,20 @@ python3 -I scripts/verify_formats.py target/release/taba "$lab/samples" > "$lab/
 普通单卷 ZIP 中，部分旧文件名会被引擎显示为控制字符。例如字节 `82` 在 CP437 中表示 `é`，在部分 Linux 环境会被直接转成 U+0082。Taba 核对中央目录、本地头、成员索引、尺寸和记录边界后，仅对只有一个非 ASCII 字节、且该字节处于 80–9F 的候选使用 CP437 回退。带 UTF-8 标志或 Unicode 路径字段的条目不走此回退。多字节编码仍依赖引擎，当前没有手动选择编码的界面。
 
 选择、预览和安全检查使用恢复后的路径。若两个路径变为同名，写回会被拒绝。普通 ZIP 写回保留原文件名字节。可运行 `cargo test --locked -p taba-core --test transactions legacy_zip` 检查原始名称、提取内容、写回和同名拒绝。
+
+## 明确处理特殊容器中的重名和链接
+
+上表保留默认严格策略。选中安装包按 F6，在“范围”中选择全包处理方式。仅在前台支持这些选择。确认前会列出映射示例。Esc 取消。解压到已有目录时，磁盘文件的覆盖策略仍然单独生效。
+
+- NSIS 只允许处理完全同名的普通文件。保留两份时按成员顺序增加 ` (2)` 等后缀，并避开包内已存在的名字。只取首份会列出跳过的编号和路径。目录与文件冲突、大小写冲突、保留名及路径穿越仍会拒绝。
+- LZH 可以跳过链接，按成员编号仅提取普通文件与目录。不会访问链接目标。跳过项会列入报告，退出码为 4。
+
+```sh
+taba extract installer-nsis.exe --dest out --duplicates rename --plan --json
+taba extract installer-nsis.exe --dest out --duplicates rename --json
+taba extract installer-nsis.exe --dest first --duplicates skip --json
+taba extract lha_lh7.lzh --dest regular --skip-links --plan --json
+taba extract lha_lh7.lzh --dest regular --skip-links --json
+```
+
+`--plan` 仅预览包内成员处理，不授权替换磁盘文件。指定 `--entry`、子目录或后台队列时不接受这些全包策略。用 `python3 -I scripts/verify_member_policies.py "$exe" "$lab/samples"` 复验，保留严格模式测试的独立结果。Notepad++ 8.7.5 NSIS 保留两份时写出 248 项，跳过重复项时写出 247 项。LH7 LZH 提取 4 项，另有 2 条链接被跳过。

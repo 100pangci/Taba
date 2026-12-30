@@ -543,6 +543,12 @@ impl Ui {
         ))
     }
     pub(super) fn archive_action(&mut self, arc: Arc<Archive>, cmd: Cmd) {
+        let special = self.browser.archive().is_some_and(|a| Arc::ptr_eq(a, &arc))
+            && self.browser.view.catalog.unsafe_reason.is_some()
+            && !MemberPolicy::choices(arc.format).is_empty();
+        self.archive_form(arc, cmd, special);
+    }
+    pub(super) fn archive_form(&mut self, arc: Arc<Archive>, cmd: Cmd, special: bool) {
         match cmd {
             Cmd::Test => self.run(Operation::Test(arc)),
             Cmd::Info => {
@@ -626,6 +632,18 @@ impl Ui {
                 let filtered = from_view && self.browser.view.location.filter.is_some();
                 if !filtered && !(from_view && self.browser.view.catalog.unsafe_reason.is_some()) {
                     scopes.push(ExtractionScope::archive(&arc));
+                }
+                if special && !filtered {
+                    if scopes.is_empty() {
+                        scopes.push(ExtractionScope::archive(&arc));
+                    }
+                    for policy in MemberPolicy::choices(arc.format) {
+                        scopes.push(ExtractionScope {
+                            scope: Scope::Resolve(*policy),
+                            selection: Arc::new(Selection::all()),
+                            summary: None,
+                        });
+                    }
                 }
                 if scopes.is_empty() {
                     self.fail(Error::option("hint.range"));

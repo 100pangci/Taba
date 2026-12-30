@@ -1570,3 +1570,62 @@ fn legacy_zip_collision_is_refused_before_editing() {
     );
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
+
+#[test]
+fn explicit_member_policies_preserve_path_guards_and_cancellation() {
+    let mut a = driver(&Control::default());
+    let file = a.entries.iter().find(|e| !e.dir()).unwrap().clone();
+    a.format = Format::Nsis;
+    a.entries = (0..2)
+        .map(|index| Entry {
+            index,
+            path: "doc.txt".into(),
+            ..file.clone()
+        })
+        .collect();
+    let plan = |a: &Archive| MemberPolicy::KeepBoth.plan(a, &Control::default());
+    assert_eq!(plan(&a).unwrap().mapped[1].output, "doc (2).txt");
+    assert_eq!(
+        MemberPolicy::SkipDuplicates
+            .plan(&a, &Control::default())
+            .unwrap()
+            .skipped[0]
+            .index,
+        1
+    );
+    for name in [
+        "../file",
+        "con.txt",
+        "NUL",
+        "COM1",
+        "DOC.txt",
+        "doc.txt/sub",
+    ] {
+        a.entries[1].path = name.into();
+        assert!(plan(&a).is_err());
+    }
+    a.format = Format::Lzh;
+    a.entries[1].path = "link|../outside".into();
+    a.entries[1].method = "-lhd-".into();
+    a.entries[1].kind = Kind::Directory;
+    a.entries[1].size = Some(0);
+    assert!(validate_index(&a).is_err());
+    let p = MemberPolicy::SkipLinks
+        .plan(&a, &Control::default())
+        .unwrap();
+    assert_eq!(p.skipped.len(), 1);
+    assert_eq!(p.mapped.len(), 1);
+    assert_eq!(p.mapped[0].index, 0);
+    assert!(plan(&a).is_err());
+    let temp = sandbox();
+    let req = request(&temp.path().join("output"));
+    let cancel = Control::default();
+    cancel.cancel();
+    assert_eq!(
+        extract_with_policy(&a, &req, Some(MemberPolicy::SkipLinks), None, &cancel)
+            .unwrap_err()
+            .code,
+        Code::Cancelled
+    );
+    assert!(!req.dest.exists());
+}
