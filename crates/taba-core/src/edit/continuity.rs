@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proof {
+    // Only the publishing checkout may complete a lost manifest update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved: Option<[u8; 32]>,
     manifest: [u8; 32],
     revision: Stamp,
     version: Stamp,
@@ -81,6 +84,10 @@ impl Continuity {
         Ok(found)
     }
 
+    pub(super) fn published(&self, copy: &Copy) -> Result<Option<[u8; 32]>> {
+        Ok(self.proof(copy)?.and_then(|p| p.saved))
+    }
+
     pub(super) fn resolve(
         &self,
         copy: &Copy,
@@ -112,7 +119,9 @@ impl Continuity {
                 tmp.reserve(Some(size))?;
                 extract::unpack(&a, &[e.index], tmp, None, c)?;
                 let file = tmp.open_owned(&tmp.path().join(e.index.to_string()), false)?;
-                if extract::hash_open(&file, c)? != r.baseline {
+                if extract::hash_open(&file, c)?
+                    != proof.and_then(|p| p.saved).unwrap_or(r.baseline)
+                {
                     return Err(changed());
                 }
                 Ok(())
@@ -125,12 +134,19 @@ impl Continuity {
     // digest. Compact by active record, never by elapsed time or file name.
     pub(super) fn advance(
         &self,
+        snapshot: &Snapshot,
         writer: &Record,
         version: &Stamp,
         digest: [u8; 32],
         c: &Control,
     ) -> Result<()> {
-        let mut next = Vec::new();
+        let mut next = vec![Proof {
+            saved: Some(snapshot.digest),
+            manifest: key(&snapshot.copy)?,
+            revision: snapshot.copy.revision.clone(),
+            version: version.clone(),
+            digest,
+        }];
         for copy in self.store.inventory(c)?.copies {
             c.check()?;
             let r = &copy.record;
@@ -152,14 +168,12 @@ impl Continuity {
                 continue;
             };
             next.push(Proof {
+                saved: prior.and_then(|p| p.saved),
                 manifest: key(&copy)?,
                 revision: copy.revision,
                 version: target.clone(),
                 digest: sum,
             });
-        }
-        if next.is_empty() && self.before.is_none() {
-            return Ok(());
         }
         let bytes = serde_json::to_vec(&next).map_err(|_| bad())?;
         if bytes.len() as u64 > MAX_RECORD {

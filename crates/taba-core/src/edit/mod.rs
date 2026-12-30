@@ -473,6 +473,24 @@ impl Snapshot {
         let place = copy.location();
         let source = &place.source;
         let (a, verified_digest) = history.resolve(&copy, false, c)?;
+        if let Some(saved) = history.published(&copy)? {
+            // Resolve checked the archive, every layer and the saved leaf.
+            // Never let an intervening editor save be acknowledged by this retry.
+            if self.digest != saved {
+                return Err(changed());
+            }
+            self.validate(c)?;
+            a.check_source_with(c)?;
+            copy.record.member.index = a.member(&copy.record.member.path, c)?.index;
+            copy.record.chain = a.chain;
+            copy.record.original = a.stamps[0].clone();
+            copy.record.archive_hash = verified_digest;
+            copy.record.baseline = saved;
+            copy.record.written = Some(true);
+            c.commit()?;
+            copy.revision = save(&copy.folder.join(MANIFEST), &copy.record, &copy.revision)?;
+            return Ok(copy);
+        }
         if !self.modified() {
             return Ok(copy);
         }
@@ -510,7 +528,7 @@ impl Snapshot {
                 return Err(changed());
             }
             let e = updated.member(&copy.record.member.path, c)?;
-            history.advance(&copy.record, &version, digest, c)?;
+            history.advance(self, &copy.record, &version, digest, c)?;
             copy.record.member.index = e.index;
             copy.record.chain = updated.chain;
             copy.record.original = version;
@@ -560,6 +578,9 @@ impl Snapshot {
             return Err(Error::msg(Code::ReadOnly, "edit.readonly"));
         }
         let history = continuity::Continuity::lock(&self.copy, c)?;
+        if history.published(&self.copy)?.is_some() {
+            return Err(changed());
+        }
         let (archive, _) = history.resolve(&self.copy, true, c)?;
         archive.writable(c)?;
         Ok(history)

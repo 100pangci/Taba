@@ -368,9 +368,12 @@ def interrupted_publish(position):
         with zipfile.ZipFile(io.BytesIO(z.read('inside.zip'))) as child:
             assert child.testzip() is None and child.namelist() == ['a/doc.txt', 'b/doc.txt']
             assert child.read('a/doc.txt') == b'edited' and child.read('b/doc.txt') == b'do not change'
-    assert state['id'] in [e['id'] for e in call('edit', 'list')['copies']]
-    pending = call('edit', 'check', state['id'])
-    assert pending['changed'] and pending['sha256'] == state['sha256']
+    for _ in range(2):
+        assert state['id'] in [e['id'] for e in call('edit', 'list')['copies']]
+        pending = call('edit', 'check', state['id'])
+        assert pending['changed'] and pending['sha256'] == state['sha256']
+        call(*args, error={'changed'})
+        assert backup.read_bytes() == original and archive.read_bytes() == published
     # The previous record cannot authorize a second publication. The
     # document remains usable even after a later editor save.
     call(*args, error={'changed'})
@@ -411,9 +414,10 @@ def interrupted_discard(archive):
                 os.killpg(p.pid, signal.SIGKILL)
             p.communicate(timeout=5)
     assert p.returncode == -signal.SIGKILL
-    assert moved.name in [e['id'] for e in call('edit', 'list')['copies']]
-    pending = call('edit', 'check', moved.name)
-    assert pending['changed'] and state['sha256'] == pending['sha256']
+    for _ in range(2):
+        assert moved.name in [e['id'] for e in call('edit', 'list')['copies']]
+        pending = call('edit', 'check', moved.name)
+        assert pending['changed'] and state['sha256'] == pending['sha256']
     assert Path(pending['file']).read_bytes() == b'only saved here'
     call('edit', 'discard', moved.name, '--sha256', pending['sha256'])
     assert not moved.exists()

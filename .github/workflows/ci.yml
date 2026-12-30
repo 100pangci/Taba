@@ -78,7 +78,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev zstd
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev zstd strace
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -109,6 +109,7 @@ jobs:
           python3 -I scripts/restore_linux.py
           scripts/verify-linux.sh target/debug/taba
           python3 -I scripts/verify_edit_quota.py target/debug/taba
+          python3 -I scripts/verify_edit_restart.py target/debug/taba
           python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
       - name: Windows 中文 ZIP 与 JSON 契约
         if: runner.os == 'Windows'
