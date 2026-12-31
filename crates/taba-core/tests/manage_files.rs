@@ -316,7 +316,30 @@ fn disk_copy_full_volume_fails_before_writing_the_target() {
     // system activity between measuring and planning.
     let length = free.saturating_mul(2).saturating_add(1024 * 1024);
     let sparse = source.join("too-large.bin");
-    File::create(&sparse).unwrap().set_len(length).unwrap();
+    let file = File::create(&sparse).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+        let mut returned = 0;
+        // SAFETY: a new private file, a synchronous handle valid for the
+        // duration of the call, no payload and a live byte-count pointer.
+        let sparse_enabled = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(sparse_enabled, 0, "{}", std::io::Error::last_os_error());
+    }
+    file.set_len(length).unwrap();
+    drop(file);
 
     let error = Plan::transfer(
         Location::Disk(source.clone()),

@@ -185,6 +185,8 @@ impl DiskSource {
             if !expected.is_empty() {
                 return Err(source_changed(&directory.path));
             }
+            // Keep the directory pinned on Windows through the last check.
+            drop(guard);
         }
         Ok(())
     }
