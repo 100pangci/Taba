@@ -733,18 +733,27 @@ impl Ui {
                     .request_id
                     .ok_or_else(|| Error::option("queue.conflict_stale"))?;
                 let child = row.child_id.clone().unwrap_or_default();
+                let collision = self
+                    .queue_jobs
+                    .iter()
+                    .find(|j| j.job_id == row.job_id)
+                    .and_then(|j| {
+                        j.children
+                            .iter()
+                            .find(|i| i.id == child && i.request_id.as_ref() == Some(&request))
+                    })
+                    .and_then(|i| i.collision.as_ref());
+                let mut buttons = vec![Button::Close, Button::Skip, Button::Rename];
+                if collision.is_none_or(|v| v["type_mismatch"] != true) {
+                    buttons.extend([Button::Overwrite, Button::Newer]);
+                }
                 let mut d = Dialog::new(
                     Sheet::QueueResolve {
                         job: row.job_id.clone(),
                         request,
                     },
                     "",
-                    &[
-                        Button::Close,
-                        Button::Skip,
-                        Button::Rename,
-                        Button::Overwrite,
-                    ],
+                    &buttons,
                 );
                 d.title(Message::new(
                     "display.job_sheet",
@@ -767,6 +776,25 @@ impl Ui {
                         }),
                     )],
                 ));
+                if let Some(details) = collision {
+                    for (key, label) in [("path", "task.existing"), ("source", "task.incoming")] {
+                        if let Some(path) = details[key].as_str() {
+                            d.message(Message::new(label, [("path", Argument::Raw(path.into()))]));
+                        }
+                        let field = if key == "path" {
+                            "existing"
+                        } else {
+                            "incoming"
+                        };
+                        if let Some(description) = details[field].as_str() {
+                            d.message(Message::new(
+                                "task.file_info",
+                                [("description", Argument::Raw(description.into()))],
+                            ));
+                        }
+                    }
+                }
+                d.fields.push(Field::check("all", "form.applyall", false));
                 d.message(Message::text("queue.conflict_note"));
                 self.push(d);
                 Ok(true)

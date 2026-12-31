@@ -5,11 +5,23 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[cfg(any(windows, target_os = "linux"))]
-const FORMATS: [Format; 3] = [Format::Zip, Format::Seven, Format::Rar];
+const FORMATS: [Format; 7] = [
+    Format::Zip,
+    Format::Seven,
+    Format::Rar,
+    Format::Tar,
+    Format::Gzip,
+    Format::Bzip2,
+    Format::Xz,
+];
 #[cfg(not(any(windows, target_os = "linux")))]
 const FORMATS: [Format; 2] = [Format::Zip, Format::Seven];
 pub(super) fn levels(format: Format) -> &'static [Level] {
-    if format == Format::Rar {
+    if format == Format::Tar {
+        &[Level::Store]
+    } else if format.tar_stream() {
+        &[Level::Fast, Level::Normal, Level::Max]
+    } else if format == Format::Rar {
         &[
             Level::Store,
             Level::Fastest,
@@ -22,7 +34,7 @@ pub(super) fn levels(format: Format) -> &'static [Level] {
         &[Level::Store, Level::Fast, Level::Normal, Level::Max]
     }
 }
-const DICT: [&str; 9] = [
+const DICT: [&str; 17] = [
     "hint.auto",
     "64 KiB",
     "1 MiB",
@@ -32,6 +44,14 @@ const DICT: [&str; 9] = [
     "32 MiB",
     "64 MiB",
     "128 MiB",
+    "4 KiB",
+    "8 KiB",
+    "16 KiB",
+    "32 KiB",
+    "128 KiB",
+    "256 KiB",
+    "512 KiB",
+    "2 MiB",
 ];
 const SPLITS: [&str; 5] = [
     "button.close",
@@ -40,17 +60,46 @@ const SPLITS: [&str; 5] = [
     "700 MiB",
     "form.custom",
 ];
-const UNITS: [&str; 3] = ["KiB", "MiB", "GiB"];
+const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "B"];
+fn writer_name(format: Format) -> &'static str {
+    match format {
+        Format::Gzip => "TAR.GZ",
+        Format::Bzip2 => "TAR.BZ2",
+        Format::Xz => "TAR.XZ",
+        Format::Zstd => "TAR.ZST",
+        _ => format.name(),
+    }
+}
+fn algorithm_field(format: Format, level: Level, algorithm: Algorithm) -> Field {
+    let methods = format.algorithms(level);
+    Field::choice(
+        "algorithm",
+        "form.algorithm",
+        methods.iter().map(|m| {
+            if *m == Algorithm::Auto {
+                "hint.auto"
+            } else {
+                m.name()
+            }
+        }),
+        methods.iter().position(|m| *m == algorithm).unwrap_or(0),
+    )
+}
 fn format_field(v: Format) -> Field {
     Field::choice(
         "format",
         "form.format",
-        FORMATS.map(Format::name),
+        FORMATS.map(writer_name),
         FORMATS.iter().position(|&f| f == v).unwrap_or(0),
     )
 }
 pub(super) fn method_label(format: Format, level: Level) -> &'static str {
     match format {
+        Format::Tar => "Copy",
+        Format::Gzip => "Deflate",
+        Format::Bzip2 => "BZip2",
+        Format::Xz => "LZMA2",
+        Format::Zstd => "Zstandard",
         Format::Rar => {
             if level == Level::Store {
                 "Copy"
@@ -61,12 +110,58 @@ pub(super) fn method_label(format: Format, level: Level) -> &'static str {
         _ => level.method(format),
     }
 }
+fn selected_method(fields: &[Field], format: Format, level: Level) -> &'static str {
+    let selected = fields
+        .iter()
+        .find(|f| f.id == "algorithm")
+        .map_or(0, Field::index);
+    match format.algorithms(level).get(selected) {
+        None | Some(Algorithm::Auto) => method_label(format, level),
+        Some(method) => method.name(),
+    }
+}
+
+fn advanced_summary(fields: &[Field], format: Format, level: Level) -> Message {
+    let method = selected_method(fields, format, level);
+    let can_select = format.capabilities(level).dictionary && !matches!(method, "PPMd" | "BZip2");
+    Message::new(
+        "display.advanced",
+        [
+            ("format", Argument::Raw(writer_name(format).into())),
+            ("method", Argument::Raw(method.into())),
+            (
+                "dictionary",
+                Argument::Text(if can_select {
+                    "form.advanced_dictionary"
+                } else {
+                    "form.dictionary_fixed"
+                }),
+            ),
+        ],
+    )
+}
+
+fn sfx_disabled(probe: Option<&serde_json::Value>) -> Option<&'static str> {
+    let probe = probe?;
+    if probe["sfx"] == true {
+        return None;
+    }
+    Some(match probe["sfx_reason"].as_str() {
+        Some("rar.sfx_trial") => "rar.sfx_trial",
+        Some("rar.sfx_license") => "rar.sfx_license",
+        Some("rar.sfx_switch") => "rar.sfx_switch",
+        Some("rar.sfx_module") => "rar.sfx_module",
+        Some("rar.sfx_probe") => "rar.sfx_probe",
+        _ => "model.sfx",
+    })
+}
+
 fn level_field(format: Format, v: Level) -> Field {
     let levels = levels(format);
     let index = levels
         .iter()
         .position(|&l| l == v)
-        .unwrap_or_else(|| levels.iter().position(|&l| l == Level::Normal).unwrap());
+        .unwrap_or_else(|| levels.iter().position(|&l| l == Level::Normal).unwrap_or(0));
     Field::choice(
         "level",
         "form.level",
@@ -87,6 +182,25 @@ fn preset_name(text: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 impl Preferences {
+    pub(super) fn valid_presets(&self) -> bool {
+        self.presets.len() <= 32
+            && self.presets.iter().enumerate().all(|(index, preset)| {
+                preset_name(&preset.name).is_ok_and(|name| name == preset.name)
+                    && !self.presets[..index].iter().any(|p| p.name == preset.name)
+            })
+            && self
+                .default_preset
+                .as_ref()
+                .is_none_or(|name| self.presets.iter().any(|p| &p.name == name))
+    }
+
+    fn preferred(&self) -> Option<(usize, &Preset)> {
+        self.presets
+            .iter()
+            .enumerate()
+            .find(|(_, p)| Some(&p.name) == self.default_preset.as_ref())
+    }
+
     pub(super) fn add_preset(&mut self, preset: Preset) -> Result<()> {
         if self.presets.iter().any(|p| p.name == preset.name) {
             return Err(Error::option("settings.preset_exists"));
@@ -101,6 +215,7 @@ impl Preferences {
         let Some(n) = index.checked_sub(1).filter(|&n| n < self.presets.len()) else {
             return Err(Error::option("settings.preset_required"));
         };
+        let preferred = self.default_preset.as_ref() == Some(&self.presets[n].name);
         if let Some(name) = rename {
             let name = preset_name(name)?;
             if self
@@ -111,8 +226,14 @@ impl Preferences {
             {
                 return Err(Error::option("settings.preset_exists"));
             }
+            if preferred {
+                self.default_preset = Some(name.clone());
+            }
             self.presets[n].name = name;
         } else {
+            if preferred {
+                self.default_preset = None;
+            }
             self.presets.remove(n);
         }
         Ok(())
@@ -138,6 +259,13 @@ fn advanced() -> Vec<Field> {
         Field::text("cache", "form.cache", ""),
         Field::link("cache_browse", Button::Browse),
         Field::check("encrypted", "form.password_required", false),
+        algorithm_field(Format::Zip, Level::Normal, Algorithm::Auto),
+        Field::text("threads", "form.threads", ""),
+        Field::text("rev", "form.rev", ""),
+        Field::text("include", "form.include", ""),
+        Field::text("exclude", "form.exclude", ""),
+        Field::check("test_after", "form.test_after", false),
+        Field::check("sfx", "form.sfx", false),
     ]
 }
 pub(super) fn advanced_from_prefs(p: &Preferences) -> Vec<Field> {
@@ -206,6 +334,25 @@ pub(super) fn apply_preset(d: &mut Dialog, preset: &Preset) {
 }
 fn apply_options(f: &mut [Field], preset: &Preset) {
     if !f.is_empty() {
+        if let Some(method) = f.iter_mut().find(|field| field.id == "algorithm") {
+            *method = algorithm_field(preset.format, preset.level, preset.algorithm);
+        }
+        set_text(
+            f,
+            "threads",
+            preset.threads.map(|n| n.to_string()).unwrap_or_default(),
+        );
+        set_text(
+            f,
+            "rev",
+            preset
+                .recovery_volumes
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        );
+        set_text(f, "include", preset.include.join("; "));
+        set_text(f, "exclude", preset.exclude.join("; "));
+        set_check(f, "test_after", preset.test_after);
         set_check(f, "solid", preset.solid);
         if let Some(v) = preset.dictionary {
             let idx = DICT
@@ -233,8 +380,10 @@ fn apply_options(f: &mut [Field], preset: &Preset) {
                     ((v / (1 << 30)).to_string(), 2)
                 } else if v % (1 << 20) == 0 {
                     ((v / (1 << 20)).to_string(), 1)
-                } else {
+                } else if v % 1024 == 0 {
                     ((v / 1024).to_string(), 0)
+                } else {
+                    (v.to_string(), 3)
                 };
                 set_text(f, "volume", num);
                 set_choice(f, "unit", unit);
@@ -298,23 +447,31 @@ pub(super) fn advanced_options(
     if pass.is_empty() && index("encrypted") == 1 {
         return Err(Error::option("form.password_preset"));
     }
-    let volume = match (format, index("split")) {
-        (Format::Seven | Format::Rar, 0) => None,
-        (Format::Seven | Format::Rar, 4) => Some(parse_size(&format!(
+    // A format change can leave non-default fields from a previous writer.
+    // Keep them editable and reject the combination instead of losing options.
+    if format != Format::Rar
+        && ["recovery", "rev", "cache"]
+            .iter()
+            .any(|id| !get(id).trim().is_empty())
+    {
+        return Err(Error::option("model.rar_settings"));
+    }
+    let volume = match index("split") {
+        0 => None,
+        4 => Some(parse_size(&format!(
             "{}{}",
             get("volume"),
             UNITS[index("unit")]
         ))?),
-        (Format::Seven | Format::Rar, i) => Some(parse_size(SPLITS[i])?),
-        _ => None,
+        i => Some(parse_size(SPLITS[i])?),
     };
-    let dictionary = match (format, index("dict")) {
-        (Format::Seven, 0) => None,
-        (Format::Seven, i) => Some(parse_size(DICT[i])?),
-        _ => None,
+    let dictionary = if index("dict") != 0 {
+        Some(parse_size(DICT[index("dict")])?)
+    } else {
+        None
     };
     let recovery_text = get("recovery").trim();
-    let (solid, recovery_percent, cache_dir) = if format == Format::Rar {
+    let (recovery_percent, cache_dir) = if format == Format::Rar {
         let recovery = if recovery_text.is_empty() {
             None
         } else {
@@ -332,10 +489,21 @@ pub(super) fn advanced_options(
         } else {
             Some(normal(&resolve_input(base, cache_text))?)
         };
-        (index("solid") == 1, recovery, cache)
+        (recovery, cache)
     } else {
-        (false, None, None)
+        (None, None)
     };
+    let patterns = |id| {
+        get(id)
+            .split("; ")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<String>>()
+    };
+    let include = patterns("include");
+    let exclude = patterns("exclude");
+    let rev = get("rev").trim();
+    let threads = get("threads").trim();
     let opts = CreateOptions {
         format,
         level,
@@ -343,12 +511,33 @@ pub(super) fn advanced_options(
         volume,
         password: (!pass.is_empty()).then(|| Secret::new(pass.into())),
         encrypt_names: index("headers") == 1,
-        solid,
+        solid: index("solid") == 1,
         recovery_percent,
         cache_dir,
-        ..Default::default()
+        algorithm: *format
+            .algorithms(level)
+            .get(index("algorithm"))
+            .ok_or_else(|| Error::option("model.algorithm"))?,
+        threads: if threads.is_empty() {
+            None
+        } else {
+            Some(
+                threads
+                    .parse()
+                    .map_err(|_| Error::option("model.threads"))?,
+            )
+        },
+        recovery_volumes: if format != Format::Rar || rev.is_empty() {
+            None
+        } else {
+            Some(rev.parse().map_err(|_| Error::option("model.rev"))?)
+        },
+        include,
+        exclude,
+        test_after: index("test_after") == 1,
+        sfx: index("sfx") == 1,
     };
-    opts.validate(Path::new(&format!("archive.{}", format.extension())))?;
+    opts.validate(Path::new("archive"))?;
     Ok(opts)
 }
 pub(super) fn format_and_level(d: &Dialog) -> (Format, Level) {
@@ -380,10 +569,22 @@ fn exact_capacity(bytes: u64) -> String {
 pub(super) fn options_message(opts: &CreateOptions) -> Message {
     use Argument::*;
     let mut extra = Vec::new();
+    if opts.solid {
+        extra.push(Message::text("display.extra_solid"));
+    }
+    if let Some(n) = opts.threads {
+        extra.push(Message::new(
+            "display.extra_threads",
+            [("value", Raw(n.to_string()))],
+        ));
+    }
+    if let Some(n) = opts.recovery_volumes {
+        extra.push(Message::new(
+            "display.extra_rev",
+            [("value", Raw(n.to_string()))],
+        ));
+    }
     if opts.format == Format::Rar {
-        if opts.solid {
-            extra.push(Message::text("display.extra_solid"));
-        }
         if let Some(value) = opts.recovery_percent {
             extra.push(Message::new(
                 "display.extra_recovery",
@@ -400,7 +601,15 @@ pub(super) fn options_message(opts: &CreateOptions) -> Message {
     Message::new(
         "display.options",
         [
-            ("method", Raw(method_label(opts.format, opts.level).into())),
+            (
+                "method",
+                Raw(if opts.algorithm == Algorithm::Auto {
+                    method_label(opts.format, opts.level)
+                } else {
+                    opts.algorithm.name()
+                }
+                .into()),
+            ),
             (
                 "dict",
                 opts.dictionary.map_or_else(
@@ -449,7 +658,9 @@ impl Ui {
                     (ids.into_iter().map(|s| dir.join(s)).collect(), dir_selected)
                 });
                 let single_directory = sources.len() == 1 && directories;
-                let name = suggested_name(&sources, single_directory, self.prefs.format);
+                let preferred = self.prefs.preferred();
+                let format = preferred.map_or(self.prefs.format, |(_, p)| p.format);
+                let name = suggested_name(&sources, single_directory, format);
                 let mut d = Dialog::named(
                     Sheet::Add { sources },
                     "form.add",
@@ -468,7 +679,22 @@ impl Ui {
                     Field::check("background", "form.bg", false),
                 ];
                 d.binding.source = b.snapshot(false);
+                d.fields
+                    .push(Field::check("delete_sources", "form.delete_sources", false));
                 d.advanced = advanced_from_prefs(&self.prefs);
+                d.fields.extend([
+                    Field::link("import_preset", Button::ImportPreset),
+                    Field::link("export_preset", Button::ExportPreset),
+                ]);
+                if let Some((index, preset)) = preferred {
+                    // An automatic default never chooses another folder or starts a background job.
+                    let mut params = preset.clone();
+                    params.directory = None;
+                    params.background = false;
+                    params.cache_dir = None;
+                    apply_preset(&mut d, &params);
+                    set_choice(&mut d.fields, "preset", index + 1);
+                }
                 self.push(d);
                 self.changed();
             }
@@ -515,7 +741,8 @@ impl Ui {
                 d.rar_pending = self.rar_pending.is_some();
                 let mut policy = conflict_choice(base.conflict);
                 if let Value::Option(choices, selected) = &mut policy.value {
-                    choices.pop();
+                    // Neither explicit nor conditional overwrites are safe defaults.
+                    choices.truncate(4);
                     if *selected >= choices.len() {
                         *selected = 0;
                     }
@@ -527,6 +754,13 @@ impl Ui {
                     preset_field(base.as_ref()),
                     Field::text("preset_name", "settings.rename", ""),
                     Field::check("delete_preset", "settings.delete", false),
+                    Field::choice(
+                        "default_preset",
+                        "preset.default",
+                        std::iter::once("form.custom")
+                            .chain(base.presets.iter().map(|p| p.name.as_str())),
+                        base.preferred().map_or(0, |(index, _)| index + 1),
+                    ),
                     Field::text(
                         "recovery",
                         "settings.recovery",
@@ -631,6 +865,13 @@ impl Ui {
         } else {
             None
         };
+        let writer = self
+            .dialogs
+            .iter()
+            .rev()
+            .nth(1)
+            .filter(|parent| matches!(parent.sheet, Sheet::Add { .. }))
+            .map(format_and_level);
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -674,22 +915,38 @@ impl Ui {
                     set_choice(&mut d.fields, "preset", 0);
                 }
                 let (format, level) = format_and_level(d);
+                if matches!(focus, Some("format" | "level"))
+                    && let Some(method) =
+                        d.advanced.iter_mut().find(|field| field.id == "algorithm")
+                {
+                    *method = algorithm_field(format, level, Algorithm::Auto);
+                }
                 if matches!(focus, Some("format" | "preset")) {
                     let mut name = PathBuf::from(d.get("name"));
+                    if Format::for_path(&name).is_some_and(Format::tar_stream)
+                        && name.file_stem().is_some_and(|stem| {
+                            Path::new(stem)
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"))
+                        })
+                    {
+                        name.set_extension("");
+                    }
                     if name.extension().is_some() && Format::for_path(&name).is_none() {
                         name.as_mut_os_string()
-                            .push(format!(".{}", format.extension()));
+                            .push(format!(".{}", format.output_extension()));
                     } else {
-                        name.set_extension(format.extension());
+                        name.set_extension(format.output_extension());
                     }
                     d.set("name", name.display().to_string())
                 }
+                let method = selected_method(&d.advanced, format, level);
                 if let Some(f) = d.fields.iter_mut().find(|v| v.id == "method") {
-                    f.value = Value::Line(if format == Format::Zip && level != Level::Store {
+                    f.value = Value::Line(if format == Format::Zip && method == "Deflate" {
                         "form.deflate".into()
                     } else {
-                        method_label(format, level).into()
-                    })
+                        method.into()
+                    });
                 }
                 let Sheet::Add { sources } = &d.sheet else {
                     unreachable!()
@@ -784,6 +1041,11 @@ impl Ui {
                 }
             }
             Sheet::Advanced => {
+                if let Some((format, level)) = writer
+                    && !d.lines.is_empty()
+                {
+                    d.set_message(0, advanced_summary(&d.fields, format, level));
+                }
                 if focus == Some("volume")
                     && !d.get("volume").is_empty()
                     && let Some(Field {
@@ -798,6 +1060,9 @@ impl Ui {
         }
     }
     pub(super) fn business(&mut self, b: Button) -> Result<bool> {
+        if self.packing_button(b)? {
+            return Ok(true);
+        }
         let queue_manager = self.queue_manager_open
             && self
                 .dialogs
@@ -810,6 +1075,43 @@ impl Ui {
             return Ok(false);
         };
         match (&d.sheet, b) {
+            (Sheet::Add { .. }, Button::ImportPreset | Button::ExportPreset) => {
+                let export = if b == Button::ExportPreset {
+                    let preset = d
+                        .index("preset")
+                        .checked_sub(1)
+                        .and_then(|n| self.prefs.presets.get(n))
+                        .ok_or_else(|| Error::option("settings.preset_required"))?;
+                    Some(Box::new(preset.clone()))
+                } else {
+                    None
+                };
+                let title = if export.is_some() {
+                    "preset.export"
+                } else {
+                    "preset.import"
+                };
+                let mut file = Dialog::named(
+                    Sheet::PresetFile { export },
+                    title,
+                    &[Button::Ok, Button::Close],
+                );
+                file.message(Message::text("preset.portable"));
+                file.fields.push(Field::text("path", "preset.file", ""));
+                self.push(file);
+            }
+            (Sheet::PresetFile { export }, Button::Ok) => {
+                let name = d.get("path");
+                if name.trim().is_empty() {
+                    return Err(Error::option("preset.invalid"));
+                }
+                let path = normal(&resolve_input(&d.directory, name))?;
+                let mode = match export {
+                    Some(preset) => SaveGroup::ExportPreset(path, preset.clone()),
+                    None => SaveGroup::ImportPreset(path),
+                };
+                self.persist(self.prefs.clone(), mode)?;
+            }
             (Sheet::Add { .. }, Button::SavePreset) => {
                 let mut dialog = Dialog::named(
                     Sheet::SavePreset,
@@ -828,6 +1130,9 @@ impl Ui {
                 let parent = &self.dialogs[self.dialogs.len() - 2];
                 let (format, level) = format_and_level(parent);
                 let options = advanced_options(&parent.advanced, format, level, &parent.directory)?;
+                if options.sfx {
+                    return Err(Error::option("form.sfx_preset"));
+                }
                 let directory = if d.index("include_path") == 1 {
                     Some(normal(&resolve_input(
                         &parent.directory,
@@ -838,20 +1143,12 @@ impl Ui {
                 };
                 let mut prefs = self.prefs.clone();
                 prefs.add_preset(Preset {
-                    name,
-                    format,
-                    level,
                     directory,
                     background: parent.index("background") == 1,
-                    encrypted: options.password.is_some(),
-                    dictionary: options.dictionary,
-                    volume: options.volume,
-                    encrypt_names: options.encrypt_names,
-                    solid: options.solid,
-                    recovery_percent: options.recovery_percent,
-                    cache_dir: options.cache_dir,
+                    cache_dir: options.cache_dir.clone(),
+                    ..Preset::from_options(name, &options)
                 })?;
-                self.persist(prefs, SaveGroup::Presets)?;
+                self.persist(prefs, SaveGroup::Presets(self.prefs.presets.clone()))?;
             }
             (Sheet::Add { .. }, Button::Advanced) => {
                 let (format, level) = format_and_level(d);
@@ -866,12 +1163,51 @@ impl Ui {
                 let caps = format.capabilities(level);
                 let has_recovery = !adv.get("recovery").is_empty();
                 let has_password = !adv.get("pass").is_empty();
+                let adv_no_encryption = adv.index("encrypted") == 0 && adv.get("again").is_empty();
                 let unsupported = |name: &str| {
                     format == Format::Rar
                         && self.rar_probe.as_ref().is_some_and(|p| p[name] == false)
                 };
+                let sfx_reason = if format != Format::Rar {
+                    Some("model.sfx")
+                } else if self.rar_probe.is_none() {
+                    Some("rar.detect")
+                } else {
+                    sfx_disabled(self.rar_probe.as_ref())
+                };
                 for field in &mut adv.fields {
+                    let empty = !matches!(&field.value, Value::Edit(edit) if !edit.text.is_empty());
                     field.disabled = match field.id {
+                        "sfx" if field.index() == 0 => sfx_reason,
+                        "dict" if unsupported("dictionary") && field.index() == 0 => {
+                            Some("rar.dictionary")
+                        }
+                        "threads"
+                            if unsupported("threads")
+                                && !matches!(&field.value, Value::Edit(e) if !e.text.is_empty()) =>
+                        {
+                            Some("rar.threads")
+                        }
+                        "threads"
+                            if (format == Format::Tar || level == Level::Store)
+                                && field.index() == 0
+                                && !matches!(&field.value, Value::Edit(edit) if !edit.text.is_empty()) =>
+                        {
+                            Some("model.threads")
+                        }
+                        "algorithm" if format.algorithms(level).len() == 1 => {
+                            Some("model.algorithm")
+                        }
+                        "pass" | "again" | "show" | "encrypted"
+                            if (format == Format::Tar || format.tar_stream())
+                                && !has_password
+                                && adv_no_encryption =>
+                        {
+                            Some("model.tar_password")
+                        }
+                        "rev" if unsupported("recovery_volumes") && empty => {
+                            Some("form.rev_unavailable")
+                        }
                         "pass" if unsupported("password") && !has_password => {
                             Some("rar.encryption_disabled")
                         }
@@ -901,13 +1237,16 @@ impl Ui {
                         "headers" if !caps.header_encryption && field.index() == 0 => {
                             Some("form.header_format")
                         }
-                        "solid" | "recovery" | "cache" | "cache_browse"
-                            if format != Format::Rar =>
+                        "solid"
+                            if !matches!(format, Format::Rar | Format::Seven)
+                                && field.index() == 0 =>
                         {
-                            Some(match field.id {
-                                "solid" => "form.solid_format",
-                                _ => "form.recovery_format",
-                            })
+                            Some("form.solid_format")
+                        }
+                        "recovery" | "cache" | "cache_browse" | "rev"
+                            if format != Format::Rar && empty =>
+                        {
+                            Some("form.recovery_format")
                         }
                         _ => None,
                     };
@@ -915,27 +1254,20 @@ impl Ui {
                 if adv.fields[0].disabled.is_some() {
                     adv.tab(1);
                 }
-                let dictionary = if caps.dictionary {
-                    "form.advanced_dictionary"
-                } else {
-                    "form.dictionary_fixed"
-                };
-                adv.message(Message::new(
-                    "display.advanced",
-                    [
-                        ("format", Argument::Raw(format.name().into())),
-                        ("method", Argument::Raw(method_label(format, level).into())),
-                        ("dictionary", Argument::Text(dictionary)),
-                    ],
+                adv.message(advanced_summary(&adv.fields, format, level));
+                adv.message(Message::text(
+                    if format == Format::Tar || format.tar_stream() {
+                        "form.advanced_tar"
+                    } else if format == Format::Rar {
+                        "form.advanced_rar"
+                    } else if caps.volumes {
+                        "form.advanced_7z"
+                    } else {
+                        "form.advanced_zip"
+                    },
                 ));
-                adv.message(Message::text(if format == Format::Rar {
-                    "form.advanced_rar"
-                } else if caps.volumes {
-                    "form.advanced_7z"
-                } else {
-                    "form.advanced_zip"
-                }));
                 adv.message(Message::text("form.password_note"));
+                adv.message(Message::text("form.pattern_hint"));
                 if format == Format::Rar {
                     adv.message(self.rar_status());
                     adv.rar_pending = self.rar_pending.is_some();
@@ -945,7 +1277,11 @@ impl Ui {
             (Sheet::Advanced, Button::Ok) => {
                 let parent = &self.dialogs[self.dialogs.len() - 2];
                 let (format, level) = format_and_level(parent);
-                advanced_options(&d.fields, format, level, &d.directory)?;
+                let opts = advanced_options(&d.fields, format, level, &d.directory)?;
+                let was_sfx = parent
+                    .advanced
+                    .iter()
+                    .any(|f| f.id == "sfx" && f.index() == 1);
                 let mut advanced = self.pop().unwrap();
                 advanced
                     .fields
@@ -954,6 +1290,11 @@ impl Ui {
                     .for_each(|f| f.value = Value::Check(false));
                 let parent = self.dialogs.last_mut().unwrap();
                 parent.advanced = advanced.fields;
+                if was_sfx != opts.sfx {
+                    let mut path = PathBuf::from(parent.get("name"));
+                    path.set_extension(opts.output_extension());
+                    parent.set("name", path.display().to_string());
+                }
                 if let Some(Field {
                     value: Value::Option(_, n),
                     ..
@@ -976,16 +1317,22 @@ impl Ui {
             }
             (
                 Sheet::QueueResolve { job, request },
-                b @ (Button::Skip | Button::Rename | Button::Overwrite),
+                b @ (Button::Skip | Button::Rename | Button::Overwrite | Button::Newer),
             ) => {
                 let job = job.clone();
                 let request = request.clone();
                 let answer = match b {
                     Button::Skip => "skip",
                     Button::Rename => "rename",
+                    Button::Newer => "newer",
                     _ => "overwrite",
                 };
-                self.queue_do("resolve", &job, &request, answer, None)?;
+                let answer = if d.index("all") == 1 {
+                    format!("{answer}-all")
+                } else {
+                    answer.to_owned()
+                };
+                self.queue_do("resolve", &job, &request, &answer, None)?;
                 self.pop();
                 self.queue_sync_dialog();
                 return Ok(true);
@@ -1042,7 +1389,10 @@ impl Ui {
                 return Ok(true);
             }
             (Sheet::Batch { .. }, Button::Ok)
-                if POLICIES.get(d.index("conflict")) == Some(&Conflict::Overwrite) =>
+                if matches!(
+                    POLICIES.get(d.index("conflict")),
+                    Some(Conflict::Overwrite | Conflict::Newer)
+                ) =>
             {
                 if !self.batch_ready() {
                     return Err(Error::option("form.wait_preview"));
@@ -1121,8 +1471,21 @@ impl Ui {
                         None
                     }
                 });
+                if (d.index("smart") == 1 && matches!(op, Operation::Extract(..)))
+                    || (d.index("delete_sources") == 1 && matches!(op, Operation::Create(..)))
+                {
+                    if background && matches!(op, Operation::Create(..)) {
+                        return Err(Error::option("task.background_unsupported"));
+                    }
+                    if background
+                        && matches!(&op, Operation::Extract(a,..) if a.header_encrypted || !a.chain.is_empty())
+                    {
+                        return Err(Error::option("plan.smart_private"));
+                    }
+                    return self.inspect_packing(op);
+                }
                 if let Operation::Extract(archive, request, _) = &op
-                    && request.conflict == Conflict::Overwrite
+                    && matches!(request.conflict, Conflict::Overwrite | Conflict::Newer)
                 {
                     if !matches!(d.sheet, Sheet::ConfirmOverwrite) {
                         let mut confirm = Dialog::named(
@@ -1204,6 +1567,11 @@ impl Ui {
                 let base = d.settings_base.as_deref().unwrap_or(&self.prefs);
                 let mut prefs = base.clone();
                 let selected_preset = d.index("preset");
+                prefs.default_preset = d
+                    .index("default_preset")
+                    .checked_sub(1)
+                    .and_then(|n| base.presets.get(n))
+                    .map(|p| p.name.clone());
                 let new_name = d.get("preset_name").trim();
                 let delete = d.index("delete_preset") == 1;
                 if delete || !new_name.is_empty() {
@@ -1358,6 +1726,14 @@ impl Ui {
 
         for d in &mut self.dialogs {
             if std::mem::take(&mut d.rar_pending) && d.lines.pop().is_some() {
+                if matches!(d.sheet, Sheet::Advanced)
+                    && let Some(f) = d
+                        .fields
+                        .iter_mut()
+                        .find(|f| f.id == "sfx" && f.index() == 0)
+                {
+                    f.disabled = sfx_disabled(self.rar_probe.as_ref());
+                }
                 d.messages.retain(|(i, _)| *i < d.lines.len());
                 d.message(message.clone());
             }

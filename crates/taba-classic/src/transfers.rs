@@ -492,6 +492,7 @@ impl Ui {
             Field::link("browse", Button::Browse),
             Field::choice("scope", "form.scope", [Scope::Selected.label_id()], 0),
             interaction::conflict_choice(self.prefs.conflict),
+            Field::check("smart", "form.smart", false),
         ];
         self.push(d);
         self.changed();

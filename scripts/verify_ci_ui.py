@@ -86,8 +86,44 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     app.win.configure(x=0,y=0,width=1000,height=660)
     app.d.sync()
     app.frame('viewport=1000x660','scale=1 ',kind='layout')
+    def focus_field(field):
+        for _ in range(28):
+            active = app.latest()
+            if f"field={field} " in active:
+                return
+            offset = app.trace.stat().st_size
+            app.key("Tab")
+            app.frame("depth=", offset=offset)
+        raise AssertionError(f"Cannot reach {field}")
+
+    app.key('Home', 'Down', 'F2')
+    app.frame('depth=1', 'field=name')
+    focus_field('advanced')
+    app.key('Return')
+    app.frame('depth=2')
+    # Export only the modal, without the background breadcrumbs or status.
+    assert app.win.get_geometry().x == app.win.get_geometry().y == 0
+    assert button("Ok")[1] == 604, button("Ok")
+    app.capture('08-compression', '704x621+148+19')
+    app.key('Escape', 'Escape')
+    app.frame('depth=0')
     view(2,'Home','Down','Return')
     view(4,'Home','Down','Return')
+    app.key('F6')
+    app.frame('field=path')
+    focus_field('smart')
+    app.key('space')
+    control('Ok')
+    app.frame('Refresh@', 'Apply@', kind='layout')
+    # Mask source and destination roots in both the summary and editable path.
+    # The crop excludes the address bar and any labels from the parent window.
+    assert button("Apply")[1] == 457, button("Apply")
+    frame = app.capture('smart', '704x341+148+159', private=True)
+    app.run('magick' if shutil.which('magick') else 'convert', frame, '-strip',
+            '-fill', '#323943', '-draw', 'rectangle 19,96 679,143 rectangle 133,234 626,261',
+            app.out / '09-smart.png')
+    app.key('Escape')
+    app.frame('depth=0')
     app.key('F3')
     app.frame('field=query')
     view(2,*'device','Return')

@@ -344,7 +344,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         assert!(ui.has_session_files());
                     }
                     PasteFiles => {
-                        fields(&ui, &["path", "browse", "scope", "conflict"]);
+                        fields(&ui, &["path", "browse", "scope", "conflict", "smart"]);
                         let task = ui.review().unwrap();
                         assert!(
                             matches!(task,Review::Extract{request,..} if request.selection.entries==["说明.txt"]&&request.dest==std::path::absolute(dir.join("输出")).unwrap())
@@ -361,9 +361,9 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                     Append => fields(
                         &ui,
                         if terminal {
-                            &["path", "browse"]
+                            &["path", "browse", "mode", "include", "exclude"]
                         } else {
-                            &["path", "browse", "file"]
+                            &["path", "browse", "file", "mode", "include", "exclude"]
                         },
                     ),
                     Repair | Salvage => fields(&ui, &["output"]),
@@ -400,6 +400,9 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                                 "preset",
                                 #[cfg(target_os = "linux")]
                                 "background",
+                                "delete_sources",
+                                "import_preset",
+                                "export_preset",
                             ],
                         );
                         if mouse {
@@ -423,6 +426,13 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                                 "cache",
                                 "cache_browse",
                                 "encrypted",
+                                "algorithm",
+                                "threads",
+                                "rev",
+                                "include",
+                                "exclude",
+                                "test_after",
+                                "sfx",
                             ],
                         )
                     }
@@ -435,6 +445,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "conflict",
                             #[cfg(target_os = "linux")]
                             "background",
+                            "smart",
                         ],
                     ),
                     Test | Preview => {
@@ -478,6 +489,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "preset",
                             "preset_name",
                             "delete_preset",
+                            "default_preset",
                             "recovery",
                             "cache",
                             "rar",
@@ -2427,7 +2439,7 @@ fn no_preloaded_presets_and_levels_have_a_default() {
 fn batch_layouts_match_the_core_queue_names() {
     assert_eq!(
         crate::batch::LAYOUTS,
-        ["per-archive", "preserve", "merge", "beside"]
+        ["per-archive", "preserve", "merge", "beside", "smart"]
     );
     assert_eq!(
         crate::batch::layout_names().len(),
@@ -2450,7 +2462,7 @@ fn preset_round_trip_and_temporary_edits() {
         })
         .unwrap();
     }
-    p.save_at(&file, SaveGroup::Presets).unwrap();
+    p.save_at(&file, SaveGroup::Presets(vec![])).unwrap();
     let (mut saved, _) = Preferences::read(&file).unwrap();
     let mut ui = run(temp.path(), true);
     ui.execute(Cmd::Add);
@@ -2467,14 +2479,25 @@ fn preset_round_trip_and_temporary_edits() {
     assert!(saved.presets[0].background);
     saved.manage_preset(1, Some("改名")).unwrap();
     saved.manage_preset(2, None).unwrap();
-    saved.save_at(&file, SaveGroup::Presets).unwrap();
+    saved.save_at(&file, SaveGroup::Presets(p.presets)).unwrap();
     let (mut loaded, _) = Preferences::read(&file).unwrap();
     assert_eq!(loaded.presets.len(), 1);
     assert_eq!(loaded.presets[0].name, "改名");
     loaded.manage_preset(1, None).unwrap();
-    loaded.save_at(&file, SaveGroup::Presets).unwrap();
+    loaded
+        .save_at(&file, SaveGroup::Presets(saved.presets))
+        .unwrap();
     assert!(Preferences::read(&file).unwrap().0.presets.is_empty());
 }
+fn wait_for_batch_review(ui: &mut Ui) {
+    let start = Instant::now();
+    while !ui.batch_ready() {
+        ui.poll();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn scan_and_edit_logical_archive_plans() {
@@ -2518,6 +2541,7 @@ fn scan_and_edit_logical_archive_plans() {
         ui.populate_batch_edit();
         ui.dialogs.last_mut().unwrap().fields[1].value = Value::Check(false);
         ui.apply_batch_edit().unwrap();
+        wait_for_batch_review(&mut ui);
         let initial = ui.batch_plans().unwrap();
         assert_eq!(initial.plans.len(), 2);
         assert!(
@@ -2536,6 +2560,7 @@ fn scan_and_edit_logical_archive_plans() {
             d.set("path", target.display().to_string());
         }
         ui.apply_batch_edit().unwrap();
+        wait_for_batch_review(&mut ui);
         let edited = ui.batch_plans().unwrap();
         if test {
             assert_eq!(edited.plans.len(), 1);
@@ -2543,6 +2568,11 @@ fn scan_and_edit_logical_archive_plans() {
             assert!(edited.plans[0].dest.is_none());
         } else {
             assert_eq!(edited.plans[0].dest.as_ref(), Some(&target));
+            let preview = &edited.infos[0].summary;
+            assert!(preview.iter().any(|m| {
+                m.render(Language::English)
+                    .contains(&*target.to_string_lossy())
+            }));
         }
         assert!(!target.exists());
     }
@@ -4921,4 +4951,320 @@ fn cannot_save_incomplete_tabs_while_their_navigation_is_parked() {
     ui.execute(Cmd::NextTab);
     settle(&mut ui);
     assert!(ui.reason(Cmd::SaveSession).is_none());
+}
+
+#[test]
+fn compression_dialog_preserves_non_round_volumes_and_manual_options() {
+    let workspace = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(workspace.path(), terminal);
+        ui.execute(Cmd::Add);
+        let d = ui.dialogs.last_mut().unwrap();
+        let preset = Preset {
+            name: "驱动".into(),
+            format: Format::Seven,
+            level: Level::Fast,
+            algorithm: Algorithm::Lzma,
+            threads: Some(2),
+            volume: Some(2000123),
+            dictionary: Some(8192),
+            include: vec!["*.inf".into(), "*.cat".into()],
+            exclude: vec!["old".into()],
+            solid: true,
+            test_after: true,
+            ..Default::default()
+        };
+        actions::apply_preset(d, &preset);
+        let options =
+            actions::advanced_options(&d.advanced, preset.format, preset.level, &d.directory)
+                .unwrap();
+        assert_eq!(options.volume, preset.volume);
+        assert_eq!(options.dictionary, preset.dictionary);
+        assert_eq!(options.algorithm, preset.algorithm);
+        assert_eq!(options.threads, preset.threads);
+        assert!(options.solid && options.test_after);
+        let filter = NameFilter::new(&options.include, &options.exclude).unwrap();
+        assert!(
+            filter.matches("folder/x.cat")
+                && filter.matches("folder/y.inf")
+                && !filter.matches("folder/old/y.inf")
+        );
+        actions::apply_preset(
+            d,
+            &Preset {
+                format: Format::Gzip,
+                ..Default::default()
+            },
+        );
+        d.focus = 3;
+        ui.changed();
+        assert!(ui.dialogs.last().unwrap().get("name").ends_with(".tar.gz"));
+        ui.changed();
+        assert!(
+            !ui.dialogs
+                .last()
+                .unwrap()
+                .get("name")
+                .ends_with(".tar.tar.gz")
+        );
+    }
+}
+
+#[test]
+fn portable_preset_io_and_default_use_the_settings_writer() {
+    for terminal in [true, false] {
+        let tmp = sandbox();
+        let mut ui = run(tmp.path(), terminal);
+        let file = Preferences::write_path();
+        fs::write(&file, serde_json::to_vec(&ui.prefs).unwrap()).unwrap();
+        let path = tmp.path().join("print.json");
+        let preset = Preset {
+            name: "driver".to_owned(),
+            format: Format::Xz,
+            threads: Some(2),
+            include: vec!["*.inf".into()],
+            test_after: true,
+            directory: Some(tmp.path().join("private")),
+            background: true,
+            ..Preset::default()
+        };
+        preset.export(&path).unwrap();
+        ui.execute(Cmd::Add);
+        ui.press(Button::ImportPreset);
+        ui.dialogs
+            .last_mut()
+            .unwrap()
+            .set("path", path.to_string_lossy().to_string());
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert_eq!(ui.prefs.presets.len(), 1);
+        assert_eq!(ui.prefs.presets[0].directory, None);
+        let d = ui.dialogs.last_mut().unwrap();
+        if let Value::Option(_, n) = &mut d
+            .fields
+            .iter_mut()
+            .find(|v| v.id == "preset")
+            .unwrap()
+            .value
+        {
+            *n = 1;
+        }
+        ui.press(Button::ExportPreset);
+        let out = tmp.path().join("copy.json");
+        ui.dialogs
+            .last_mut()
+            .unwrap()
+            .set("path", out.display().to_string());
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert_eq!(Preset::import(&out).unwrap(), ui.prefs.presets[0]);
+        ui.press(Button::Close);
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        if let Value::Option(_, n) = &mut d
+            .fields
+            .iter_mut()
+            .find(|v| v.id == "default_preset")
+            .unwrap()
+            .value
+        {
+            *n = 1;
+        }
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        ui.prefs = Preferences::read(&file).unwrap().0;
+        ui.execute(Cmd::Add);
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.index("preset"), 1);
+        assert!(d.get("name").ends_with(".tar.xz"));
+        assert_eq!(d.index("delete_sources"), 0);
+        assert_eq!(d.index("background"), 0);
+        let opts = actions::advanced_options(&d.advanced, Format::Xz, Level::Normal, &d.directory)
+            .unwrap();
+        assert_eq!(opts.threads, Some(2));
+        assert_eq!(opts.include, ["*.inf"]);
+        assert!(opts.test_after);
+        ui.prefs.manage_preset(1, Some("renamed")).unwrap();
+        assert_eq!(ui.prefs.default_preset.as_deref(), Some("renamed"));
+        ui.prefs.manage_preset(1, None).unwrap();
+        assert_eq!(ui.prefs.default_preset, None);
+    }
+}
+
+#[test]
+fn importing_a_duplicate_or_exporting_over_a_file_cannot_replace_data() {
+    let tmp = sandbox();
+    let preset = Preset {
+        name: "same".into(),
+        ..Default::default()
+    };
+    let config = tmp.path().join("settings.json");
+    let path = tmp.path().join("profile.json");
+    preset.export(&path).unwrap();
+    let p = Preferences::default();
+    p.save_at(&config, SaveGroup::ImportPreset(path.clone()))
+        .unwrap();
+    let before = fs::read(&config).unwrap();
+    assert!(
+        p.save_at(&config, SaveGroup::ImportPreset(path.clone()))
+            .is_err()
+    );
+    let old = fs::read(&path).unwrap();
+    assert!(
+        p.save_at(
+            &config,
+            SaveGroup::ExportPreset(path.clone(), Box::new(preset))
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert_eq!(fs::read(&config).unwrap(), before);
+}
+
+#[test]
+fn long_compression_forms_keep_confirm_and_all_editors_on_screen() {
+    let tmp = sandbox();
+    for (terminal, w, h) in [
+        (true, 80, 18),
+        (true, 90, 24),
+        (false, 800, 520),
+        (false, 720, 416),
+    ] {
+        let mut ui = run(tmp.path(), terminal);
+        ui.execute(Cmd::Add);
+        ui.press(Button::Advanced);
+        let mut seen = HashSet::new();
+        let count = ui.dialogs.last().unwrap().n();
+        for _ in 0..count + 1 {
+            let scene = Scene::build(&mut ui, w, h);
+            point(&scene, &Target::Button(Button::Ok));
+            point(&scene, &Target::Button(Button::Close));
+            assert!(scene.modal.y + scene.modal.h <= h);
+            let d = ui.dialogs.last().unwrap();
+            if let Some(f) = d.fields.get(d.focus) {
+                point(&scene, &Target::Field(d.focus));
+                seen.insert(f.id);
+            }
+            ui.key("tab", false);
+        }
+        assert!(seen.contains("pass") && seen.contains("include") && seen.contains("test_after"));
+    }
+}
+
+#[test]
+fn long_form_arrows_and_wheel_change_rows_without_submitting_or_losing_input() {
+    let tmp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(tmp.path(), terminal);
+        ui.execute(Cmd::Add);
+        ui.press(Button::Advanced);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("threads", "3");
+        let test = d.fields.iter().position(|f| f.id == "test_after").unwrap();
+        let scene = frame(&mut ui);
+        let (x, y) = point(&scene, &Target::Field(5));
+        ui.pointer(&scene, x, y, Pointer::Wheel(5), Mods::default());
+        assert!(ui.dialogs.last().unwrap().first_field_row > 0);
+        click(&mut ui, Target::FieldPage(-1));
+        assert_eq!(ui.dialogs.last().unwrap().first_field_row, 0);
+        click(&mut ui, Target::FieldPage(1));
+        click(&mut ui, Target::Field(test));
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.index("test_after"), 1);
+        assert_eq!(d.get("threads"), "3");
+        assert!(matches!(d.sheet, Sheet::Advanced));
+        click(&mut ui, Target::Button(Button::Ok));
+        assert!(matches!(
+            ui.dialogs.last().unwrap().sheet,
+            Sheet::Add { .. }
+        ));
+    }
+}
+
+#[test]
+fn changing_writers_never_silently_drops_an_active_compression_option() {
+    let temp = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(temp.path(), terminal);
+        ui.execute(Cmd::Add);
+        let d = ui.dialogs.last_mut().unwrap();
+        for preset in [
+            Preset {
+                format: Format::Rar,
+                recovery_percent: Some(4),
+                ..Default::default()
+            },
+            Preset {
+                format: Format::Seven,
+                solid: true,
+                ..Default::default()
+            },
+            Preset {
+                format: Format::Seven,
+                volume: Some(65536),
+                ..Default::default()
+            },
+            Preset {
+                format: Format::Seven,
+                dictionary: Some(65536),
+                ..Default::default()
+            },
+        ] {
+            actions::apply_preset(d, &preset);
+            assert!(
+                actions::advanced_options(&d.advanced, Format::Zip, Level::Normal, &d.directory)
+                    .is_err()
+            );
+        }
+        actions::apply_preset(
+            d,
+            &Preset {
+                format: Format::Zip,
+                algorithm: Algorithm::Deflate64,
+                ..Default::default()
+            },
+        );
+        d.focus_button(Button::Ok);
+        ui.changed();
+        let d = ui.dialogs.last().unwrap();
+        assert!(d.fields.iter().any(|field| {
+            field.id == "method"
+                && matches!(&field.value, Value::Line(s) if s.eq_ignore_ascii_case("deflate64"))
+        }));
+    }
+}
+
+#[test]
+fn destination_space_follows_the_open_form_and_discards_old_results() {
+    let temp = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(temp.path(), terminal);
+        ui.execute(Cmd::Add);
+        for (path, expected) in [("说明.txt", false), ("新位置", true), ("说明.txt", false)]
+        {
+            let dest = temp.path().join(path);
+            ui.dialogs
+                .last_mut()
+                .unwrap()
+                .set("path", dest.display().to_string());
+            ui.changed();
+            let start = Instant::now();
+            loop {
+                ui.poll();
+                let d = ui.dialogs.last().unwrap();
+                let rendered = d.lines.join("\n");
+                if rendered.contains("目标盘可用") || rendered.contains("无法读取可用空间")
+                {
+                    assert_eq!(rendered.contains("目标盘可用"), expected, "{rendered}");
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(3), "{rendered}");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(dest.exists(), !expected);
+        }
+        ui.pop();
+        ui.poll();
+        assert!(ui.dialogs.is_empty());
+    }
 }

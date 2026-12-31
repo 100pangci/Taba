@@ -187,3 +187,106 @@ impl Ui {
         }
     }
 }
+
+/// One advisory capacity query per form. The receiver lives with the form,
+/// so a late answer cannot be applied to a new dialog or edited path.
+pub(crate) struct SpaceRead {
+    destination: PathBuf,
+    cache: Option<PathBuf>,
+    control: Control,
+    reply: Option<mpsc::Receiver<Result<(u64, u64)>>>,
+    message: Option<Message>,
+}
+impl Drop for SpaceRead {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+
+impl Ui {
+    pub(super) fn refresh_space(&mut self) {
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        if !matches!(d.sheet, Sheet::Extract { .. } | Sheet::Add { .. }) {
+            return;
+        }
+        d.clear_space_line();
+        if d.get("path").is_empty() {
+            d.space = None;
+            return;
+        }
+        let destination = resolve_input(&d.directory, d.get("path"));
+        let cache = d.advanced.iter().find_map(|field| match &field.value {
+            Value::Edit(edit) if field.id == "cache" && !edit.text.trim().is_empty() => {
+                Some(resolve_input(&d.directory, edit.text.trim()))
+            }
+            _ => None,
+        });
+        if let Some(state) = d.space.as_ref()
+            && state.destination == destination
+            && state.cache == cache
+        {
+            if let Some(msg) = state.message.clone()
+                && d.range_ready()
+                && !d.rar_pending
+            {
+                d.message(msg);
+            }
+            return;
+        }
+
+        let control = Control::default();
+        let c = control.clone();
+        let (tx, rx) = mpsc::channel();
+        d.space = Some(SpaceRead {
+            destination: destination.clone(),
+            cache: cache.clone(),
+            control,
+            reply: Some(rx),
+            message: None,
+        });
+        self.readers.latest(ReadKind::Space, move || {
+            let read = || {
+                c.check()?;
+                let target = available_space(&destination)?;
+                c.check()?;
+                let staging = cache
+                    .as_deref()
+                    .map(available_space)
+                    .transpose()?
+                    .unwrap_or(target);
+                Ok((target, staging))
+            };
+            let _ = tx.send(read());
+        });
+    }
+
+    pub(super) fn poll_space(&mut self) {
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        if !d.range_ready() || d.rar_pending {
+            return;
+        }
+        let Some(state) = d.space.as_mut() else {
+            return;
+        };
+        let Some(rx) = &state.reply else { return };
+        let message = match rx.try_recv() {
+            Ok(Ok((target, staging))) => Message::new(
+                "display.free_space",
+                [
+                    ("target", Argument::Raw(size(target))),
+                    ("stage", Argument::Raw(size(staging))),
+                ],
+            ),
+            Err(mpsc::TryRecvError::Empty) => return,
+            _ => Message::text("display.no_space_info"),
+        };
+        state.reply = None;
+        state.message = Some(message.clone());
+        d.message(message);
+        self.dirty = true;
+    }
+}

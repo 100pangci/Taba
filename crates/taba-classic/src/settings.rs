@@ -10,7 +10,9 @@ pub(super) enum SaveGroup {
         language: bool,
     },
     Settings(Box<Preferences>),
-    Presets,
+    Presets(Vec<Preset>),
+    ImportPreset(PathBuf),
+    ExportPreset(PathBuf, Box<Preset>),
     Layout(usize),
     Reset,
     Recent,
@@ -31,6 +33,17 @@ impl Preferences {
         c: &Control,
         publish: impl FnOnce(&Path, Option<&Stamp>, &[u8]) -> Result<()>,
     ) -> Result<Self> {
+        if let SaveGroup::ExportPreset(output, preset) = group {
+            c.commit()?;
+            preset.export(output)?;
+            return Ok(self.clone());
+        }
+        // Read and validate the portable file before locking the shared settings.
+        let imported = if let SaveGroup::ImportPreset(input) = group {
+            Some(Preset::import(input)?)
+        } else {
+            None
+        };
         let _lock = lock_sidecar(path, c)?;
         let (mut latest, before) = Self::read(path)?;
         if before.as_ref().is_some_and(|s| s.readonly) {
@@ -57,6 +70,7 @@ impl Preferences {
                     cache_dir,
                     rar_engine,
                     presets,
+                    default_preset,
                     theme,
                     terminal_theme,
                     language
@@ -74,7 +88,14 @@ impl Preferences {
                     latest.language = self.language;
                 }
             }
-            SaveGroup::Presets => latest.presets.clone_from(&self.presets),
+            SaveGroup::Presets(base) => {
+                if &latest.presets != base {
+                    return Err(Error::msg(Code::Conflict, "settings.changed").at(path));
+                }
+                latest.presets.clone_from(&self.presets);
+            }
+            SaveGroup::ImportPreset(_) => latest.add_preset(imported.unwrap())?,
+            SaveGroup::ExportPreset(..) => unreachable!(),
             SaveGroup::Layout(_) | SaveGroup::Reset => {
                 latest.widths = self.widths;
                 latest.resized = self.resized;
@@ -99,8 +120,8 @@ impl Preferences {
                 .is_some_and(|v| !(1..=100).contains(&v))
             || latest.rar_engine.as_ref().is_some_and(|p| !p.is_absolute())
             || !latest.navigation.valid()
-            || latest.presets.len() > 32
-            || latest.conflict == Conflict::Overwrite
+            || !latest.valid_presets()
+            || matches!(latest.conflict, Conflict::Overwrite | Conflict::Newer)
             || !latest.visible[0]
             || !latest.widths.iter().all(|n| (6..=128).contains(n))
         {
@@ -302,8 +323,12 @@ impl Ui {
                             }
                             self.message = self.language().text("settings.saved").into();
                         }
-                        SaveGroup::Presets => {
+                        SaveGroup::ExportPreset(..) => {
+                            self.message = lang.text("preset.exported").into();
+                        }
+                        SaveGroup::Presets(_) | SaveGroup::ImportPreset(_) => {
                             self.prefs.presets = merged.presets;
+                            self.prefs.default_preset = merged.default_preset;
                             if let Some(parent) = self.dialogs.last_mut()
                                 && let Some(field) =
                                     parent.fields.iter_mut().find(|f| f.id == "preset")

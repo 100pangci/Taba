@@ -38,6 +38,7 @@ pub enum Target {
     Popup,
     Cancel,
     Page(isize),
+    FieldPage(isize),
 }
 #[derive(Clone, Copy, Default)]
 pub struct Mods {
@@ -616,13 +617,9 @@ impl Ui {
             Add | Preview | Delete | Settings | Layout => self.extended(cmd, prepared),
         }
     }
-    /// 仅 Linux 的显式目录选择和多选进入批量预览；普通包沿用单包流程。
+    /// 显式目录选择和多选进入批量预览；普通包沿用单包流程。
     pub(super) fn batch_count(&self) -> Option<usize> {
-        if cfg!(target_os = "linux") {
-            self.browser.disk_batch_count()
-        } else {
-            None
-        }
+        self.browser.disk_batch_count()
     }
     pub(super) fn batch_targets(&self) -> Option<(Vec<PathBuf>, bool)> {
         self.batch_count()?;
@@ -794,6 +791,7 @@ impl Ui {
                 if arc.chain.is_empty() {
                     d.fields.push(Field::check("background", "form.bg", false));
                 }
+                d.fields.push(Field::check("smart", "form.smart", false));
                 self.push(d);
                 self.changed();
             }
@@ -822,6 +820,7 @@ impl Ui {
         }
         self.refresh_mapping();
         self.refresh_form();
+        self.refresh_space();
         if self
             .dialogs
             .last()
@@ -892,12 +891,13 @@ impl Ui {
         self.exit = true;
     }
 }
-pub const POLICIES: [Conflict; 5] = [
+pub const POLICIES: [Conflict; 6] = [
     Conflict::Ask,
     Conflict::Fail,
     Conflict::Skip,
     Conflict::Rename,
     Conflict::Overwrite,
+    Conflict::Newer,
 ];
 pub(crate) fn conflict_choice(value: Conflict) -> Field {
     Field::choice(
@@ -951,6 +951,11 @@ impl Ui {
                 Sheet::Delete { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
                         self.cancel_form(&control, &arc, "cmd.Delete")
+                    }
+                }
+                Sheet::Packing(_) => {
+                    if let Some((control, _)) = d.continuation {
+                        control.finish(Phase::Cancelled);
                     }
                 }
                 Sheet::Conflict => {
@@ -1205,13 +1210,14 @@ impl Ui {
                 }
                 _ => (),
             },
-            Rename | Skip | Overwrite => {
+            Rename | Skip | Overwrite | Newer => {
                 let all = d.index("all") == 1;
                 if let Some(j) = &self.job {
                     j.control.answer(
                         match b {
                             Rename => Conflict::Rename,
                             Skip => Conflict::Skip,
+                            Newer => Conflict::Newer,
                             _ => Conflict::Overwrite,
                         },
                         all,
@@ -1849,6 +1855,8 @@ impl Ui {
                         d.move_lines(n as isize);
                     }
                     self.dirty = true;
+                } else if scene.modal.contains(x, y) && d.scroll_fields(n as isize) {
+                    self.invalidate_input();
                 }
             } else if matches!(hit, Target::TreeNode(_)) {
                 let s = &mut self.sidebar;
@@ -2187,6 +2195,14 @@ impl Ui {
                         self.press(Button::Details)
                     } else if double {
                         self.press(Button::OpenFolder)
+                    }
+                }
+            }
+            Target::FieldPage(n) => {
+                if let Some(d) = self.dialogs.last_mut() {
+                    let step = d.visible_field_rows.saturating_sub(1).max(1) as isize;
+                    if d.scroll_fields(n * step) {
+                        self.invalidate_input();
                     }
                 }
             }

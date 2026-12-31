@@ -22,19 +22,11 @@ pub(crate) struct PlanInfo {
     pub diagnostic: Option<PlanNotice>,
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Clone)]
 pub(crate) struct BatchPlans {
     pub plans: Vec<taba_core::queue::Plan>,
     pub infos: Vec<PlanInfo>,
 }
-#[cfg(not(target_os = "linux"))]
-#[derive(Clone)]
-pub(crate) struct BatchPlans {
-    pub infos: Vec<PlanInfo>,
-}
-
-#[cfg(target_os = "linux")]
 impl BatchPlans {
     fn from_core(plans: Vec<taba_core::queue::Plan>) -> Self {
         let mut infos: Vec<PlanInfo> = plans
@@ -64,9 +56,7 @@ impl BatchPlans {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) use limits::*;
-#[cfg(target_os = "linux")]
 mod limits {
     use super::*;
     /// 批次级上限。核心扫描器限制单次扫描，这里再约束整批合计，且每次拒绝都
@@ -273,15 +263,21 @@ impl BatchState {
     }
 }
 
-const LAYOUT_LABELS: [&str; 4] = ["batch.each", "batch.relative", "batch.merge", "batch.same"];
-pub(crate) fn layout_names() -> [&'static str; 4] {
+const LAYOUT_LABELS: [&str; 5] = [
+    "batch.each",
+    "batch.relative",
+    "batch.merge",
+    "batch.same",
+    "form.smart",
+];
+pub(crate) fn layout_names() -> [&'static str; 5] {
     LAYOUT_LABELS
 }
 
 fn byte_summary(bytes: Option<u64>) -> Argument {
     bytes.map_or(Argument::Text("form.unknown"), |n| Argument::Raw(size(n)))
 }
-pub(crate) const LAYOUTS: [&str; 4] = ["per-archive", "preserve", "merge", "beside"];
+pub(crate) const LAYOUTS: [&str; 5] = ["per-archive", "preserve", "merge", "beside", "smart"];
 
 pub(crate) fn parse_key(d: &Dialog, paths: &[PathBuf]) -> Result<BatchKey> {
     if matches!(d.sheet, Sheet::Batch { test: true, .. }) {
@@ -318,10 +314,10 @@ pub(crate) fn parse_key(d: &Dialog, paths: &[PathBuf]) -> Result<BatchKey> {
     })
 }
 
-fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
-    #[cfg(target_os = "linux")]
-    {
-        let plans = taba_core::queue::batch(
+fn preview_plans(key: &BatchKey, edited: Option<BatchPlans>, c: &Control) -> Result<BatchPlans> {
+    let mut batch = match edited {
+        Some(batch) => batch,
+        None => BatchPlans::from_core(taba_core::queue::batch(
             key.paths.clone(),
             key.dest.clone(),
             &key.layout,
@@ -329,84 +325,91 @@ fn preview_plans(key: &BatchKey, c: &Control) -> Result<BatchPlans> {
             key.recursive,
             key.conflict,
             c,
-        )?;
-        let mut batch = BatchPlans::from_core(plans);
-        let mut mapped = std::collections::HashSet::new();
-        let mut budget = Budget::default();
-        for info in &mut batch.infos {
+        )?),
+    };
+    let mut mapped = std::collections::HashSet::new();
+    let mut budget = Budget::default();
+    for (info, plan) in batch.infos.iter_mut().zip(&batch.plans) {
+        c.check()?;
+        info.summary.clear();
+        if !info.selected {
+            continue;
+        }
+        budget.add_archive()?;
+        budget.add_members(info.members.len(), info.bytes)?;
+        if info.diagnostic.is_some() {
+            continue;
+        }
+        // 不把口令或解密后的目录索引复制到计划中。加密头交给任务重新核对。
+        let archive = match list(&info.source, None, c) {
+            Ok(a) => a,
+            Err(e) if e.code == Code::Cancelled => return Err(e),
+            Err(e) => {
+                info.diagnostic = Some(PlanNotice(if e.code == Code::PasswordRequired {
+                    Error::msg(e.code, "batch.headers")
+                } else {
+                    e
+                }));
+                continue;
+            }
+        };
+        if let Err(e) = validate_index_with_control(&archive, c) {
+            if e.code == Code::Cancelled {
+                return Err(e);
+            }
+            info.diagnostic = Some(PlanNotice(e));
+            continue;
+        }
+        let mut collisions = 0;
+        let mut total = Some(0u64);
+        for e in &archive.entries {
             c.check()?;
-            if !info.selected {
-                continue;
+            if !e.dir() {
+                total = match (total, e.size) {
+                    (Some(n), Some(s)) => n.checked_add(s),
+                    _ => None,
+                };
             }
-            budget.add_archive()?;
-            budget.add_members(info.members.len(), info.bytes)?;
-            if info.diagnostic.is_some() {
-                continue;
-            }
-            // 不把口令或解密后的目录索引复制到计划中。加密头交给任务重新核对。
-            let archive = match list(&info.source, None, c) {
-                Ok(a) => a,
+        }
+        if let Some(dest) = &info.dest {
+            let paths = match plan.preview_mappings(&archive, c) {
+                Ok(paths) => paths,
                 Err(e) if e.code == Code::Cancelled => return Err(e),
                 Err(e) => {
-                    info.diagnostic = Some(PlanNotice(if e.code == Code::PasswordRequired {
-                        Error::msg(e.code, "batch.headers")
-                    } else {
-                        e
-                    }));
+                    info.diagnostic = Some(PlanNotice(e));
                     continue;
                 }
             };
-            if let Err(e) = validate_index_with_control(&archive, c) {
-                if e.code == Code::Cancelled {
-                    return Err(e);
+            for item in paths {
+                let target = dest.join(item.output);
+                budget.add_target()?;
+                if !mapped.insert(taba_core::key(&target.to_string_lossy()))
+                    || target.symlink_metadata().is_ok()
+                {
+                    collisions += 1;
                 }
-                info.diagnostic = Some(PlanNotice(e));
-                continue;
-            }
-            let mut collisions = 0;
-            let mut total = Some(0u64);
-            for e in &archive.entries {
-                c.check()?;
-                if !e.dir() {
-                    total = match (total, e.size) {
-                        (Some(n), Some(s)) => n.checked_add(s),
-                        _ => None,
-                    };
-                }
-                if let Some(dest) = &info.dest {
-                    let target = dest.join(&e.path);
-                    budget.add_target()?;
-                    if !mapped.insert(target.clone()) || target.symlink_metadata().is_ok() {
-                        collisions += 1;
-                    }
-                    if info.summary.len() < 5 {
-                        info.summary.push(Message::new(
-                            "batch.path",
-                            [("path", Argument::Raw(target.display().to_string()))],
-                        ))
-                    }
+                if info.summary.len() < 5 {
+                    info.summary.push(Message::new(
+                        "batch.path",
+                        [("path", Argument::Raw(target.display().to_string()))],
+                    ))
                 }
             }
-            budget.add_entries(archive.entries.len() as u64, total)?;
-            info.summary.insert(
-                0,
-                Message::new(
-                    "batch.summary",
-                    [
-                        ("entries", Argument::Count("entries", archive.entries.len())),
-                        ("size", byte_summary(total)),
-                        ("collisions", Argument::Raw(collisions.to_string())),
-                    ],
-                ),
-            );
         }
-        Ok(batch)
+        budget.add_entries(archive.entries.len() as u64, total)?;
+        info.summary.insert(
+            0,
+            Message::new(
+                "batch.summary",
+                [
+                    ("entries", Argument::Count("entries", archive.entries.len())),
+                    ("size", byte_summary(total)),
+                    ("collisions", Argument::Raw(collisions.to_string())),
+                ],
+            ),
+        );
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (key, c);
-        Err(Error::msg(Code::Unsupported, "batch.linux_queue"))
-    }
+    Ok(batch)
 }
 
 #[derive(Default)]
@@ -426,7 +429,6 @@ impl BatchReport {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn merge(&mut self, r: Report) {
         let report = &mut self.report;
         report.warnings |= r.warnings;
@@ -441,7 +443,6 @@ impl BatchReport {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn issue(path: &Path, mut error: Error) -> Message {
     let source = path.display().to_string();
     if error.path.as_ref() == Some(&source) {
@@ -468,7 +469,6 @@ pub(crate) fn run_plans(
     password: Option<&str>,
     c: &Control,
 ) -> Result<BatchReport> {
-    #[cfg(target_os = "linux")]
     {
         let mut batch = BatchReport::default();
         let dests: Vec<Option<PathBuf>> = plans.plans.iter().map(|p| p.dest.clone()).collect();
@@ -510,11 +510,6 @@ pub(crate) fn run_plans(
         }
         Ok(batch)
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (plans, password, c);
-        Err(Error::msg(Code::Unsupported, "batch.linux"))
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -543,6 +538,7 @@ impl Ui {
             Field::check("scan", "batch.scan", true),
             Field::check("recursive", "batch.recurse", false),
             policy,
+            #[cfg(target_os = "linux")]
             Field::check("background", "form.bg", false),
             Field::password("pass", "batch.common"),
         ];
@@ -566,6 +562,30 @@ impl Ui {
         self.batch = None;
     }
 
+    fn begin_batch_review(&mut self, key: BatchKey, edited: Option<BatchPlans>) {
+        if let Some(b) = self.batch.as_mut() {
+            b.cancel();
+        }
+        let state = self.batch.get_or_insert_with(BatchState::new);
+        let control = Control::default();
+        let (tx, rx) = mpsc::channel();
+        let work_key = key.clone();
+        let c = control.clone();
+        state.key = Some(key);
+        state.control = Some(control);
+        state.rx = Some(rx);
+        state.plans = None;
+        state.error = None;
+        state.pending = true;
+        self.readers.latest(ReadKind::Batch, move || {
+            if c.check().is_err() {
+                return;
+            }
+            let result = preview_plans(&work_key, edited, &c);
+            let _ = tx.send(result);
+        });
+    }
+
     pub(super) fn refresh_batch(&mut self) {
         let Some(d) = self.dialogs.last() else {
             return;
@@ -584,27 +604,7 @@ impl Ui {
                         .as_ref()
                         .is_some_and(|b| b.rx.is_none() && b.plans.is_none() && b.error.is_none());
                 if need_start {
-                    if let Some(b) = self.batch.as_mut() {
-                        b.cancel();
-                    }
-                    let state = self.batch.get_or_insert_with(BatchState::new);
-                    let control = Control::default();
-                    let (tx, rx) = mpsc::channel();
-                    let work_key = key.clone();
-                    let c = control.clone();
-                    state.key = Some(key);
-                    state.control = Some(control);
-                    state.rx = Some(rx);
-                    state.plans = None;
-                    state.error = None;
-                    state.pending = true;
-                    self.readers.latest(ReadKind::Batch, move || {
-                        if c.check().is_err() {
-                            return;
-                        }
-                        let result = preview_plans(&work_key, &c);
-                        let _ = tx.send(result);
-                    });
+                    self.begin_batch_review(key, None);
                 }
             }
             Err(e) => {
@@ -803,7 +803,6 @@ impl Ui {
                 .filter(|i| i.selected)
                 .cloned()
                 .collect(),
-            #[cfg(target_os = "linux")]
             plans: original
                 .plans
                 .iter()
@@ -884,31 +883,62 @@ impl Ui {
     }
     pub(super) fn apply_batch_edit(&mut self) -> Result<()> {
         let d = self.dialogs.last().unwrap();
-        let plans = self
+        let state = self
             .batch
             .as_mut()
-            .and_then(|b| b.plans.as_mut())
+            .ok_or_else(|| Error::option("batch.unavailable_alt"))?;
+        let key = state
+            .key
+            .as_ref()
+            .ok_or_else(|| Error::option("batch.unavailable_alt"))?;
+        let plans = state
+            .plans
+            .as_mut()
             .ok_or_else(|| Error::option("batch.unavailable_alt"))?;
         let index = d.index("member");
         let row = plans
             .infos
-            .get_mut(index)
+            .get(index)
             .ok_or_else(|| Error::option("queue.child_stale"))?;
-        if row.dest.is_some() {
+        let selected = d.index("included") == 1;
+        let dest = if row.dest.is_some() {
             if d.get("path").is_empty() {
                 return Err(Error::option("batch.enter"));
             }
             let dest = normal(&resolve_input(&d.directory, d.get("path")))?;
-            if row.dest.as_ref() != Some(&dest) {
-                row.dest = Some(dest);
-                row.summary = vec![Message::new("task.mapping_changed", [])];
-                #[cfg(target_os = "linux")]
-                {
-                    plans.plans[index].dest.clone_from(&row.dest);
+            if key.layout == "smart" && selected {
+                if dest.parent() != key.dest.as_deref() {
+                    return Err(Error::option("extract.smart_parent").at(&dest));
+                }
+                let candidate = taba_core::key(&dest.to_string_lossy());
+                if plans.infos.iter().enumerate().any(|(other, info)| {
+                    other != index
+                        && info.selected
+                        && info
+                            .dest
+                            .as_deref()
+                            .is_some_and(|p| taba_core::key(&p.to_string_lossy()) == candidate)
+                }) {
+                    return Err(Error::conflict(&dest));
                 }
             }
+            Some(dest)
+        } else {
+            None
+        };
+        if row.dest != dest || row.selected != selected {
+            // Preserve the source identities, include choices and exact destinations
+            // from the original plan. Only recompute member mappings and conflicts.
+            let key = key.clone();
+            let mut edited = state.plans.take().unwrap();
+            edited.plans[index].dest.clone_from(&dest);
+            edited.infos[index].dest = dest;
+            edited.infos[index].selected = selected;
+            for (info, plan) in edited.infos.iter_mut().zip(&edited.plans) {
+                info.diagnostic = plan.diagnostic_info.clone().map(PlanNotice);
+            }
+            self.begin_batch_review(key, Some(edited));
         }
-        row.selected = d.index("included") == 1;
         self.pop();
         self.render_batch_lines();
         Ok(())

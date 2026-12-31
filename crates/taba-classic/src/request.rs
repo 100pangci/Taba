@@ -62,7 +62,7 @@ pub(super) fn create_destination(d: &Dialog, format: Format) -> Result<PathBuf> 
         name,
     ))?;
     if output.extension().is_none() {
-        output.set_extension(format.extension());
+        output.set_extension(format.output_extension());
     }
     validate_component(
         output
@@ -142,7 +142,11 @@ impl Ui {
                 output,
                 format: o.format,
                 level: o.level,
-                method: crate::actions::method_label(o.format, o.level),
+                method: if o.algorithm == Algorithm::Auto {
+                    crate::actions::method_label(o.format, o.level)
+                } else {
+                    o.algorithm.name()
+                },
                 dictionary: o.dictionary,
                 volume: o.volume,
                 encrypted: o.password.is_some(),

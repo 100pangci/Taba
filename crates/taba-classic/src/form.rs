@@ -128,6 +128,8 @@ pub enum Button {
     Reveal,
     Rescue,
     SavePreset,
+    ImportPreset,
+    ExportPreset,
     Advanced,
     Apply,
     Ok,
@@ -142,6 +144,7 @@ pub enum Button {
     Skip,
     Rename,
     Overwrite,
+    Newer,
     Pause,
     Resume,
     Cancel,
@@ -188,6 +191,8 @@ impl Button {
             Self::Reveal => "cmd.Locate",
             Self::Rescue => "cmd.Salvage",
             Self::SavePreset => "button.save",
+            Self::ImportPreset => "preset.import",
+            Self::ExportPreset => "preset.export",
             Self::Advanced => "button.advanced",
             Self::Apply => "button.apply",
             Self::Ok => "button.ok",
@@ -211,6 +216,7 @@ impl Button {
             Self::Skip => "form.skip",
             Self::Rename => "form.rename",
             Self::Overwrite => "form.replace",
+            Self::Newer => "form.newer",
             Self::Pause => "button.pause",
             Self::Resume => "button.resume",
             Self::Cancel => "button.stop",
@@ -321,7 +327,7 @@ impl Field {
     pub fn choice_label<'a>(&self, lang: Language, n: usize, item: &'a str) -> &'a str {
         match self.id {
             "member" => item,
-            "preset" if n > 0 => item,
+            "preset" | "default_preset" if n > 0 => item,
             "language" if n > 0 => item,
             _ => lang.text(item),
         }
@@ -350,6 +356,7 @@ pub enum Sheet {
     TransferExit,
     TransferExport(Arc<transfer::FileSet>),
     Document(DocumentDialog),
+    Packing(Box<packing::Form>),
     Salvage(PathBuf),
     Repair(PathBuf),
     Message,
@@ -392,6 +399,9 @@ pub enum Sheet {
     },
     Confirm,
     SavePreset,
+    PresetFile {
+        export: Option<Box<Preset>>,
+    },
     BatchEdit,
     BatchOverwrite,
     #[cfg(target_os = "linux")]
@@ -538,6 +548,10 @@ pub struct Dialog {
     pub(crate) flow: scene::Flow,
     pub(crate) rar_pending: bool,
     pub fields: Vec<Field>,
+    // Physical rows can contain a path editor and an inline browse button.
+    pub(crate) field_rows: Vec<usize>,
+    pub(crate) first_field_row: usize,
+    pub(crate) visible_field_rows: usize,
     pub buttons: Vec<Button>,
     pub focus: usize,
     pub top: usize,
@@ -552,6 +566,7 @@ pub struct Dialog {
     pub continuation: Option<(Control, Option<Secret>)>,
     pub(crate) previewed: Option<usize>,
     pub(crate) mapping_read: Option<crate::range::MappingRead>,
+    pub(crate) space: Option<crate::range::SpaceRead>,
     pub options: Option<usize>,
     pub option_cursor: usize,
     pub copy_text: Option<String>,
@@ -666,6 +681,15 @@ impl Dialog {
             self.lines.push(base);
         }
     }
+    pub(super) fn clear_space_line(&mut self) {
+        if let Some((row, msg)) = self.messages.last()
+            && *row + 1 == self.lines.len()
+            && matches!(msg.key, "display.free_space" | "display.no_space_info")
+        {
+            self.lines.pop();
+            self.messages.pop();
+        }
+    }
     pub(crate) fn set_message(&mut self, row: usize, message: Message) {
         self.lines[row] = message.render(Language::Chinese);
         match self
@@ -718,6 +742,9 @@ impl Dialog {
             settings_base: None,
             backend_lookup: None,
             fields: Vec::new(),
+            field_rows: Vec::new(),
+            first_field_row: 0,
+            visible_field_rows: 0,
             buttons: buttons.to_vec(),
             focus: 0,
             top: 0,
@@ -730,6 +757,7 @@ impl Dialog {
             continuation: None,
             previewed: None,
             mapping_read: None,
+            space: None,
             options: None,
             option_cursor: 0,
             copy_text: None,
@@ -771,6 +799,58 @@ impl Dialog {
     // existing command row fixed, even on the six-button directory sheet.
     pub fn has_details(&self) -> bool {
         self.error.width() > 56
+    }
+    pub(crate) fn layout_fields(&mut self, terminal: bool, visible: usize) {
+        self.field_rows.clear();
+        self.visible_field_rows = visible;
+        let mut count = 0usize;
+        for field in &self.fields {
+            if terminal
+                || !matches!(
+                    field.value,
+                    Value::Link(Button::Browse | Button::ChooseFile)
+                )
+            {
+                count += 1;
+            }
+            self.field_rows.push(count.saturating_sub(1));
+        }
+        self.first_field_row = self.first_field_row.min(count.saturating_sub(visible));
+        if let Some(&row) = self.field_rows.get(self.focus) {
+            self.first_field_row = self
+                .first_field_row
+                .min(row)
+                .max((row + 1).saturating_sub(visible));
+        }
+    }
+    pub(crate) fn scroll_fields(&mut self, delta: isize) -> bool {
+        let count = self.field_rows.last().map_or(0, |n| n + 1);
+        let first = self
+            .first_field_row
+            .saturating_add_signed(delta)
+            .min(count.saturating_sub(self.visible_field_rows));
+        if first == self.first_field_row || self.fields.len() != self.field_rows.len() {
+            return false;
+        }
+        self.first_field_row = first;
+        let visible = first..first + self.visible_field_rows;
+        if self
+            .field_rows
+            .get(self.focus)
+            .is_some_and(|row| !visible.contains(row))
+        {
+            self.focus = self
+                .field_rows
+                .iter()
+                .zip(&self.fields)
+                .position(|(row, f)| {
+                    visible.contains(row)
+                        && f.disabled.is_none()
+                        && !matches!(f.value, Value::Line(_))
+                })
+                .unwrap_or(self.fields.len());
+        }
+        true
     }
     pub fn n(&self) -> usize {
         self.fields.len() + self.buttons.len() + usize::from(self.has_details())
