@@ -383,19 +383,33 @@ impl Control {
         Ok(())
     }
     pub fn stage(&self, label: &str, total: Option<u64>) -> Result<()> {
-        self.set_stage(None, label, total)
+        self.set_stage(None, label, total, "")
     }
     pub fn begin(&self, id: &'static str, total: Option<u64>) -> Result<()> {
-        self.set_stage(Some(id), crate::Language::Chinese.text(id), total)
+        self.begin_with_item(id, total, "")
     }
-    fn set_stage(&self, id: Option<&'static str>, label: &str, total: Option<u64>) -> Result<()> {
+    pub(crate) fn begin_with_item(
+        &self,
+        id: &'static str,
+        total: Option<u64>,
+        item: &str,
+    ) -> Result<()> {
+        self.set_stage(Some(id), crate::Language::Chinese.text(id), total, item)
+    }
+    fn set_stage(
+        &self,
+        id: Option<&'static str>,
+        label: &str,
+        total: Option<u64>,
+        item: &str,
+    ) -> Result<()> {
         self.update(|p| {
             p.stage_id = id;
             p.stage = label.into();
             p.done = 0;
             p.total = total;
             p.items = 0;
-            p.item.clear();
+            item.clone_into(&mut p.item);
             p.item_bytes = None;
             p.item_total = None;
             p.rate = None;

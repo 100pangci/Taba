@@ -363,8 +363,11 @@ mod progress_tests {
     #[test]
     fn create_callbacks_track_item_totals_and_output_percent() {
         let control = Control::default();
-        control.begin("stage.compress", Some(100)).unwrap();
+        control
+            .begin_with_item("stage.compress", Some(100), "prepared.zip")
+            .unwrap();
         control.reset_io().unwrap();
+        assert_eq!(control.snapshot().item, "prepared.zip");
         let items = [FileItem {
             path: "sample.bin".into(),
             size: 100,
@@ -389,6 +392,7 @@ mod progress_tests {
             0,
             60
         ));
+        assert_eq!(control.snapshot().item, "prepared.zip");
         assert!(!progress_notify(
             &control,
             &items,
