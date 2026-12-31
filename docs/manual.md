@@ -532,4 +532,4 @@ python3 -I scripts/verify_packing_ui.py "$exe" "$out" wayland
 
 ### 复验任务中心
 
-Linux 运行 `python3 -I scripts/verify_task_center.py "$exe"` 和 `python3 -I scripts/verify_task_progress.py "$exe"`。用 pyte 运行 `python3 -I scripts/verify_task_ui.py "$exe" "$out" tui`，完整包另以 x11 或 wayland 进入隔离的 KDE 桌面复验。每次使用新的输出目录。Windows 用 `python -I scripts/verify_worker_windows.py "$exe"` 在独立本地应用数据目录测试。通知和电源动作仅用注入时钟与模拟后端测试，命令为 `cargo test --locked -p taba-core --lib queue::`。不要在开发电脑执行电源命令。
+Linux 运行 `python3 -I scripts/verify_task_center.py "$exe"` 和 `python3 -I scripts/verify_task_progress.py "$exe"`。进度测试在临时目录创建 36,000 个空文件和 192 MiB 数据，分别观察准备阶段未知总量和写入阶段的读写量，再用 Python 解包核对文件数及摘要。用 pyte 运行 `python3 -I scripts/verify_task_ui.py "$exe" "$out" tui`，完整包另以 x11 或 wayland 进入隔离的 KDE 桌面复验。每次使用新的输出目录。Windows 用 `python -I scripts/verify_worker_windows.py "$exe"` 在独立本地应用数据目录测试。执行 `cargo test --locked -p taba-core --lib queue::` 用注入时钟与模拟后端验证完成动作。Linux 另可[在私有总线上复验通知](linux.md#复验后台任务)。不要在开发电脑执行电源命令。

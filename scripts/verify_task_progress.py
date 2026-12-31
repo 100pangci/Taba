@@ -14,7 +14,9 @@ import zipfile
 
 
 MAIN_BYTES = 192 * 1024 * 1024
-EMPTY_FILES = 6000
+# Keep real directory enumeration observable on an optimized binary on NVMe.
+# Do not add delays to the worker or infer a missing phase from the next one.
+EMPTY_FILES = 36_000
 # Beyond the DEFLATE dictionary so we can observe real output and a
 # measured transfer rate instead of accepting the initial zero snapshot.
 BLOCK_BYTES = 65536
@@ -269,10 +271,13 @@ def check(executable, root):
     runner = lab.Runner(executable, root, env, paths)
     try:
         assert runner.call("jobs", "limit", "--parallel", "1")["parallelism"] == 1
+        # Establish the worker identity before the submission. An extra pipe
+        # connection here can otherwise span the whole preparation stage.
+        worker_pid = runner.worker()
         primary = create_job(runner, primary_output, source, "progress-primary")
-        runner.worker()
 
         prepare_view, prepare_child = wait_for_prepare(runner, primary)
+        assert runner.worker() == worker_pid
         assert prepare_view["job_id"] == primary
         assert prepare_child["total"] is None
 
@@ -353,6 +358,7 @@ def check(executable, root):
         return {
             "result": "passed",
             "sample_input_bytes": MAIN_BYTES,
+            "verified_empty_files": EMPTY_FILES,
             "progress_observed": {
                 "measured": progress_report(running_child),
                 "paused": progress_report(paused_child),

@@ -216,6 +216,7 @@ jobs:
             python3 -I scripts/verify_edit_encodings.py "$dir/taba"
             python3 -I scripts/verify_viewer.py "$dir/taba"
             python3 -I scripts/verify_task_center.py "$dir/taba"
+            python3 -I scripts/verify_task_progress.py "$dir/taba"
             python3 -I scripts/verify_smart_update.py "$dir/taba"
             python3 -I scripts/verify_compression.py "$dir/taba"
           done
