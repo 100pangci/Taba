@@ -141,6 +141,29 @@ pub(crate) fn inventory(
     }
     Ok(files)
 }
+/// Include parents of matching members in a single pass. None means that
+/// every entry is selected, so unfiltered operations need no second index.
+pub(crate) fn selected_paths(
+    files: &[FileItem],
+    filter: &NameFilter,
+    c: &Control,
+) -> Result<Option<std::collections::HashSet<String>>> {
+    if filter.is_empty() {
+        return Ok(None);
+    }
+    let mut selected = std::collections::HashSet::new();
+    for file in files {
+        c.check()?;
+        if filter.matches(&file.path) {
+            let mut path = file.path.as_str();
+            while !path.is_empty() && selected.insert(path.to_owned()) {
+                path = parent_entry(path);
+            }
+        }
+    }
+    Ok(Some(selected))
+}
+
 pub(crate) fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
     for file in files {
         c.check()?;
@@ -381,17 +404,7 @@ pub(crate) fn create_named(
         Some(_) => gather_named(sources, names, &out, c)?,
         None => gather(sources, &out, c)?,
     };
-    if !filter.is_empty() {
-        let mut selected = std::collections::HashSet::new();
-        for file in &files {
-            c.check()?;
-            if filter.matches(&file.path) {
-                let mut path = file.path.as_str();
-                while !path.is_empty() && selected.insert(path.to_owned()) {
-                    path = parent_entry(path);
-                }
-            }
-        }
+    if let Some(selected) = selected_paths(&files, &filter, c)? {
         files.retain(|v| selected.contains(&v.path));
         for (index, file) in files.iter_mut().enumerate() {
             file.index = index as u32;

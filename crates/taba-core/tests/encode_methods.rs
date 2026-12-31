@@ -22,7 +22,7 @@ fn setup_engine() {
 }
 
 #[test]
-#[cfg(all(debug_assertions, any(windows, target_os = "linux")))]
+#[cfg(any(windows, target_os = "linux"))]
 fn bundled_engine_reports_tar_and_stream_writers() {
     setup_engine();
     let support = engine_support();
@@ -108,7 +108,7 @@ fn assert_encoded_method(format: Format, algorithm: Algorithm, method: &str) {
 }
 
 #[test]
-#[cfg(all(debug_assertions, any(windows, target_os = "linux")))]
+#[cfg(any(windows, target_os = "linux"))]
 fn archive_methods_match_the_selected_algorithm() {
     for (algorithm, method) in [
         (Algorithm::Deflate, "deflate"),
@@ -130,7 +130,7 @@ fn archive_methods_match_the_selected_algorithm() {
 }
 
 #[test]
-#[cfg(all(debug_assertions, any(windows, target_os = "linux")))]
+#[cfg(any(windows, target_os = "linux"))]
 fn xz_dictionary_is_passed_as_bytes_through_the_shared_ffi_field() {
     setup_engine();
     let root = tempfile::tempdir().unwrap();

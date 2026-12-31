@@ -22,19 +22,35 @@ mod zip;
 pub use zip::ZIP_ENCODINGS;
 pub(crate) use zip::recover_names;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateMode {
+    Add,
+    Replace,
+    Update,
+    Sync,
+}
+
 #[derive(Clone, Debug)]
 struct Change {
     file: FileItem,
     index: Option<u32>,
     digest: Option<[u8; 32]>,
+    source_modified: Option<u64>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct UpdateTarget {
     pub path: String,
     pub directory: bool,
     pub size: u64,
     pub replace_index: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct UpdatePreview {
+    pub changes: Vec<UpdateTarget>,
+    pub deletions: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -46,10 +62,15 @@ pub struct UpdatePlan {
     mapping: [u8; 32],
     chain: Vec<Member>,
     encodings: Vec<String>,
+    mode: Option<UpdateMode>,
     changes: Vec<Change>,
+    observed: Vec<Change>,
     manage: Option<Manage>,
     merged_dirs: Vec<FileItem>,
     targets: Vec<UpdateTarget>,
+    deletions: Vec<String>,
+    fingerprint: [u8; 32],
+    delete_confirmation_required: bool,
     required: u64,
 }
 
@@ -75,6 +96,122 @@ fn member_mapping(archive: &Archive, c: &Control) -> Result<[u8; 32]> {
 
 fn changed(path: &Path) -> Error {
     Error::msg(Code::Changed, "update.changed").at(path)
+}
+
+fn hash_field(hash: &mut sha2::Sha256, value: &[u8]) {
+    use sha2::Digest;
+    hash.update((value.len() as u64).to_le_bytes());
+    hash.update(value);
+}
+
+fn hash_path(hash: &mut sha2::Sha256, path: &Path) {
+    #[cfg(windows)]
+    use sha2::Digest;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        hash_field(hash, path.as_os_str().as_bytes());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+        hash.update(((wide.len() * 2) as u64).to_le_bytes());
+        for unit in wide {
+            hash.update(unit.to_le_bytes());
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    hash_field(hash, path.to_string_lossy().as_bytes());
+}
+
+fn hash_source(hash: &mut sha2::Sha256, source: &Change) {
+    use sha2::Digest;
+    hash.update([0x53]);
+    hash_path(hash, &source.file.disk);
+    hash_field(hash, source.file.path.as_bytes());
+    hash.update([u8::from(source.file.dir)]);
+    hash.update(source.file.size.to_le_bytes());
+    hash.update(source.file.mtime.to_le_bytes());
+    hash.update(source.file.source_id.to_le_bytes());
+    hash.update(source.file.source_change.unwrap_or_default().to_le_bytes());
+    hash.update([u8::from(source.file.source_change.is_some())]);
+    hash.update(source.source_modified.unwrap_or_default().to_le_bytes());
+    hash.update([u8::from(source.source_modified.is_some())]);
+    if let Some(digest) = source.digest {
+        hash.update([1]);
+        hash.update(digest);
+    } else {
+        hash.update([0]);
+    }
+}
+
+struct FingerprintInput<'a> {
+    archive_digest: [u8; 32],
+    mapping: [u8; 32],
+    mode: Option<UpdateMode>,
+    targets: &'a [UpdateTarget],
+    deletions: &'a [String],
+    changes: &'a [Change],
+    observed: &'a [Change],
+    merged_dirs: &'a [FileItem],
+}
+
+struct PrepareInput {
+    changes: Vec<Change>,
+    merged_dirs: Vec<FileItem>,
+    manage: Option<Manage>,
+    mode: Option<UpdateMode>,
+    observed: Vec<Change>,
+    delete_confirmation_required: bool,
+}
+
+fn plan_fingerprint(input: FingerprintInput<'_>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"taba-update-plan-v1");
+    hash.update(input.archive_digest);
+    hash.update(input.mapping);
+    hash.update([match input.mode {
+        Some(UpdateMode::Add) => 1,
+        Some(UpdateMode::Replace) => 2,
+        Some(UpdateMode::Update) => 3,
+        Some(UpdateMode::Sync) => 4,
+        None => 0,
+    }]);
+    hash.update((input.targets.len() as u64).to_le_bytes());
+    for target in input.targets {
+        hash.update([0x54]);
+        hash_field(&mut hash, target.path.as_bytes());
+        hash.update([u8::from(target.directory)]);
+        hash.update(target.size.to_le_bytes());
+        hash.update(target.replace_index.unwrap_or_default().to_le_bytes());
+        hash.update([u8::from(target.replace_index.is_some())]);
+    }
+    hash.update((input.deletions.len() as u64).to_le_bytes());
+    for path in input.deletions {
+        hash.update([0x44]);
+        hash_field(&mut hash, path.as_bytes());
+    }
+    hash.update((input.changes.len() as u64).to_le_bytes());
+    for source in input.changes {
+        hash_source(&mut hash, source);
+    }
+    hash.update((input.observed.len() as u64).to_le_bytes());
+    for source in input.observed {
+        hash_source(&mut hash, source);
+    }
+    hash.update((input.merged_dirs.len() as u64).to_le_bytes());
+    for directory in input.merged_dirs {
+        hash.update([0x4d]);
+        hash_path(&mut hash, &directory.disk);
+        hash_field(&mut hash, directory.path.as_bytes());
+        hash.update(directory.source_id.to_le_bytes());
+        hash.update(directory.source_change.unwrap_or_default().to_le_bytes());
+        hash.update([u8::from(directory.source_change.is_some())]);
+        hash.update(directory.mtime.to_le_bytes());
+    }
+    hash.finalize().into()
 }
 
 impl Archive {
@@ -201,8 +338,8 @@ impl Archive {
 
 impl Change {
     fn read(file: FileItem, index: Option<u32>, c: &Control) -> Result<Self> {
-        let digest = if file.dir {
-            None
+        let (digest, source_modified) = if file.dir {
+            (None, None)
         } else {
             let expected = stamp(&file.disk)?;
             if file.source_id != expected.id
@@ -212,12 +349,16 @@ impl Change {
             {
                 return Err(changed(&file.disk));
             }
-            Some(source_digest(&file.disk, &expected, c)?)
+            (
+                Some(source_digest(&file.disk, &expected, c)?),
+                expected.modified,
+            )
         };
         Ok(Self {
             file,
             index,
             digest,
+            source_modified,
         })
     }
     fn from_member(e: &Entry, disk: &Path, c: &Control) -> Result<Self> {
@@ -242,15 +383,156 @@ impl Change {
     }
 }
 
+// Roots are looked up using the same spelling and identity checks as the
+// inventory, including roots with no matching children. Never widen a sync
+// to the common parent of multiple, separately chosen inputs.
+type SourceScopes = HashMap<String, (String, bool)>;
+
+fn source_scopes(
+    paths: &[PathBuf],
+    labels: Option<&[String]>,
+    files: &[FileItem],
+    c: &Control,
+) -> Result<SourceScopes> {
+    let mut roots = HashMap::with_capacity(paths.len());
+    for (i, input) in paths.iter().enumerate() {
+        c.check()?;
+        let input = normal(input)?;
+        let name = match labels {
+            Some(items) => &items[i],
+            None => input
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| Error::option("create.drive").at(&input))?,
+        };
+        roots.insert(relative(name)?, input);
+    }
+    let mut scopes = HashMap::with_capacity(roots.len());
+    for file in files {
+        c.check()?;
+        if roots.get(&file.path) == Some(&file.disk) {
+            scopes.insert(key(&file.path), (file.path.clone(), file.dir));
+        }
+    }
+    if scopes.len() != paths.len() {
+        return Err(Error::option("create.source"));
+    }
+    Ok(scopes)
+}
+
+fn relative_to_base<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+    if base.is_empty() {
+        Some(path)
+    } else {
+        path.strip_prefix(base)?.strip_prefix('/')
+    }
+}
+
+fn in_scope(path: &str, scopes: &SourceScopes) -> Result<bool> {
+    let mut candidate = path;
+    while !candidate.is_empty() {
+        if let Some((spelling, directory)) = scopes.get(&key(candidate))
+            && (*directory || candidate == path)
+        {
+            if candidate != spelling {
+                return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(path));
+            }
+            return Ok(true);
+        }
+        candidate = parent_entry(candidate);
+    }
+    Ok(false)
+}
+
+fn sync_names(
+    a: &Archive,
+    base: &str,
+    scopes: &SourceScopes,
+    filter: &NameFilter,
+    desired: &HashMap<String, String>,
+    c: &Control,
+) -> Result<(Vec<Option<String>>, Vec<String>)> {
+    let mut keep = Vec::with_capacity(a.entries.len());
+    for entry in &a.entries {
+        c.check()?;
+        let Some(path) = relative_to_base(&entry.path, base) else {
+            keep.push(true);
+            continue;
+        };
+        if let Some(expected) = desired.get(&key(&entry.path))
+            && expected != &entry.path
+        {
+            return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(&entry.path));
+        }
+        let selected = in_scope(path, scopes)? && filter.matches(path);
+        keep.push(!selected || desired.contains_key(&key(&entry.path)));
+    }
+    let mut protected = std::collections::HashSet::new();
+    for name in desired.values().map(String::as_str).chain(
+        a.entries
+            .iter()
+            .zip(&keep)
+            .filter(|(_, retained)| **retained)
+            .map(|(entry, _)| entry.path.as_str()),
+    ) {
+        c.check()?;
+        let mut parent = parent_entry(name);
+        while !parent.is_empty() && protected.insert(key(parent)) {
+            parent = parent_entry(parent);
+        }
+    }
+    let mut names = Vec::with_capacity(a.entries.len());
+    let mut deletions = Vec::new();
+    for (entry, retained) in a.entries.iter().zip(keep) {
+        c.check()?;
+        if retained || entry.dir() && protected.contains(&key(&entry.path)) {
+            names.push(Some(entry.path.clone()));
+        } else {
+            names.push(None);
+            deletions.push(entry.path.clone());
+        }
+    }
+    Ok((names, deletions))
+}
+
 impl UpdatePlan {
     pub fn append(a: &Archive, base: &str, paths: &[PathBuf], c: &Control) -> Result<Self> {
         Self::append_named(a, base, paths, None, c)
+    }
+    pub fn append_mode(
+        a: &Archive,
+        mode: UpdateMode,
+        base: &str,
+        paths: &[PathBuf],
+        filter: &NameFilter,
+        c: &Control,
+    ) -> Result<Self> {
+        Self::append_named_mode(a, base, paths, None, mode, filter, c)
     }
     pub(crate) fn append_named(
         a: &Archive,
         base: &str,
         paths: &[PathBuf],
         labels: Option<&[String]>,
+        c: &Control,
+    ) -> Result<Self> {
+        Self::append_named_mode(
+            a,
+            base,
+            paths,
+            labels,
+            UpdateMode::Add,
+            &NameFilter::default(),
+            c,
+        )
+    }
+    pub(crate) fn append_named_mode(
+        a: &Archive,
+        base: &str,
+        paths: &[PathBuf],
+        labels: Option<&[String]>,
+        mode: UpdateMode,
+        filter: &NameFilter,
         c: &Control,
     ) -> Result<Self> {
         a.writable(c)?;
@@ -271,7 +553,15 @@ impl UpdatePlan {
                     break;
                 }
                 budget.charge(name.len())?;
-                names.insert(k, (name, !actual || e.dir(), actual.then_some(e.index)));
+                names.insert(
+                    k,
+                    (
+                        name,
+                        !actual || e.dir(),
+                        actual.then_some(e.index),
+                        actual.then_some(e.modified).flatten(),
+                    ),
+                );
                 name = parent_entry(name);
                 actual = false;
             }
@@ -279,43 +569,114 @@ impl UpdatePlan {
         if !base.is_empty()
             && !names
                 .get(&key(&base))
-                .is_some_and(|(old, dir, _)| *dir && *old == base)
+                .is_some_and(|(old, dir, _, _)| *dir && *old == base)
         {
             return Err(Error::msg(Code::MissingEntry, "extract.base").at(base));
         }
         c.begin("stage.prepare", None)?;
         let files = create::gather_named(paths, labels, &a.path, c)?;
+        let scopes = if mode == UpdateMode::Sync {
+            source_scopes(paths, labels, &files, c)?
+        } else {
+            SourceScopes::new()
+        };
+        let selected = create::selected_paths(&files, filter, c)?;
         let mut changes = Vec::new();
+        let mut observed = Vec::new();
         let mut merged_dirs = Vec::new();
+        let mut desired = HashMap::new();
         for mut file in files {
             c.check()?;
+            if selected
+                .as_ref()
+                .is_some_and(|paths| !paths.contains(&file.path))
+            {
+                // A newly matching file in a filtered-out directory invalidates
+                // the evidence for deleting the old member from the archive.
+                if mode == UpdateMode::Sync && file.dir {
+                    merged_dirs.push(file);
+                }
+                continue;
+            }
             file.path = join_entry(&base, &file.path);
             IndexBudget::path_depth(&file.path)?;
             budget.charge(file.path.len())?;
             let mut prefix = parent_entry(&file.path);
             while !prefix.is_empty() {
-                if let Some(&(old, dir, _)) = names.get(&key(prefix))
+                if let Some(&(old, dir, _, _)) = names.get(&key(prefix))
                     && (!dir || old != prefix)
                 {
                     return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(prefix));
                 }
                 prefix = parent_entry(prefix);
             }
-            let mut index = None;
-            if let Some(&(old, dir, id)) = names.get(&key(&file.path)) {
-                if dir != file.dir || old != file.path {
-                    return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(&file.path));
-                }
-                if dir && id.is_some() {
-                    // Retain old properties, but pin the exact directory tree the user approved.
-                    merged_dirs.push(file);
-                    continue;
-                }
-                index = id;
+            let existing = names.get(&key(&file.path)).copied();
+            if let Some((old, dir, _, _)) = existing
+                && (dir != file.dir || old != file.path)
+            {
+                return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(&file.path));
             }
-            changes.push(Change::read(file, index, c)?);
+            let index = existing.and_then(|(_, _, index, _)| index);
+            if mode == UpdateMode::Sync {
+                desired.insert(key(&file.path), file.path.clone());
+            }
+            if file.dir && index.is_some() {
+                merged_dirs.push(file);
+                continue;
+            }
+            let source = Change::read(file, index, c)?;
+            let replace = match mode {
+                UpdateMode::Add | UpdateMode::Sync => true,
+                UpdateMode::Replace => {
+                    existing.is_some_and(|(_, dir, index, _)| !dir && index.is_some())
+                }
+                UpdateMode::Update => match existing {
+                    Some((_, false, Some(_), old_modified)) => source
+                        .source_modified
+                        .zip(old_modified)
+                        .is_some_and(|(newer, older)| newer > older),
+                    Some((_, true, None, _)) | None => true,
+                    _ => false,
+                },
+            };
+            if replace {
+                changes.push(source);
+            } else {
+                observed.push(source);
+            }
         }
-        Self::new(a, changes, merged_dirs, c)
+        let (manage, deletions) = if mode == UpdateMode::Sync {
+            let (managed_names, removed) = sync_names(a, &base, &scopes, filter, &desired, c)?;
+            if changes.is_empty() && removed.is_empty() {
+                return Err(Error::option("update.empty"));
+            }
+            let mut paths = changes
+                .iter()
+                .map(|change| change.file.path.clone())
+                .collect::<Vec<_>>();
+            paths.extend(removed.iter().cloned());
+            (
+                Some(Manage {
+                    names: managed_names,
+                    paths,
+                    renamed: Vec::new(),
+                }),
+                removed,
+            )
+        } else if changes.is_empty() {
+            return Err(Error::option("update.empty"));
+        } else {
+            (None, Vec::new())
+        };
+        let input = PrepareInput {
+            changes,
+            merged_dirs,
+            manage,
+            mode: Some(mode),
+            observed,
+            delete_confirmation_required: mode == UpdateMode::Sync && !deletions.is_empty(),
+        };
+        Self::prepare(a, input, c)
     }
 
     pub fn replace_member(a: &Archive, member: &Member, disk: &Path, c: &Control) -> Result<Self> {
@@ -341,21 +702,32 @@ impl UpdatePlan {
         if changes.is_empty() {
             return Err(Error::option("update.empty"));
         }
-        Self::prepare(a, changes, merged_dirs, None, c)
+        let input = PrepareInput {
+            changes,
+            merged_dirs,
+            manage: None,
+            mode: None,
+            observed: Vec::new(),
+            delete_confirmation_required: false,
+        };
+        Self::prepare(a, input, c)
     }
 
     fn new_manage(a: &Archive, manage: Manage, c: &Control) -> Result<Self> {
-        Self::prepare(a, Vec::new(), Vec::new(), Some(manage), c)
+        let input = PrepareInput {
+            changes: Vec::new(),
+            merged_dirs: Vec::new(),
+            manage: Some(manage),
+            mode: None,
+            observed: Vec::new(),
+            delete_confirmation_required: false,
+        };
+        Self::prepare(a, input, c)
     }
 
-    fn prepare(
-        a: &Archive,
-        changes: Vec<Change>,
-        merged_dirs: Vec<FileItem>,
-        manage: Option<Manage>,
-        c: &Control,
-    ) -> Result<Self> {
-        let targets = changes
+    fn prepare(a: &Archive, input: PrepareInput, c: &Control) -> Result<Self> {
+        let targets: Vec<UpdateTarget> = input
+            .changes
             .iter()
             .map(|ch| UpdateTarget {
                 path: ch.file.path.clone(),
@@ -366,7 +738,45 @@ impl UpdatePlan {
             .collect();
         c.begin("stage.original", None)?;
         let digest = source_digest(&a.path, &a.stamps[0], c)?;
-        let required = verify::space(a, &changes, c)?;
+        let mapping = member_mapping(a, c)?;
+        let PrepareInput {
+            changes,
+            merged_dirs,
+            manage,
+            mode,
+            observed,
+            delete_confirmation_required,
+        } = input;
+        let deletions = if let Some(manage) = &manage {
+            if manage.names.len() != a.entries.len() {
+                return Err(Error::msg(Code::Internal, "update.verify"));
+            }
+            a.entries
+                .iter()
+                .zip(&manage.names)
+                .filter(|&(_, name)| name.is_none())
+                .map(|(entry, _)| entry.path.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let fingerprint = plan_fingerprint(FingerprintInput {
+            archive_digest: digest,
+            mapping,
+            mode,
+            targets: &targets,
+            deletions: &deletions,
+            changes: &changes,
+            observed: &observed,
+            merged_dirs: &merged_dirs,
+        });
+        let mut required = verify::space(a, &changes, c)?;
+        if manage.is_some() && !changes.is_empty() {
+            required = required.saturating_add(
+                a.layer_size()
+                    .ok_or_else(|| Error::msg(Code::Limit, "extract.limit"))?,
+            );
+        }
         let plan = Self {
             source: a.path.clone(),
             stamp: a.stamps[0].clone(),
@@ -374,19 +784,39 @@ impl UpdatePlan {
             chain: a.chain.clone(),
             encodings: a.encoding_chain(),
             digest,
-            mapping: member_mapping(a, c)?,
+            mapping,
+            mode,
             changes,
+            observed,
             manage,
             merged_dirs,
             targets,
+            deletions,
+            fingerprint,
+            delete_confirmation_required,
             required,
         };
         plan.check(a, c)?;
         Ok(plan)
     }
 
+    pub fn mode(&self) -> Option<UpdateMode> {
+        self.mode
+    }
     pub fn targets(&self) -> &[UpdateTarget] {
         &self.targets
+    }
+    pub fn deletions(&self) -> &[String] {
+        &self.deletions
+    }
+    pub fn preview(&self) -> UpdatePreview {
+        UpdatePreview {
+            changes: self.targets.clone(),
+            deletions: self.deletions.clone(),
+        }
+    }
+    pub fn confirmation_id(&self) -> String {
+        hex_lower(&self.fingerprint)
     }
     pub fn required(&self) -> u64 {
         self.required
@@ -414,7 +844,7 @@ impl UpdatePlan {
         a.check_source_with(c)?;
         a.checked_directory()?;
         create::confirm_sources(&self.merged_dirs, c)?;
-        for change in &self.changes {
+        for change in self.changes.iter().chain(&self.observed) {
             c.check()?;
             let file = &change.file;
             create::confirm_sources(std::slice::from_ref(file), c)?;
@@ -429,9 +859,39 @@ impl UpdatePlan {
     }
 
     pub fn commit(&self, a: &Archive, replace: bool, c: &Control) -> Result<Report> {
-        self.commit_checked(a, replace, c, || Ok(()), |_, _| {})
+        self.commit_confirmed(a, replace, None, c)
+    }
+    pub fn commit_confirmed(
+        &self,
+        a: &Archive,
+        replace: bool,
+        confirmation_id: Option<&str>,
+        c: &Control,
+    ) -> Result<Report> {
+        let expected = self.confirmation_id();
+        if self.delete_confirmation_required {
+            if confirmation_id != Some(expected.as_str()) {
+                return Err(Error::msg(Code::Cancelled, "update.delete_confirmation"));
+            }
+        } else if confirmation_id.is_some_and(|item| item != expected) {
+            return Err(changed(&self.source));
+        }
+        self.commit_checked_inner(a, replace, c, || Ok(()), |_, _| {})
     }
     pub(crate) fn commit_checked(
+        &self,
+        a: &Archive,
+        replace: bool,
+        c: &Control,
+        check: impl Fn() -> Result<()>,
+        record: impl FnMut(&Stamp, Option<[u8; 32]>),
+    ) -> Result<Report> {
+        if self.delete_confirmation_required {
+            return Err(Error::msg(Code::Cancelled, "update.delete_confirmation"));
+        }
+        self.commit_checked_inner(a, replace, c, check, record)
+    }
+    fn commit_checked_inner(
         &self,
         a: &Archive,
         replace: bool,
@@ -542,6 +1002,40 @@ impl UpdatePlan {
     }
 }
 
+fn rebind_changes(a: &Archive, changes: &[Change], c: &Control) -> Result<Vec<Change>> {
+    let mut entries = HashMap::new();
+    for entry in &a.entries {
+        c.check()?;
+        if entries.insert(key(&entry.path), entry).is_some() {
+            return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(&entry.path));
+        }
+    }
+    changes
+        .iter()
+        .map(|change| {
+            let mut rebound = change.clone();
+            match entries.get(&key(&change.file.path)) {
+                Some(entry) if entry.path == change.file.path && entry.dir() == change.file.dir => {
+                    if change.index.is_none() {
+                        return Err(
+                            Error::msg(Code::Ambiguous, "extract.ambiguity").at(&change.file.path)
+                        );
+                    }
+                    rebound.index = Some(entry.index);
+                }
+                Some(_) => {
+                    return Err(
+                        Error::msg(Code::Ambiguous, "extract.ambiguity").at(&change.file.path)
+                    );
+                }
+                None if change.index.is_some() => return Err(changed(&a.path)),
+                None => rebound.index = None,
+            }
+            Ok(rebound)
+        })
+        .collect()
+}
+
 fn build_layer(
     tmp: &Stage,
     a: &Archive,
@@ -562,11 +1056,44 @@ fn build_layer(
     }
     test(&cloned, None, c)?;
     c.begin("update.build", None)?;
-    match (a.format, manage) {
-        (Format::Zip, None) => zip::build(tmp, &cloned, changes, &new, c)?,
-        (Format::Seven, None) => seven(tmp, &cloned, changes, &new, c)?,
-        (Format::Zip, Some(plan)) => zip::manage(tmp, &cloned, plan, &new, c)?,
-        (Format::Seven, Some(plan)) => seven_managed(tmp, &cloned, plan, &new, c)?,
+    let working = if let Some(plan) = manage {
+        let working_path = tmp
+            .path()
+            .join(format!("managed-{depth}.{}", a.format.extension()));
+        match a.format {
+            Format::Zip => zip::manage(tmp, &cloned, plan, &working_path, c)?,
+            Format::Seven => seven_managed(tmp, &cloned, plan, &working_path, c)?,
+            _ => return Err(Error::msg(Code::ReadOnly, "update.format")),
+        }
+        let working = list(&working_path, None, c)?.decoded(a.zip_encoding(), c)?;
+        test(&working, None, c)?;
+        verify::managed_contents(&cloned, &working, plan, tmp.path(), c)?;
+        if changes.is_empty() {
+            #[cfg(target_os = "linux")]
+            if a.parent.is_none() {
+                verify::preserve_mode(a, &tmp.open_owned(&working_path, false)?)?;
+            }
+            tmp.seal(&working_path)?;
+            return Ok((working_path, working));
+        }
+        tmp.seal(&working_path)?;
+        working
+    } else {
+        cloned
+    };
+    let rebound = if manage.is_some() {
+        rebind_changes(&working, changes, c)?
+    } else {
+        Vec::new()
+    };
+    let effective_changes = if manage.is_some() {
+        rebound.as_slice()
+    } else {
+        changes
+    };
+    match a.format {
+        Format::Zip => zip::build(tmp, &working, effective_changes, &new, c)?,
+        Format::Seven => seven(tmp, &working, effective_changes, &new, c)?,
         _ => return Err(Error::msg(Code::ReadOnly, "update.format")),
     }
     #[cfg(target_os = "linux")]
@@ -576,11 +1103,7 @@ fn build_layer(
     tmp.seal(&new)?;
     let updated = list(&new, None, c)?.decoded(a.zip_encoding(), c)?;
     test(&updated, None, c)?;
-    if let Some(plan) = manage {
-        verify::managed_contents(&cloned, &updated, plan, tmp.path(), c)?;
-    } else {
-        verify::contents(&cloned, &updated, changes, tmp.path(), c)?;
-    }
+    verify::contents(&working, &updated, effective_changes, tmp.path(), c)?;
     Ok((new, updated))
 }
 
