@@ -1,4 +1,6 @@
 {
+  "nav.invalid_pattern": "Invalid search pattern ({error})",
+  "nav.pattern_limit": "The search pattern is too long or complex. Simplify the pattern.",
   "cmd.Open": "Open…",
   "cmd.Enter": "Open or preview",
   "cmd.Up": "Up",

@@ -1,4 +1,6 @@
 {
+  "nav.invalid_pattern": "搜索表达式无效（{error}）",
+  "nav.pattern_limit": "表达式过长或过于复杂，请缩小搜索范围",
   "cmd.Open": "打开…",
   "cmd.Enter": "打开或预览",
   "cmd.Up": "上一级",
