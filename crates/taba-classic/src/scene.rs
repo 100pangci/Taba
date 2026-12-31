@@ -1090,7 +1090,11 @@ impl Scene {
             Some(Sheet::Progress) => Some(ui.progress_lines()),
             _ => None,
         };
-        let phase = ui.progress().map(|p| p.phase);
+        let snapshot = ui.progress();
+        let pause_blocked = snapshot
+            .as_ref()
+            .is_some_and(|p| p.pause_reason().is_some());
+        let phase = snapshot.map(|p| p.phase);
         let d = ui.dialogs.last_mut().unwrap();
         if matches!(d.sheet, Sheet::Help) {
             for (line, text) in
@@ -1390,7 +1394,12 @@ impl Scene {
                 line,
                 role,
                 label,
-                if directory || records {
+                if directory
+                    || (records
+                        && d.queue_range
+                            .as_ref()
+                            .is_none_or(|range| range.contains(&i)))
+                {
                     Target::Item(i)
                 } else {
                     Target::Popup
@@ -1603,8 +1612,10 @@ impl Scene {
         } else if records {
             format!(
                 "{}/{}    {}",
-                d.chosen + 1,
-                lines.len(),
+                d.chosen + 1 - d.scroll_first(),
+                d.queue_range
+                    .as_ref()
+                    .map_or(lines.len(), |range| range.len()),
                 lang.text("task.choose")
             )
         } else if directory && ui.picker_job.is_some() {
@@ -1692,12 +1703,12 @@ impl Scene {
             self.text_actions(left + inner, btn_y - line, ed, ui.clipboard.is_some(), lang);
         }
         let mut bx = x + w - inset;
-        let manager = matches!(d.sheet, Sheet::Tasks);
+        let manager = matches!(d.sheet, Sheet::Tasks | Sheet::QueueActions { .. });
         for (i, &b) in d.buttons.iter().enumerate().rev() {
             if (i + 1).is_multiple_of(per_row) {
                 bx = x + w - inset;
             }
-            let enabled = (manager || b.enabled(phase))
+            let enabled = (manager || (b.enabled(phase) && !(pause_blocked && b == Button::Pause)))
                 && (b != Button::Ok || d.range_ready())
                 && d.viewer.as_ref().is_none_or(|p| p.enabled(b));
             let is_focused = enabled && d.focus == d.fields.len() + i;
@@ -1752,6 +1763,25 @@ impl Scene {
             if b == Button::Details && matches!(d.sheet, Sheet::Batch { .. }) {
                 label = "batch.edit";
             }
+            if matches!(d.sheet, Sheet::Tasks) {
+                label = match b {
+                    Button::Advanced if ui.queue_manager_open => "queue.history",
+                    Button::Advanced => "queue.manage",
+                    Button::ViewOptions => "queue.actions",
+                    _ => label,
+                };
+            }
+            if matches!(d.sheet, Sheet::QueueActions { .. }) {
+                label = match b {
+                    Button::Close => "button.close",
+                    Button::Advanced => "queue.sort",
+                    Button::Inspect => "queue.limit",
+                    Button::Reopen => "queue.completion",
+                    Button::SaveCopy => "queue.export",
+                    Button::Later => "queue.disarm",
+                    _ => label,
+                };
+            }
             if b == Button::Confirm && matches!(d.sheet, Sheet::QueueClear { .. }) {
                 label = "form.confirm_clear";
             }
@@ -1772,7 +1802,7 @@ impl Scene {
                     Sheet::Settings => lang.text("action.save"),
                     Sheet::Find => lang.text("action.find"),
                     Sheet::Open => lang.text("action.open"),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(windows, target_os = "linux"))]
                     Sheet::Test { .. } => lang.text("action.test"),
                     _ => lang.text(label),
                 }

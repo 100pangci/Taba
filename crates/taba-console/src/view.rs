@@ -65,9 +65,9 @@ impl Options {
             inner: self.inner.clone(),
             encoding: self.encoding.clone(),
             common: Common {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 background: false,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 request_id: None,
                 password_stdin: self.password_stdin,
                 json: self.json,

@@ -111,7 +111,7 @@ pub enum Command {
         after_help = help_text("cli.batch_example")
     )]
     Batch(Batch),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     #[command(
         help_template=help_template(false), about = help_text("cli.jobs"),
         after_help = help_text("cli.jobs_example")
@@ -267,10 +267,10 @@ pub enum EditTask {
 
 #[derive(Args)]
 pub struct Source {
-    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[cfg_attr(any(windows, target_os = "linux"), arg(conflicts_with = "background"))]
     #[arg(long, value_parser=["auto","utf-8","gbk","cp936","gb18030","cp932","cp437"], ignore_case=true, help=help_text("zip.encoding"))]
     encoding: Option<String>,
-    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[cfg_attr(any(windows, target_os = "linux"), arg(conflicts_with = "background"))]
     #[arg(long, help = help_text("cli.inner"))]
     inner: Vec<String>,
     #[arg(help = help_text("cli.source"))]
@@ -280,10 +280,10 @@ pub struct Source {
 }
 #[derive(Args)]
 pub struct Common {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     #[arg(long, help = help_text("cli.background"))]
     background: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     #[arg(long, requires = "background", help = help_text("cli.key"))]
     request_id: Option<String>,
     #[arg(long, help = help_text("cli.stdin"))]
@@ -626,6 +626,20 @@ pub fn execute(cmd: Command) -> Result<Response> {
     result
 }
 fn perform(cmd: Command, c: &Control) -> Result<Response> {
+    #[cfg(any(windows, target_os = "linux"))]
+    let _activity = matches!(
+        &cmd,
+        Command::Repair { .. }
+            | Command::Batch(_)
+            | Command::Edit { .. }
+            | Command::Test(_)
+            | Command::Extract { .. }
+            | Command::Update { .. }
+            | Command::Create { .. }
+            | Command::View(_)
+    )
+    .then(|| queue::foreground(c))
+    .transpose()?;
     match cmd {
         #[cfg(feature = "tui")]
         Command::Tui { .. } => unreachable!(),
@@ -638,7 +652,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             }
             Ok(extra(data))
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         Command::Jobs(args) => manage(args, c),
         Command::Batch(args) => batch_command(args, c),
         #[cfg(any(windows, target_os = "linux"))]
@@ -673,7 +687,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
         Command::Edit { action, .. } => edit_task(action, c),
         Command::View(options) => options.run(c),
         Command::List(s) => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if s.common.background {
                 return Err(Error::option("usage.foreground"));
             }
@@ -684,7 +698,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             })
         }
         Command::Test(s) => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if s.common.background {
                 return accept(vec![queue::Plan::read(s.archive, None)?], &s.common);
             }
@@ -720,7 +734,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 _ if skip_links => Some(MemberPolicy::SkipLinks),
                 _ => None,
             };
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if (policy.is_some() || plan) && source.common.background {
                 return Err(Error::option("extract.policy_scope"));
             }
@@ -728,7 +742,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 return Err(Error::option("extract.policy_scope"));
             }
             let conflict = match on_conflict.as_str() {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 "ask" if source.common.background => Conflict::Ask,
                 "ask" => return Err(Error::option("usage.wait")),
                 "rename" => Conflict::Rename,
@@ -743,7 +757,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 dest,
                 conflict,
             };
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if source.common.background && !smart {
                 return accept(
                     vec![queue::Plan::read(source.archive, Some(&req))?],
@@ -756,7 +770,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 if let Some(path) = target {
                     layout.set_target(path, c)?;
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 if source.common.background {
                     let queued = queue::Plan::from_archive(&a, &req, Some(&layout), c)?;
                     return Ok(extra(queue::submit(
@@ -929,7 +943,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 }
                 return Ok(written(prepared.commit(true, None, c, |c| c.check())?));
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if common.background {
                 return Ok(extra(queue::submit(
                     vec![queue::Plan::create(output, sources, &opts)?],
@@ -944,11 +958,11 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
 #[path = "batch.rs"]
 mod batch;
 use batch::*;
-#[cfg(target_os = "linux")]
-#[path = "linux.rs"]
-mod linux;
-#[cfg(target_os = "linux")]
-use linux::*;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "jobs.rs"]
+mod jobs;
+#[cfg(any(windows, target_os = "linux"))]
+use jobs::*;
 
 /// Format parser errors only for the human stream. Do not feed user-supplied
 /// arguments to the static help translator or repeat rejected values.

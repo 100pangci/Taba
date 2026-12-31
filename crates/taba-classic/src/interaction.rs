@@ -510,7 +510,7 @@ impl Ui {
                 }
             }
             Extract | Test | Info => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 if cmd == Cmd::Test && batch_paths.is_none() && b.place().chain.is_empty() {
                     let source = if let Some(a) = b.archive() {
                         a.path.clone()
@@ -580,6 +580,11 @@ impl Ui {
                     d.message(Message::text("transfer.batch_hint"));
                 }
                 if cmd == Help {
+                    #[cfg(any(target_os = "linux", windows))]
+                    {
+                        d.message(Message::text("help.jobs"));
+                        d.message(Message::text("help.job_actions"));
+                    }
                     for &command in COMMANDS {
                         if command.displayed_keys(self.terminal).is_empty()
                             || !self.terminal && command == Mouse
@@ -789,7 +794,7 @@ impl Ui {
                     choice,
                     conflict_choice(self.prefs.conflict),
                 ];
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 if arc.chain.is_empty() {
                     d.fields.push(Field::check("background", "form.bg", false));
                 }
@@ -987,7 +992,7 @@ impl Ui {
             && self
                 .dialogs
                 .last()
-                .is_some_and(|d| matches!(d.sheet, Sheet::Tasks));
+                .is_some_and(|d| matches!(d.sheet, Sheet::Tasks | Sheet::QueueActions { .. }));
         if !queue_manager
             && matches!(b, Pause | Resume | Cancel)
             && !b.enabled(self.progress().map(|p| p.phase))
@@ -1021,6 +1026,9 @@ impl Ui {
                 detail.message(Message::text("form.close_back"));
                 self.push(detail);
             }
+            return Success(());
+        }
+        if self.queue_handle_button(b)? {
             return Success(());
         }
         if self.view_button(b)?
@@ -1242,7 +1250,7 @@ impl Ui {
                     if matches!(j.control.snapshot().phase, Phase::Paused | Phase::Pausing) {
                         j.control.resume()
                     } else {
-                        j.control.pause()
+                        j.control.try_pause()?
                     }
                 }
             }
@@ -1333,6 +1341,9 @@ impl Ui {
         if self.view_key(k) || self.table_key(k) {
             return;
         }
+        if self.queue_handle_key(k) {
+            return;
+        }
         let d = self.dialogs.last_mut().unwrap();
         if k == "escape" {
             self.close_dialog();
@@ -1407,6 +1418,7 @@ impl Ui {
                 return;
             }
             let last = d.scroll_last();
+            let first = d.scroll_first();
             let n = if directory || records {
                 &mut d.chosen
             } else {
@@ -1420,7 +1432,7 @@ impl Ui {
                 "pageup" => n.saturating_sub(self.dialog_page),
                 _ => *n + self.dialog_page,
             }
-            .min(last);
+            .clamp(first, last);
             if directory || records {
                 d.focus = 1;
             }
@@ -1866,7 +1878,7 @@ impl Ui {
                         d.chosen = d
                             .chosen
                             .saturating_add_signed(n as isize)
-                            .min(d.scroll_last());
+                            .clamp(d.scroll_first(), d.scroll_last());
                         d.focus = 1;
                     } else {
                         d.move_lines(n as isize);
@@ -2236,7 +2248,10 @@ impl Ui {
                     if d.edit_table().is_some() {
                         d.table_step(n);
                     } else if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
-                        d.chosen = d.chosen.saturating_add_signed(n).min(d.scroll_last());
+                        d.chosen = d
+                            .chosen
+                            .saturating_add_signed(n)
+                            .clamp(d.scroll_first(), d.scroll_last());
                         d.focus = 1;
                     } else {
                         d.move_lines(n);

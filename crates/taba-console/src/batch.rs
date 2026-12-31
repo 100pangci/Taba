@@ -19,7 +19,7 @@ pub struct Batch {
     #[arg(long,default_value="fail",value_parser=["fail","rename","skip","overwrite","newer","ask"])]
     on_conflict: String,
     #[arg(long)]
-    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[cfg_attr(any(windows, target_os = "linux"), arg(conflicts_with = "background"))]
     dry_run: bool,
     #[command(flatten)]
     common: Common,
@@ -37,7 +37,7 @@ pub(super) fn batch_command(mut a: Batch, c: &Control) -> Result<Response> {
         "skip" => Conflict::Skip,
         "overwrite" => Conflict::Overwrite,
         "newer" => Conflict::Newer,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         "ask" if a.common.background => Conflict::Ask,
         "ask" => return Err(Error::option("usage.background")),
         _ => Conflict::Fail,
@@ -51,7 +51,7 @@ pub(super) fn batch_command(mut a: Batch, c: &Control) -> Result<Response> {
         conflict,
         c,
     )?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if a.common.background {
         return accept(plans, &a.common);
     }

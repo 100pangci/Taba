@@ -1348,7 +1348,33 @@ fn task_details_expose_complete_paths_while_commit_disables_unsafe_controls() {
             control.clone(),
             None,
         );
+        // Capture deterministic counters after the deliberately invalid create
+        // has finished, before polling its result and leaving the commit dialog.
+        let sent = Instant::now();
+        while !ui
+            .job
+            .as_ref()
+            .unwrap()
+            .thread
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            assert!(sent.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+        control
+            .sample(|p| {
+                p.item_bytes = Some(9216);
+                p.item_total = None;
+                p.compression_ratio = Some(37.5);
+            })
+            .unwrap();
         let current = frame(&mut ui);
+        let status = ui.progress_lines().join("\n");
+        assert!(status.contains("37.5%"), "{status}");
+        assert!(status.contains("总量未知") && status.contains(&size(9216)));
+        assert!(status.contains(ui.language().text("queue.pause_blocked")));
         assert!(
             !current
                 .tiles
@@ -3045,6 +3071,76 @@ fn queue_pause_applies_to_active_rows_and_survives_translating_details() {
             );
         }
         assert_eq!(ui.queue_jobs[0].children[0].status, "running");
+    }
+}
+
+#[test]
+fn task_commands_keep_the_selected_identity_when_countdown_and_sort_order_change() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        ui.queue_manager_open = true;
+        ui.push(Dialog::named(
+            Sheet::Tasks,
+            "queue.manager",
+            &[Button::Refresh, Button::Details, Button::Ok],
+        ));
+        for (index, status) in ["completed", "failed"].into_iter().enumerate() {
+            ui.queue_jobs.push(queue_ui::QueueJob {
+                job_id: format!("job-{index}"),
+                created: index as u64,
+                status: status.into(),
+                children: vec![queue_ui::QueueChild {
+                    id: "1".into(),
+                    source: PathBuf::from(format!("sample-{index}.zip")),
+                    status: status.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        ui.queue_sync_dialog();
+        keys(&mut ui, "down");
+        let chosen = ui.queue_selected().unwrap();
+        assert_eq!(chosen.job_id, "job-1");
+        assert_eq!(chosen.child_id.as_deref(), Some("1"));
+        ui.queue_completion = Some(queue_ui::QueueCompletion {
+            job_id: "job-0".into(),
+            action: "notify".into(),
+            state: "countdown".into(),
+            seconds: 60,
+            remaining: Some(42),
+        });
+        ui.queue_sync_dialog();
+        keys(&mut ui, "s");
+        let after_sort = ui.queue_selected().unwrap();
+        assert_eq!(after_sort.job_id, chosen.job_id);
+        assert_eq!(after_sort.child_id, chosen.child_id);
+        keys(&mut ui, "a");
+        let buttons = &ui.dialogs.last().unwrap().buttons;
+        assert!(buttons.contains(&Button::Later));
+        assert!(!buttons.contains(&Button::Retry));
+        assert!(ui.dialogs.last().unwrap().lines.join(" ").contains("42"));
+        ui.queue_completion.as_mut().unwrap().remaining = Some(31);
+        ui.queue_sync_dialog();
+        let view = ui.dialogs.last().unwrap();
+        assert!(view.lines.join(" ").contains("31"));
+        assert_eq!(view.button(), Some(Button::Details));
+        ui.queue_completion.as_mut().unwrap().state = "cancelled".into();
+        ui.queue_sync_dialog();
+        assert!(!ui.dialogs.last().unwrap().buttons.contains(&Button::Later));
+        ui.press(Button::Details);
+        let dialog = ui.dialogs.last().unwrap();
+        assert!(dialog.lines.join(" ").contains("sample-1.zip"));
+        assert!(!dialog.lines.join(" ").contains("sample-0.zip"));
+        ui.press(Button::Ok);
+        keys(&mut ui, "home up");
+        assert_eq!(ui.queue_selected().unwrap().job_id, "job-0");
+        keys(&mut ui, "end down");
+        assert_eq!(ui.queue_selected().unwrap().job_id, "job-1");
+        ui.queue_completion = None;
+        ui.queue_sync_dialog();
+        assert_eq!(ui.queue_selected().unwrap().child_id.as_deref(), Some("1"));
     }
 }
 

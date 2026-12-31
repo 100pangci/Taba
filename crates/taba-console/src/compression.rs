@@ -6,7 +6,7 @@ pub struct CreateFlags {
     #[arg(long,requires="delete_sources",conflicts_with_all=["export_preset","confirm_delete"],help=help_text("cli.delete_plan"))]
     pub(super) plan: bool,
     #[arg(long,conflicts_with="export_preset",help=help_text("cli.delete_sources"))]
-    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[cfg_attr(any(windows, target_os = "linux"), arg(conflicts_with = "background"))]
     pub(super) delete_sources: bool,
     #[arg(long,requires="delete_sources",help=help_text("cli.confirm_delete"))]
     pub(super) confirm_delete: Option<String>,
@@ -27,7 +27,7 @@ pub struct CreateFlags {
     #[arg(long,conflicts_with_all=["format","level","dict_size","volume_size","encrypt_names","recovery_percent","solid","cache_dir","algorithm","threads","recovery_volumes","include","exclude","sfx"],help=help_text("cli.preset"))]
     preset: Option<PathBuf>,
     #[arg(long,help=help_text("cli.export_preset"))]
-    #[cfg_attr(target_os = "linux", arg(conflicts_with = "background"))]
+    #[cfg_attr(any(windows, target_os = "linux"), arg(conflicts_with = "background"))]
     pub(super) export_preset: Option<PathBuf>,
 }
 

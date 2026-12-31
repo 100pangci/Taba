@@ -512,7 +512,7 @@ pub(crate) fn run_plans(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn job_id(value: &serde_json::Value) -> Option<String> {
     value
         .get("job_id")
@@ -538,7 +538,7 @@ impl Ui {
             Field::check("scan", "batch.scan", true),
             Field::check("recursive", "batch.recurse", false),
             policy,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             Field::check("background", "form.bg", false),
             Field::password("pass", "batch.common"),
         ];
