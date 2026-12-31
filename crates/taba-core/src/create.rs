@@ -1,7 +1,11 @@
+mod removal;
+pub use removal::CreationWithRemoval;
 mod matrix;
 pub use matrix::compression_matrix;
 mod preset;
 pub use preset::Preset;
+mod retire;
+pub use retire::*;
 
 use crate::{
     engine::{FileItem, Mode, Run},

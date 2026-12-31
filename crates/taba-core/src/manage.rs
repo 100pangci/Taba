@@ -940,6 +940,58 @@ impl Plan {
         }
     }
 
+    pub(crate) fn delete_disk_checked(
+        base: PathBuf,
+        entries: Vec<String>,
+        expected: &[(PathBuf, Stamp)],
+        c: &Control,
+    ) -> Result<Self> {
+        c.check()?;
+        let snapshot = DiskSource::snapshot(&base, &entries, c)?;
+        let mut expected_by_path = BTreeMap::new();
+        for (path, stamp) in expected {
+            if expected_by_path.insert(path, stamp).is_some() {
+                return Err(Error::msg(Code::Ambiguous, "transfer.overlap").at(path));
+            }
+        }
+        if snapshot.items.len() != expected_by_path.len()
+            || snapshot.items.iter().any(|item| {
+                expected_by_path
+                    .get(&item.path)
+                    .is_none_or(|expected| **expected != item.stamp)
+            })
+        {
+            let path = snapshot
+                .items
+                .iter()
+                .find(|item| {
+                    expected_by_path
+                        .get(&item.path)
+                        .is_none_or(|expected| **expected != item.stamp)
+                })
+                .map_or_else(|| base.clone(), |item| item.path.clone());
+            return Err(Error::msg(Code::Changed, "create.changed").at(path));
+        }
+        let paths = snapshot
+            .roots
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        Ok(Self {
+            kind: PlanKind::DiskDelete(snapshot),
+            paths,
+            conflicts: Vec::new(),
+            mismatch: None,
+        })
+    }
+
+    pub(crate) fn verify_disk_delete_snapshot(&self, c: &Control) -> Result<()> {
+        match &self.kind {
+            PlanKind::DiskDelete(source) => source.verify(c),
+            _ => Err(Error::msg(Code::Internal, "modify.changed")),
+        }
+    }
+
     pub fn paths(&self) -> &[String] {
         &self.paths
     }
@@ -965,6 +1017,23 @@ impl Plan {
         &self.conflicts
     }
 
+    pub(crate) fn commit_disk_delete(
+        &self,
+        c: &Control,
+        verify_output: impl FnOnce() -> Result<()>,
+    ) -> Result<Report> {
+        let PlanKind::DiskDelete(source) = &self.kind else {
+            return Err(Error::msg(Code::Internal, "modify.changed"));
+        };
+        source.verify(c)?;
+        verify_output()?;
+        c.commit()?;
+        let mut report = Report::default();
+        if let Err(error) = source.remove_selected(c, &mut report, true) {
+            return Err(attach_partial(error, report));
+        }
+        Ok(report)
+    }
     pub fn commit(&self, overwrite: bool, c: &Control) -> Result<Report> {
         c.check()?;
         match &self.kind {
@@ -1215,15 +1284,7 @@ impl Plan {
                     ..Default::default()
                 })
             }
-            PlanKind::DiskDelete(source) => {
-                source.verify(c)?;
-                c.commit()?;
-                let mut report = Report::default();
-                if let Err(error) = source.remove_selected(c, &mut report, true) {
-                    return Err(attach_partial(error, report));
-                }
-                Ok(report)
-            }
+            PlanKind::DiskDelete(_) => self.commit_disk_delete(c, || Ok(())),
             PlanKind::ArchiveRename {
                 archive,
                 change,
