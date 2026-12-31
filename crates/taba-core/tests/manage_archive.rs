@@ -968,3 +968,31 @@ fn same_archive_move_replays_the_verified_source_decoder_before_removal() {
     );
     assert!(current.entries.iter().any(|e| e.path == "target/keep.txt"));
 }
+
+#[test]
+fn altered_display_mapping_cannot_authorize_deleting_a_different_record() {
+    for format in [Format::Zip, Format::Seven] {
+        let root = sandbox();
+        let (path, _) = build_tree(root.path(), format);
+        let before = fs::read(&path).unwrap();
+        let c = Control::default();
+        let mut archive = list(&path, None, &c).unwrap();
+        let entry = archive
+            .entries
+            .iter_mut()
+            .find(|e| e.path == "payload/keep.txt")
+            .unwrap();
+        entry.path = "payload/alias.txt".into();
+        let selection = Selection {
+            base: "payload".into(),
+            entries: vec!["alias.txt".into()],
+        };
+        let loaded = list(&path, None, &c).unwrap();
+        for opened in [&archive, &loaded] {
+            let result = ArchiveChange::remove(&archive, &selection, &c)
+                .and_then(|change| change.commit(opened, &c));
+            assert_eq!(result.unwrap_err().code, Code::Changed);
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+}

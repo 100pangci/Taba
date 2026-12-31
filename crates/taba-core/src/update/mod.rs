@@ -43,6 +43,7 @@ pub struct UpdatePlan {
     stamp: Stamp,
     directory_id: u128,
     digest: [u8; 32],
+    mapping: [u8; 32],
     chain: Vec<Member>,
     encodings: Vec<String>,
     changes: Vec<Change>,
@@ -50,6 +51,26 @@ pub struct UpdatePlan {
     merged_dirs: Vec<FileItem>,
     targets: Vec<UpdateTarget>,
     required: u64,
+}
+
+// The outer digest binds archive bytes. Also bind the precise decoded
+// mapping used by the caller to select those bytes at preview time. The
+// reopened working copy is independently checked against the commit view.
+fn member_mapping(archive: &Archive, c: &Control) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut mapping = Sha256::new();
+    for (position, entry) in archive.entries.iter().enumerate() {
+        if position.is_multiple_of(256) {
+            c.check()?;
+        }
+        mapping.update(entry.index.to_le_bytes());
+        mapping.update([u8::from(entry.dir()), u8::from(entry.link)]);
+        for name in [&entry.path, &entry.raw_path] {
+            mapping.update((name.len() as u64).to_le_bytes());
+            mapping.update(name.as_bytes());
+        }
+    }
+    Ok(mapping.finalize().into())
 }
 
 fn changed(path: &Path) -> Error {
@@ -320,6 +341,20 @@ impl UpdatePlan {
         if changes.is_empty() {
             return Err(Error::option("update.empty"));
         }
+        Self::prepare(a, changes, merged_dirs, None, c)
+    }
+
+    fn new_manage(a: &Archive, manage: Manage, c: &Control) -> Result<Self> {
+        Self::prepare(a, Vec::new(), Vec::new(), Some(manage), c)
+    }
+
+    fn prepare(
+        a: &Archive,
+        changes: Vec<Change>,
+        merged_dirs: Vec<FileItem>,
+        manage: Option<Manage>,
+        c: &Control,
+    ) -> Result<Self> {
         let targets = changes
             .iter()
             .map(|ch| UpdateTarget {
@@ -339,8 +374,9 @@ impl UpdatePlan {
             chain: a.chain.clone(),
             encodings: a.encoding_chain(),
             digest,
+            mapping: member_mapping(a, c)?,
             changes,
-            manage: None,
+            manage,
             merged_dirs,
             targets,
             required,
@@ -349,26 +385,6 @@ impl UpdatePlan {
         Ok(plan)
     }
 
-    fn new_manage(a: &Archive, manage: Manage, c: &Control) -> Result<Self> {
-        c.begin("stage.original", None)?;
-        let digest = source_digest(&a.path, &a.stamps[0], c)?;
-        let required = verify::space(a, &[], c)?;
-        let plan = Self {
-            source: a.path.clone(),
-            stamp: a.stamps[0].clone(),
-            directory_id: a.directory_id,
-            chain: a.chain.clone(),
-            encodings: a.encoding_chain(),
-            digest,
-            changes: Vec::new(),
-            manage: Some(manage),
-            merged_dirs: Vec::new(),
-            targets: Vec::new(),
-            required,
-        };
-        plan.check(a, c)?;
-        Ok(plan)
-    }
     pub fn targets(&self) -> &[UpdateTarget] {
         &self.targets
     }
@@ -391,6 +407,7 @@ impl UpdatePlan {
             || a.encoding_chain() != self.encodings
             || a.directory_id != self.directory_id
             || a.stamps.first() != Some(&self.stamp)
+            || member_mapping(a, c)? != self.mapping
         {
             return Err(changed(&self.source));
         }
