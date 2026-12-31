@@ -1578,5 +1578,6 @@
   "service.receipt": "提交回执未能核实。请先在 F8 或 jobs list 中查找请求号 {id}，核对目标后再决定是否重试。",
   "queue.review": "待核对路径",
   "queue.verification": "本次恢复已核实 {checked} 项，未定位 {missing} 项。",
-  "queue.damaged_log": "交付清单缺失或不完整。请核对整个目标目录。"
+  "queue.damaged_log": "交付清单缺失或不完整。请核对整个目标目录。",
+  "queue.select_pending_child": "请先选择等待答复的子项"
 }

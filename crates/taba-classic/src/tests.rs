@@ -3012,6 +3012,60 @@ fn stress_randomized_delete_cancel_keeps_the_archive_consistent() {
 }
 
 #[test]
+fn task_answers_distinguish_the_job_from_a_stale_or_live_child_request() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        for (state, key, stale) in [
+            ("password", "p", "queue.password_stale"),
+            ("conflict", "v", "queue.conflict_stale"),
+        ] {
+            let mut ui = run(temp.path(), terminal);
+            ui.queue_manager_open = true;
+            ui.push(Dialog::named(
+                Sheet::Tasks,
+                "queue.manager",
+                &[Button::Details, Button::Ok],
+            ));
+            ui.queue_jobs.push(queue_ui::QueueJob {
+                job_id: "a".repeat(32),
+                status: state.into(),
+                request_id: Some("job-token".into()),
+                children: vec![queue_ui::QueueChild {
+                    id: "1".into(),
+                    source: "driver.zip".into(),
+                    status: state.into(),
+                    request_id: Some("child-token".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            ui.queue_sync_dialog();
+            keys(&mut ui, key);
+            assert_eq!(ui.dialogs.len(), 1);
+            assert_eq!(ui.message, "请先选择等待答复的子项");
+            assert!(ui.queue_selected().unwrap().child_id.is_none());
+            keys(&mut ui, "down");
+            ui.queue_jobs[0].children[0].request_id = None;
+            ui.queue_sync_dialog();
+            keys(&mut ui, key);
+            assert_eq!(ui.dialogs.len(), 1);
+            assert_eq!(ui.message, ui.language().text(stale));
+            ui.queue_jobs[0].children[0].request_id = Some("renewed".into());
+            ui.queue_sync_dialog();
+            keys(&mut ui, key);
+            assert_eq!(ui.dialogs.len(), 2);
+            match &ui.dialogs[1].sheet {
+                Sheet::QueuePassword { request, .. } if key == "p" => {
+                    assert_eq!(request, "renewed")
+                }
+                Sheet::QueueResolve { request, .. } if key == "v" => assert_eq!(request, "renewed"),
+                _ => panic!("wrong prompt for {state}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn queue_pause_applies_to_active_rows_and_survives_translating_details() {
     let temp = sandbox();
     for terminal in [true, false] {

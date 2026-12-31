@@ -1578,5 +1578,6 @@
   "service.receipt": "Could not verify the submission. Look up request {id} in F8 or jobs list and check the output before retrying.",
   "queue.review": "Path to review",
   "queue.verification": "This recovery verified {checked} items and could not locate {missing}.",
-  "queue.damaged_log": "The delivery log is missing or incomplete. Check the entire destination."
+  "queue.damaged_log": "The delivery log is missing or incomplete. Check the entire destination.",
+  "queue.select_pending_child": "Select a child item awaiting a response first."
 }

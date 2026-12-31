@@ -1608,10 +1608,12 @@ impl Ui {
                 if row.status != "password" {
                     return Err(Error::option("queue.no_password"));
                 }
+                let child = row
+                    .child_id
+                    .ok_or_else(|| Error::option("queue.select_pending_child"))?;
                 let request = row
                     .request_id
                     .ok_or_else(|| Error::option("queue.password_stale"))?;
-                let child = row.child_id.unwrap_or_default();
                 let mut d = Dialog::new(
                     Sheet::QueuePassword {
                         job: row.job_id.clone(),
@@ -1644,10 +1646,12 @@ impl Ui {
                 if row.status != "conflict" {
                     return Err(Error::option("queue.no_conflict"));
                 }
+                let child = row
+                    .child_id
+                    .ok_or_else(|| Error::option("queue.select_pending_child"))?;
                 let request = row
                     .request_id
                     .ok_or_else(|| Error::option("queue.conflict_stale"))?;
-                let child = row.child_id.clone().unwrap_or_default();
                 let collision = self
                     .queue_jobs
                     .iter()

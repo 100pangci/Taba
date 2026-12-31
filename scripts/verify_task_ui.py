@@ -232,6 +232,10 @@ def run(exe, out, app=None):
             assert dest.read_bytes() == b"old-driver"
             with terminal(runner, out, counts) as term:
                 term.wait_for(job[:8])
+                term.wait_for("等待处理冲突")
+                term.key("v")
+                term.wait_for("请先选择等待答复的子项", absent="冲突请求已过期")
+                assert runner.show(job)["children"][0]["request_id"] == request
                 term.key("down", "v")
                 term.wait_for("后台任务冲突")
                 term.wait_for("driver.inf")
