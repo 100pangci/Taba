@@ -36,7 +36,7 @@ if strict:
     shared=re.findall(r'^    (\w+),\d,"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
     import runpy
     phase30=runpy.run_path(str(repo/'scripts/routes30.py'))
-    if len(phase30['BASELINE'])!=36 or len(shared)!=43 or set(shared)!=phase30['REQUIRED'] or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
+    commands=phase30['audit_registry'](shared,commands)
     requirements[8]+=' 重复来源去重 输出目录不重扫'
     flows.update({1:[1,101,102],2:[3,201,202],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8,302,303],10:[10],11:[4,11,111],12:[4,12,301],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
 rows=[]
@@ -103,7 +103,7 @@ routes=('gui-mouse','gui-keys','tui-mouse','tui-keys') if kind=='full' else ('tu
 for package in [kind]:
     manifest=root/f'{package}-files.json'
     if not manifest.exists():
-        if strict:print(package,'01-16 缺少发行清单',file=sys.stderr)
+        if strict:sys.exit(f'{package} 01-16 缺少发行清单')
         continue
     release=read(manifest)
     if strict:
@@ -573,6 +573,7 @@ states=['通过','部分通过','失败','未测试','确实不适用']
 table('统计',[(status,[str(summary[col].get(status,0)) for col in summary]) for status in states])
 table('验收项',[(f'{i:02} {label}',[r['status'] for r in rows if r['id']==i]) for i,label in enumerate(requirements,1)])
 if strict:
+    lines.extend(['共享命令表仅复验原有 43 项。以下导航与管理命令在独立矩阵中验收，不计入本表通过数。', ', '.join(sorted(phase30['NAVIGATION'])), ''])
     table('3.0-C 新增专项',[(title,['通过' if supplement[col][str(flow)] else '缺证' for col in summary]) for flow,title in phase30['SUPPLEMENT'].items()])
 table('共享命令独立复验',[(k,v.values()) for k,v in appendix.items()])
 (root/'matrix.md').write_text('\n'.join(lines))

@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +106,10 @@ def check():
         check_legacy_labels(labels, catalog)
     commands = re.findall(r'^    (\w+),\d,"', (CLASSIC / "src/command.rs").read_text(encoding="utf8"), re.M)
     assert {"cmd." + cmd for cmd in commands} == {k for k in labels if k.startswith("cmd.")}
+    routes = runpy.run_path(str(ROOT / "scripts/routes30.py"))
+    documented = re.findall(r'^\| `([A-Za-z0-9_]+)` \|',
+                            (ROOT / "docs/parity.md").read_text(encoding="utf8"), re.M)
+    routes['audit_registry'](commands, documented)
     for path in (ROOT / "crates").glob("taba-*/src/**/*.rs"):
         rust = path.read_text(encoding="utf8")
         refs = re.findall(r'(?:\.(?:text|format)|Message::new|Argument::Text)\(\s*"([\w.]+)"', rust)
