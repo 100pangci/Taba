@@ -185,8 +185,20 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// Issued only after comparing the published archive with the validated
+/// candidate. These private, in-process receipts never enter JSON or history.
+#[derive(Clone, Debug)]
+pub struct ArchivePublication {
+    pub(crate) path: PathBuf,
+    pub(crate) before: crate::Stamp,
+    pub(crate) version: crate::Stamp,
+    pub(crate) digest: [u8; 32],
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub publications: Vec<ArchivePublication>,
     #[serde(skip_serializing_if = "is_zero")]
     pub warnings: u64,
     pub completed: Vec<String>,

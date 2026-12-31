@@ -28,14 +28,64 @@ fn key(copy: &Copy) -> Result<[u8; 32]> {
     Ok(Sha256::digest(encoded(&copy.record)?).into())
 }
 
-// A document inside a replaced container, or a container of the edited
-// document, is not an independent sibling. Compare whole member paths.
-fn independent(a: &Record, b: &Record) -> bool {
-    a.chain
-        .iter()
-        .chain([&a.member])
-        .zip(b.chain.iter().chain([&b.member]))
-        .any(|(x, y)| x.path != y.path)
+impl Record {
+    pub(super) fn codec(&self, layer: usize) -> &str {
+        self.encodings.get(layer).map_or("auto", String::as_str)
+    }
+    fn members(&self) -> impl Iterator<Item = &Member> {
+        self.chain.iter().chain([&self.member])
+    }
+}
+
+fn layers(leaf: &Archive) -> Vec<&Archive> {
+    let mut chain = std::iter::successors(Some(leaf), |a| a.parent.as_deref()).collect::<Vec<_>>();
+    chain.reverse();
+    chain
+}
+
+// Both records refer to the same verified outer version. A ZIP ordinal
+// identifies one raw central/local record in that version, across all
+// decoders. zip::build preserves the ordinal and verify::contents enforces
+// that invariant. Never compare ordinals *below* the first different entry.
+// For 7z the SDK can reorder streams, but there is only one name view and
+// verified replacements preserve unique full names and raw UTF-16 names.
+fn independent(writer: &Record, other: &Record, parents: &[&Archive], advanced: bool) -> bool {
+    for (depth, (left, right)) in writer.members().zip(other.members()).enumerate() {
+        let layer = parents[depth];
+        let codec = other.codec(depth);
+        let index = match layer.format {
+            Format::Zip => {
+                let Some(entry) = layer.entries.get(right.index as usize) else {
+                    return false;
+                };
+                if entry.dir()
+                    || entry.link
+                    || entry.index != right.index
+                    || (codec == layer.zip_encoding() && entry.path != right.path)
+                {
+                    return false;
+                }
+                // With another decoder, resolve must replay it and prove
+                // this exact ordinal before the proof can authorize a write.
+                right.index
+            }
+            Format::Seven if codec == "auto" => {
+                let Some(entry) = layer.entries.iter().find(|e| e.path == right.path) else {
+                    return false;
+                };
+                if !advanced && entry.index != right.index {
+                    return false;
+                }
+                entry.index
+            }
+            _ => return false,
+        };
+        if left.index != index {
+            return true;
+        }
+    }
+    // Same raw member, or a document and its enclosing container.
+    false
 }
 
 impl Continuity {
@@ -106,8 +156,11 @@ impl Continuity {
             return Err(changed());
         }
         let e = a.member(&r.member.path, c)?;
-        if proof.is_none() && (a.chain != r.chain || e.index != r.member.index) {
-            return Err(changed());
+        let indices = a.chain.iter().map(|m| m.index).chain([e.index]);
+        for ((layer, expected), actual) in layers(&a).into_iter().zip(r.members()).zip(indices) {
+            if (proof.is_none() || layer.format != Format::Seven) && actual != expected.index {
+                return Err(changed());
+            }
         }
         if proof.is_some() || verify {
             // Every intervening update verified retained bytes and metadata
@@ -136,10 +189,11 @@ impl Continuity {
         &self,
         snapshot: &Snapshot,
         writer: &Record,
-        version: &Stamp,
-        digest: [u8; 32],
+        before: &Archive,
+        (version, digest): (&Stamp, [u8; 32]),
         c: &Control,
     ) -> Result<()> {
+        let parents = layers(before);
         let mut next = vec![Proof {
             saved: Some(snapshot.digest),
             manifest: key(&snapshot.copy)?,
@@ -155,10 +209,9 @@ impl Continuity {
                 prior.map_or((&r.original, r.archive_hash), |p| (&p.version, p.digest));
             let (target, sum) = if r.source == writer.source {
                 if r.read_only
-                    || r.encodings != writer.encodings
                     || *old != writer.original
                     || hash != writer.archive_hash
-                    || !independent(writer, r)
+                    || !independent(writer, r, &parents, prior.is_some())
                 {
                     continue;
                 }

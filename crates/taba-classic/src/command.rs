@@ -1,10 +1,11 @@
 use crate::*;
-pub const MENUS: [&str; 5] = [
+pub const MENUS: [&str; 6] = [
     "menu.file",
     "menu.commands",
     "menu.tools",
     "menu.options",
     "menu.help",
+    "menu.tabs",
 ];
 macro_rules! commands {
     ($($id:ident,$menu:literal,$shortcut:literal,[$($key:literal),*];)*)=>{
@@ -66,6 +67,24 @@ commands! {
     CycleLanguage,3,"F12",["f12"];
     Help,4,"F1",["f1"];
     About,4,"",[];
+    NewTab,5,"Ctrl+T",["ctrl-t"];
+    DuplicateTab,5,"Alt+Y",["alt-y"];
+    CloseTab,5,"Ctrl+W",["ctrl-w"];
+    ReopenTab,5,"Ctrl+Shift+T / Alt+R",["ctrl-shift-t","alt-r"];
+    PrevTab,5,"Ctrl+Shift+Tab / Alt+P",["ctrl-shift-tab","alt-p"];
+    NextTab,5,"Ctrl+Tab / Alt+N",["ctrl-tab","alt-n"];
+    TabLeft,5,"Ctrl+Shift+←",["ctrl-shift-left"];
+    TabRight,5,"Ctrl+Shift+→",["ctrl-shift-right"];
+    DetachTab,5,"Ctrl+Shift+N",["ctrl-shift-n"];
+    Tree,5,"Alt+D",["alt-d"];
+    Favorite,5,"Ctrl+D",["ctrl-d"];
+    Favorites,5,"Alt+B",["alt-b"];
+    SaveSession,5,"Ctrl+Shift+S",["ctrl-shift-s"];
+    RestoreSession,5,"Alt+U",["alt-u"];
+    Rename,1,"Ctrl+R",["ctrl-r"];
+    CutFiles,1,"Ctrl+X",["ctrl-x"];
+    CopyToTab,1,"Alt+K",["alt-k"];
+    MoveToTab,1,"Alt+M",["alt-m"];
 }
 impl Cmd {
     /// The chord the interface shows. A function key wins because it works on
@@ -169,7 +188,11 @@ impl Ui {
             Menu::Main(n) => COMMANDS
                 .iter()
                 .copied()
-                .filter(|&cmd| cmd.menu() == n && (self.terminal || cmd != Mouse))
+                .filter(|&cmd| {
+                    cmd.menu() == n
+                        && (self.terminal || cmd != Mouse)
+                        && (!self.terminal || cmd != DetachTab)
+                })
                 .collect(),
             Menu::Context => [
                 Enter,
@@ -302,6 +325,9 @@ impl Ui {
         let archive = b.archive().is_some();
         let package = archive || b.package_row().is_some();
         let empty = b.row().is_none();
+        if let Some(reason) = self.tab_reason(cmd) {
+            return Some(self.language().text(reason).into());
+        }
         if (cmd == Delete
             || cmd == Extract
                 && empty
@@ -326,9 +352,18 @@ impl Ui {
                     | Append
                     | CopyFiles
                     | PasteFiles
+                    | CutFiles
+                    | Rename
+                    | CopyToTab
+                    | MoveToTab
             )
         {
             return Some(self.language().text("error.busy").into());
+        }
+        if self.manages_command(cmd) {
+            return self
+                .manage_reason(cmd)
+                .map(|key| self.language().text(key).into());
         }
         match cmd {
             Salvage

@@ -344,6 +344,7 @@ impl Field {
     }
 }
 pub enum Sheet {
+    Management(Arc<management::DialogState>),
     CopyRange(u64, u64),
     CopyConfirm(u64, u64, Arc<std::collections::HashSet<String>>),
     TransferExit,

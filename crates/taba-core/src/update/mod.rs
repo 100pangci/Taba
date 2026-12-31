@@ -15,6 +15,9 @@ mod verify;
 pub(crate) use verify::permissions;
 #[cfg(target_os = "linux")]
 pub(crate) use verify::{check_permissions, preserve_mode};
+mod manage;
+pub use manage::ArchiveChange;
+use manage::Manage;
 mod zip;
 pub use zip::ZIP_ENCODINGS;
 pub(crate) use zip::recover_names;
@@ -40,12 +43,34 @@ pub struct UpdatePlan {
     stamp: Stamp,
     directory_id: u128,
     digest: [u8; 32],
+    mapping: [u8; 32],
     chain: Vec<Member>,
     encodings: Vec<String>,
     changes: Vec<Change>,
+    manage: Option<Manage>,
     merged_dirs: Vec<FileItem>,
     targets: Vec<UpdateTarget>,
     required: u64,
+}
+
+// The outer digest binds archive bytes. Also bind the precise decoded
+// mapping used by the caller to select those bytes at preview time. The
+// reopened working copy is independently checked against the commit view.
+fn member_mapping(archive: &Archive, c: &Control) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut mapping = Sha256::new();
+    for (position, entry) in archive.entries.iter().enumerate() {
+        if position.is_multiple_of(256) {
+            c.check()?;
+        }
+        mapping.update(entry.index.to_le_bytes());
+        mapping.update([u8::from(entry.dir()), u8::from(entry.link)]);
+        for name in [&entry.path, &entry.raw_path] {
+            mapping.update((name.len() as u64).to_le_bytes());
+            mapping.update(name.as_bytes());
+        }
+    }
+    Ok(mapping.finalize().into())
 }
 
 fn changed(path: &Path) -> Error {
@@ -316,6 +341,20 @@ impl UpdatePlan {
         if changes.is_empty() {
             return Err(Error::option("update.empty"));
         }
+        Self::prepare(a, changes, merged_dirs, None, c)
+    }
+
+    fn new_manage(a: &Archive, manage: Manage, c: &Control) -> Result<Self> {
+        Self::prepare(a, Vec::new(), Vec::new(), Some(manage), c)
+    }
+
+    fn prepare(
+        a: &Archive,
+        changes: Vec<Change>,
+        merged_dirs: Vec<FileItem>,
+        manage: Option<Manage>,
+        c: &Control,
+    ) -> Result<Self> {
         let targets = changes
             .iter()
             .map(|ch| UpdateTarget {
@@ -335,7 +374,9 @@ impl UpdatePlan {
             chain: a.chain.clone(),
             encodings: a.encoding_chain(),
             digest,
+            mapping: member_mapping(a, c)?,
             changes,
+            manage,
             merged_dirs,
             targets,
             required,
@@ -343,6 +384,7 @@ impl UpdatePlan {
         plan.check(a, c)?;
         Ok(plan)
     }
+
     pub fn targets(&self) -> &[UpdateTarget] {
         &self.targets
     }
@@ -365,6 +407,7 @@ impl UpdatePlan {
             || a.encoding_chain() != self.encodings
             || a.directory_id != self.directory_id
             || a.stamps.first() != Some(&self.stamp)
+            || member_mapping(a, c)? != self.mapping
         {
             return Err(changed(&self.source));
         }
@@ -412,9 +455,10 @@ impl UpdatePlan {
             let mut current = a;
             let mut next;
             let mut changes = self.changes.as_slice();
+            let mut manage = self.manage.as_ref();
             let (candidate, expected) = loop {
                 c.check()?;
-                let (new, updated) = build_layer(tmp, current, changes, c)?;
+                let (new, updated) = build_layer(tmp, current, changes, manage.take(), c)?;
                 if let Some(parent) = &current.parent {
                     let instance = current.chain.last().ok_or_else(|| changed(source))?;
                     let entry = parent.member(&instance.path, c)?;
@@ -456,9 +500,16 @@ impl UpdatePlan {
                 return Err(error);
             }
             drop(original);
-            let report = Report {
-                completed: self.targets.iter().map(|t| t.path.clone()).collect(),
-                ..Report::default()
+            let mut report = match &self.manage {
+                Some(manage) => Report {
+                    completed: manage.paths.clone(),
+                    renamed: manage.renamed.clone(),
+                    ..Report::default()
+                },
+                None => Report {
+                    completed: self.targets.iter().map(|t| t.path.clone()).collect(),
+                    ..Report::default()
+                },
             };
             // Verify the published name as well as the candidate. If another
             // program wins a subsequent race, preserve both the old backup and
@@ -471,6 +522,12 @@ impl UpdatePlan {
                 {
                     return Err(changed(source));
                 }
+                report.publications.push(ArchivePublication {
+                    path: source.clone(),
+                    before: self.stamp.clone(),
+                    version: published.stamps[0].clone(),
+                    digest: wanted,
+                });
                 record(&published.stamps[0], Some(wanted));
                 Ok(())
             })();
@@ -489,6 +546,7 @@ fn build_layer(
     tmp: &Stage,
     a: &Archive,
     changes: &[Change],
+    manage: Option<&Manage>,
     c: &Control,
 ) -> Result<(PathBuf, Archive)> {
     let suffix = a.format.extension();
@@ -504,9 +562,11 @@ fn build_layer(
     }
     test(&cloned, None, c)?;
     c.begin("update.build", None)?;
-    match a.format {
-        Format::Zip => zip::build(tmp, &cloned, changes, &new, c)?,
-        Format::Seven => seven(tmp, &cloned, changes, &new, c)?,
+    match (a.format, manage) {
+        (Format::Zip, None) => zip::build(tmp, &cloned, changes, &new, c)?,
+        (Format::Seven, None) => seven(tmp, &cloned, changes, &new, c)?,
+        (Format::Zip, Some(plan)) => zip::manage(tmp, &cloned, plan, &new, c)?,
+        (Format::Seven, Some(plan)) => seven_managed(tmp, &cloned, plan, &new, c)?,
         _ => return Err(Error::msg(Code::ReadOnly, "update.format")),
     }
     #[cfg(target_os = "linux")]
@@ -516,7 +576,11 @@ fn build_layer(
     tmp.seal(&new)?;
     let updated = list(&new, None, c)?.decoded(a.zip_encoding(), c)?;
     test(&updated, None, c)?;
-    verify::contents(&cloned, &updated, changes, tmp.path(), c)?;
+    if let Some(plan) = manage {
+        verify::managed_contents(&cloned, &updated, plan, tmp.path(), c)?;
+    } else {
+        verify::contents(&cloned, &updated, changes, tmp.path(), c)?;
+    }
     Ok((new, updated))
 }
 
@@ -559,6 +623,40 @@ fn seven(tmp: &Stage, a: &Archive, changes: &[Change], out: &Path, c: &Control) 
             format: Format::Seven,
             ..CreateOptions::default()
         }),
+    }
+    .execute(c)?;
+    Ok(())
+}
+
+fn seven_managed(tmp: &Stage, a: &Archive, manage: &Manage, out: &Path, c: &Control) -> Result<()> {
+    if manage.names.len() != a.entries.len() {
+        return Err(Error::msg(Code::Internal, "update.verify"));
+    }
+    let mut files = Vec::with_capacity(a.entries.len());
+    for (entry, name) in a.entries.iter().zip(&manage.names) {
+        c.check()?;
+        let Some(path) = name else {
+            continue;
+        };
+        files.push(FileItem {
+            path: path.clone(),
+            size: entry.size.unwrap_or(0),
+            dir: entry.dir(),
+            index: entry.index,
+            ..FileItem::default()
+        });
+    }
+    Run {
+        mode: Mode::Retain,
+        format: a.format,
+        parts: &a.parts,
+        stamps: &a.stamps,
+        items: &files,
+        test_entries: &[],
+        output: Some(out),
+        stage: Some(tmp),
+        password: None,
+        settings: None,
     }
     .execute(c)?;
     Ok(())

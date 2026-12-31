@@ -52,7 +52,7 @@ def delayed_calls(log):
 
 
 class Desktop:
-    def __init__(self, exe, out, backend, *, xvfb_root=None, rime=False):
+    def __init__(self, exe, out, backend, *, xvfb_root=None, rime=False, capture_root=None):
         self.rime = rime
         self.xvfb = xvfb_root is not None
         if self.xvfb:
@@ -66,6 +66,12 @@ class Desktop:
             assert Path(os.environ['WAYLAND_DISPLAY']) == parent / 'run/taba-virtual'
             assert not os.getenv('DISPLAY') and not os.getenv('WAYLAND_SOCKET')
             assert backend in ('wayland', 'x11', 'xwayland', 'xwayland-native', 'native-xwayland')
+            if capture_root is not None:
+                # Use the same private path length as the Xvfb capture job.
+                # Wrapped fields must keep their layout and redaction bounds.
+                parent = Path(capture_root).resolve(strict=True)
+                assert backend == 'x11' and parent.parent == Path('/tmp')
+                assert parent.name.startswith('taba-display-') and not any(parent.iterdir())
         os.umask(0o077)
         self.exe = Path(exe).resolve(strict=True)
         self.out = Path(out).resolve()

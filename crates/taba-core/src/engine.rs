@@ -134,7 +134,7 @@ pub fn backend_path() -> PathBuf {
         return PathBuf::new();
     };
     // Cargo 1.100 的测试程序在 build/<crate>/<hash>/out；只允许当前构建树的固定位置。
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[cfg(all(any(windows, target_os = "linux"), debug_assertions))]
     if let Some(root) = Path::new(env!("OUT_DIR")).ancestors().nth(4)
         && dir.starts_with(root.join("build"))
         && dir.ends_with("out")

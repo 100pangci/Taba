@@ -5,6 +5,8 @@ use std::{mem::discriminant, path::PathBuf, thread::JoinHandle};
 #[derive(PartialEq, Eq)]
 pub(super) enum ReadKind {
     List(PathBuf),
+    Completion,
+    Tree,
     Size,
     Picker,
     Engine,

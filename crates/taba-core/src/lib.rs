@@ -4,6 +4,7 @@ pub use compound::with_archive_cleanup;
 mod delivery;
 pub mod edit;
 mod engine;
+pub mod manage;
 mod model;
 mod paths;
 mod rar_group;

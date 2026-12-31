@@ -229,6 +229,25 @@ Delete Find Info Locate Actions Repair Tasks Select All Clear Invert Anchor Rang
 Filter Unfilter Settings Layout Reset Mouse CycleTheme CycleLanguage Help About
 """.split())
 REQUIRED = BASELINE | set(COMMANDS) | {'Salvage'}
+
+# Keep the original independent evidence table intact. New workflows have their
+# own inventory. They cannot substitute for a missing command in either group.
+NAVIGATION = frozenset("""
+NewTab DuplicateTab CloseTab ReopenTab PrevTab NextTab TabLeft TabRight DetachTab
+Tree Favorite Favorites SaveSession RestoreSession Rename CutFiles CopyToTab MoveToTab
+""".split())
+
+
+def audit_registry(shared, documented):
+    assert len(BASELINE) == 36 and len(REQUIRED) == 43
+    assert len(NAVIGATION) == 18 and not REQUIRED.intersection(NAVIGATION)
+    expected = REQUIRED | NAVIGATION
+    for source, commands in [('Rust', shared), ('parity.md', documented)]:
+        if len(commands) != len(expected) or set(commands) != expected:
+            raise ValueError(f'{source} 命令定义重复或不同 {sorted(set(commands) ^ expected)}')
+    return [cmd for cmd in documented if cmd in REQUIRED]
+
+
 SUPPLEMENT = {301: '嵌套追加与文件传输', 302: '部分抢救', 303: '多缺卷重建'}
 
 

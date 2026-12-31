@@ -87,7 +87,9 @@ pub fn handle(ui: &mut Ui, scene: &Scene, e: Event) {
                 K::Menu => "menu".into(),
                 _ => return,
             };
-            let prefix = if c {
+            let prefix = if c && (shift || k.code == K::BackTab) {
+                "ctrl-shift-"
+            } else if c {
                 "ctrl-"
             } else if a {
                 "alt-"

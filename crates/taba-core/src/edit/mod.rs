@@ -375,12 +375,11 @@ impl Copy {
     }
     fn reopen(&self, c: &Control) -> Result<Archive> {
         let r = &self.record;
-        let codec = |i: usize| r.encodings.get(i).map_or("auto", String::as_str);
-        let mut archive = list(&r.source, None, c)?.decoded(codec(0), c)?;
+        let mut archive = list(&r.source, None, c)?.decoded(r.codec(0), c)?;
         for (i, member) in r.chain.iter().enumerate() {
             archive = std::sync::Arc::new(archive)
                 .enter(&member.path, None, c)?
-                .decoded(codec(i + 1), c)?;
+                .decoded(r.codec(i + 1), c)?;
         }
         Ok(archive)
     }
@@ -548,7 +547,7 @@ impl Snapshot {
                 return Err(changed());
             }
             let e = updated.member(&copy.record.member.path, c)?;
-            history.advance(self, &copy.record, &version, digest, c)?;
+            history.advance(self, &copy.record, &a, (&version, digest), c)?;
             copy.record.member.index = e.index;
             copy.record.chain = updated.chain;
             copy.record.original = version;

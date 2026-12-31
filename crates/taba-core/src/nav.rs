@@ -1,16 +1,22 @@
 //! Read-only catalogs and the current visible selection. Index 0 is always "..".
 use crate::*;
+mod completion;
+mod query;
+pub use completion::{
+    ADDRESS_COMPLETION_LIMIT, TREE_CHILDREN_LIMIT, complete_address, tree_children,
+};
+use query::{QueryMatcher, prefix_upper_bound, range_min, sort_index};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Place {
     pub source: PathBuf,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<String>,
     pub base: String,
 }
@@ -186,6 +192,64 @@ struct DiskIdentity {
     #[cfg(target_os = "linux")]
     unix: (u64, u64, i64, i64),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskRoot(u128);
+impl DiskRoot {
+    #[cfg(unix)]
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self((u128::from(metadata.dev()) << 64) | u128::from(metadata.ino()))
+    }
+
+    // A remote metadata request can outlive the tab that submitted it.
+    // Observe cancellation before issuing another request on the same mount.
+    fn probe(path: &Path, c: &Control) -> Result<Option<Self>> {
+        let metadata = fs::metadata(path);
+        c.check()?;
+        let metadata = metadata.map_err(|e| Error::io(e, path))?;
+        if !metadata.is_dir() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        return Ok(Some(Self::from_metadata(&metadata)));
+        #[cfg(not(unix))]
+        Self::read(path).map(Some)
+    }
+
+    fn read(path: &Path) -> Result<Self> {
+        // This is the read-only navigation target. Opening a symlink for
+        // browsing does not let it bypass the writer's no-follow guards.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+            };
+            let dir = fs::File::options()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .map_err(|e| Error::io(e, path))?;
+            if !dir.metadata().map_err(|e| Error::io(e, path))?.is_dir() {
+                return Err(Error::msg(Code::NotFound, "paths.folder").at(path));
+            }
+            crate::paths::file_identity(&dir, path).map(Self)
+        }
+        #[cfg(not(windows))]
+        {
+            let metadata = fs::metadata(path).map_err(|e| Error::io(e, path))?;
+            if !metadata.is_dir() {
+                return Err(Error::msg(Code::NotFound, "paths.folder").at(path));
+            }
+            #[cfg(unix)]
+            {
+                Ok(Self::from_metadata(&metadata))
+            }
+            #[cfg(not(unix))]
+            Err(Error::msg(Code::Unsupported, "paths.platform").at(path))
+        }
+    }
+}
 impl From<&fs::Metadata> for DiskIdentity {
     fn from(m: &fs::Metadata) -> Self {
         Self {
@@ -211,15 +275,17 @@ pub struct Catalog {
     pub staging_notice: Option<Error>,
     children: HashMap<String, Vec<usize>>,
     disk_identities: Vec<Option<DiskIdentity>>,
+    disk_root: Option<DiskRoot>,
     pub delete_block: Option<&'static str>,
     pub update_block: Option<&'static str>,
 }
 impl Catalog {
     pub fn read(path: &Path, password: Option<&str>, c: &Control) -> Result<Arc<Self>> {
+        c.check()?;
         // Linux 目录枚举只使用系统原始路径；不经有损字符串重建路径。
         // 写入、归档条目及协议仍分别执行原有的路径检查。
         #[cfg(target_os = "linux")]
-        let path = if path.is_dir() && path.to_str().is_none() {
+        let path = if path.to_str().is_none() {
             std::path::absolute(path).map_err(|e| Error::io(e, path))?
         } else {
             normal(path)?
@@ -230,12 +296,14 @@ impl Catalog {
             source: path.clone(),
             ..Self::default()
         };
-        if path.is_dir() {
+        if let Some(root) = DiskRoot::probe(&path, c)? {
+            cat.disk_root = Some(root);
             c.begin("stage.dir", None)?;
             if Stage::marked(&path) {
                 cat.private_stage = true;
                 cat.staging_notice = Some(Error::msg(Code::Changed, "nav.notice"));
             }
+            c.check()?;
             for f in fs::read_dir(&path).map_err(|e| Error::io(e, &path))? {
                 c.check()?;
                 let f = f?;
@@ -287,7 +355,13 @@ impl Catalog {
                 }
                 cat.rows.push(r);
             }
+            c.check()?;
+            cat.check_disk_root()?;
         } else {
+            #[cfg(target_os = "linux")]
+            if path.to_str().is_none() {
+                return Err(Error::msg(Code::UnsafePath, "paths.unicode").at(&path));
+            }
             return Self::from_archive(Arc::new(list(&path, password, c)?), c);
         }
         cat.finish(c)
@@ -298,6 +372,7 @@ impl Catalog {
         password: Option<&str>,
         c: &Control,
     ) -> Result<Arc<Self>> {
+        c.check()?;
         if place.chain.len() >= MAX_LAYERS {
             return Err(Error::msg(Code::Limit, "nested.depth"));
         }
@@ -325,6 +400,8 @@ impl Catalog {
                 }
                 return Self::from_archive(common, c);
             } else if place.chain.is_empty() {
+                cat.check_disk_root()?;
+                c.check()?;
                 return Ok(cat);
             }
         }
@@ -335,6 +412,62 @@ impl Catalog {
             Arc::new(list_chain(&place.source, &place.chain, password, c)?),
             c,
         )
+    }
+    /// Navigate while replaying identity-bound ZIP decoding choices on the
+    /// worker. A changed package skips choices whose recorded stamps no
+    /// longer match, so old names never authorize a replacement package.
+    pub fn navigate_encoded(
+        place: &Place,
+        cached: Option<Arc<Self>>,
+        password: Option<&str>,
+        plan: &EncodingPlan,
+        c: &Control,
+    ) -> Result<Arc<Self>> {
+        c.check()?;
+        if place.chain.len() >= MAX_LAYERS {
+            return Err(Error::msg(Code::Limit, "nested.depth"));
+        }
+        for part in &place.chain {
+            if relative(part).ok().as_deref() != Some(part.as_str()) {
+                return Err(Error::msg(Code::UnsafePath, "paths.unsafe").at(part));
+            }
+        }
+        if !place.base.is_empty()
+            && relative(&place.base).ok().as_deref() != Some(place.base.as_str())
+        {
+            return Err(Error::msg(Code::UnsafePath, "paths.unsafe").at(&place.base));
+        }
+        if plan.layers.is_empty() {
+            return Self::navigate(place, cached, password, c);
+        }
+        if let Some(cat) = cached.as_ref().filter(|cat| cat.source == place.source) {
+            if cat.archive.is_some() && cached_plan_applied(cat, plan) {
+                return Self::navigate(place, Some(cat.clone()), password, c);
+            }
+            if cat.archive.is_none() && place.chain.is_empty() {
+                cat.check_disk_root()?;
+                c.check()?;
+                return Ok(cat.clone());
+            }
+        }
+        let source = normal(&place.source)?;
+        let directory = source.is_dir();
+        c.check()?;
+        if directory {
+            return if place.chain.is_empty() {
+                Self::read(&source, password, c)
+            } else {
+                Err(Error::option("nav.location"))
+            };
+        }
+        let mut archive = Arc::new(crate::list(&source, password, c)?);
+        archive = apply_encoding_plan(archive, plan, &[], c)?;
+        for (index, part) in place.chain.iter().enumerate() {
+            let part = relative(part)?;
+            archive = Arc::new(archive.enter(&part, password, c)?);
+            archive = apply_encoding_plan(archive, plan, &place.chain[..=index], c)?;
+        }
+        Self::from_archive(archive, c)
     }
     pub fn from_archive(a: Arc<Archive>, c: &Control) -> Result<Arc<Self>> {
         let mut cat = Self {
@@ -421,6 +554,12 @@ impl Catalog {
             loc.filter = None;
         }
     }
+    fn check_disk_root(&self) -> Result<()> {
+        if self.disk_root != Some(DiskRoot::read(&self.source)?) {
+            return Err(Error::msg(Code::Changed, "paths.identity").at(&self.source));
+        }
+        Ok(())
+    }
     pub fn disk_dir(&self) -> &Path {
         if self.archive.is_some() {
             self.source.parent().unwrap_or(&self.source)
@@ -429,12 +568,91 @@ impl Catalog {
         }
     }
 }
-#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
+fn validate_place(place: &Place) -> Result<()> {
+    if place.source.as_os_str().is_empty() {
+        return Err(Error::option("nav.location"));
+    }
+    if place.chain.len() >= MAX_LAYERS {
+        return Err(Error::msg(Code::Limit, "nested.depth"));
+    }
+    for part in &place.chain {
+        if relative(part).ok().as_deref() != Some(part.as_str()) {
+            return Err(Error::msg(Code::UnsafePath, "paths.unsafe").at(part));
+        }
+    }
+    if !place.base.is_empty() && relative(&place.base).ok().as_deref() != Some(place.base.as_str())
+    {
+        return Err(Error::msg(Code::UnsafePath, "paths.unsafe").at(&place.base));
+    }
+    Ok(())
+}
+
+fn canonical_encoding(value: &str) -> Option<&'static str> {
+    match value {
+        "utf-8" => Some("utf-8"),
+        "gbk" | "cp936" => Some("gbk"),
+        "gb18030" => Some("gb18030"),
+        "cp932" => Some("cp932"),
+        "cp437" => Some("cp437"),
+        _ => None,
+    }
+}
+
+fn cached_plan_applied(catalog: &Catalog, plan: &EncodingPlan) -> bool {
+    let Some(mut archive) = catalog.archive.clone() else {
+        return false;
+    };
+    let stamps = archive.stamps.clone();
+    let mut layers = HashMap::new();
+    loop {
+        let chain = archive
+            .chain
+            .iter()
+            .map(|member| member.path.clone())
+            .collect::<Vec<_>>();
+        layers.insert(chain, archive.zip_encoding());
+        let Some(parent) = archive.parent.clone() else {
+            break;
+        };
+        archive = parent;
+    }
+    plan.layers.iter().all(|(chain, encoding, expected)| {
+        (expected.is_empty() || expected == &stamps)
+            && layers.get(chain).copied() == Some(encoding.as_str())
+    })
+}
+
+fn apply_encoding_plan(
+    archive: Arc<Archive>,
+    plan: &EncodingPlan,
+    chain: &[String],
+    c: &Control,
+) -> Result<Arc<Archive>> {
+    let Some((_, encoding, expected)) = plan
+        .layers
+        .iter()
+        .find(|(layer, _, _)| layer.as_slice() == chain)
+    else {
+        return Ok(archive);
+    };
+    if !expected.is_empty() && expected != &archive.stamps {
+        return Ok(archive);
+    }
+    if encoding == "auto" || archive.zip_encoding() == encoding {
+        return Ok(archive);
+    }
+    if archive.format != Format::Zip && expected.is_empty() {
+        return Ok(archive);
+    }
+    archive.zip_names(encoding, c)
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Filter {
     pub query: String,
     pub recursive: bool,
 }
-#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Location {
     pub place: Place,
     pub filter: Option<Filter>,
@@ -483,6 +701,7 @@ impl SourceSnapshot {
         if let Some(a) = &cat.archive {
             return a.check_source_with(c);
         }
+        cat.check_disk_root()?;
         let total = match &self.selection {
             SourceRows::Marked(_, set) => set.len(),
             SourceRows::Row(_) => 1,
@@ -528,11 +747,12 @@ impl SourceSnapshot {
         if done != total {
             return Err(Error::msg(Code::Changed, "error.menu_source"));
         }
-        c.check()
+        c.check()?;
+        cat.check_disk_root()
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct View {
     pub location: Location,
     pub catalog: Arc<Catalog>,
@@ -542,7 +762,9 @@ pub struct View {
     pub dirs: usize,
     pub bytes: u64,
     pub unknown_sizes: bool,
-    positions: HashMap<String, usize>,
+    positions: Arc<HashMap<String, usize>>,
+    prefix_order: Arc<Vec<u32>>,
+    prefix_rmq: Arc<Vec<u32>>,
 }
 impl View {
     pub fn read(cat: Arc<Catalog>, mut loc: Location, sort: Sort, c: &Control) -> Result<Self> {
@@ -557,9 +779,14 @@ impl View {
             .children
             .get(dir)
             .ok_or_else(|| Error::msg(Code::MissingEntry, "nav.absent").at(dir))?;
+        let matcher = loc
+            .filter
+            .as_ref()
+            .map(|filter| QueryMatcher::new(&filter.query))
+            .transpose()?;
         let mut order = Vec::new();
         if let Some(f) = &loc.filter {
-            let q = f.query.to_lowercase();
+            let matcher = matcher.as_ref().expect("filter matcher");
             c.begin("form.find", Some(cat.rows.len() as u64))?;
             for (i, r) in cat.rows.iter().enumerate() {
                 if i % 256 == 0 {
@@ -569,7 +796,7 @@ impl View {
                     is_below(&r.id, dir)
                 } else {
                     parent_entry(&r.id) == dir
-                }) && r.lower.contains(&q)
+                }) && matcher.matches(r)
                 {
                     order.push(i)
                 }
@@ -578,7 +805,7 @@ impl View {
             order.clone_from(children);
         }
         c.begin("stage.sort", None)?;
-        order.sort_unstable_by(|&i, &j| {
+        sort_index(&mut order, c, |&i, &j| {
             let a = &cat.rows[i];
             let b = &cat.rows[j];
             b.dir.cmp(&a.dir).then_with(|| {
@@ -593,7 +820,7 @@ impl View {
                 .then_with(|| a.id.cmp(&b.id));
                 if sort.reverse { v.reverse() } else { v }
             })
-        });
+        })?;
         c.check()?;
         let mut dirs = 0;
         let mut bytes = 0u64;
@@ -615,6 +842,25 @@ impl View {
             }
             positions.insert(r.id.clone(), position + 1);
         }
+        let mut prefix_order = (1..=order.len() as u32).collect::<Vec<_>>();
+        sort_index(&mut prefix_order, c, |&left, &right| {
+            let left_row = &cat.rows[order[left as usize - 1]];
+            let right_row = &cat.rows[order[right as usize - 1]];
+            left_row
+                .lower
+                .cmp(&right_row.lower)
+                .then_with(|| left_row.id.cmp(&right_row.id))
+                .then_with(|| left.cmp(&right))
+        })?;
+        let mut prefix_rmq = vec![u32::MAX; prefix_order.len() * 2];
+        let leaf_start = prefix_order.len();
+        prefix_rmq[leaf_start..].copy_from_slice(&prefix_order);
+        for index in (1..leaf_start).rev() {
+            if index.is_multiple_of(8192) {
+                c.check()?;
+            }
+            prefix_rmq[index] = prefix_rmq[index * 2].min(prefix_rmq[index * 2 + 1]);
+        }
         Ok(Self {
             location: loc,
             catalog: cat,
@@ -624,7 +870,9 @@ impl View {
             dirs,
             bytes,
             unknown_sizes,
-            positions,
+            positions: Arc::new(positions),
+            prefix_order: Arc::new(prefix_order),
+            prefix_rmq: Arc::new(prefix_rmq),
         })
     }
     pub fn at(&self, pos: usize) -> Option<&Row> {
@@ -634,6 +882,27 @@ impl View {
     }
     pub fn pos(&self, id: &str) -> Option<usize> {
         self.positions.get(id).copied()
+    }
+    pub fn locate_prefix(&self, query: &str) -> Option<usize> {
+        if query.is_empty() {
+            return None;
+        }
+        let needle = query.to_lowercase();
+        let lower_at = |position: u32| {
+            let row = &self.catalog.rows[self.order[position as usize - 1]];
+            row.lower.as_str() < needle.as_str()
+        };
+        let start = self
+            .prefix_order
+            .partition_point(|&position| lower_at(position));
+        let upper = prefix_upper_bound(&needle);
+        let end = upper.as_ref().map_or(self.prefix_order.len(), |upper| {
+            self.prefix_order.partition_point(|&position| {
+                let row = &self.catalog.rows[self.order[position as usize - 1]];
+                row.lower.as_str() < upper.as_str()
+            })
+        });
+        range_min(&self.prefix_rmq, start, end).map(|position| position as usize)
     }
     pub fn partial(&self, id: &str) -> String {
         let base = &self.location.place.base;
@@ -658,7 +927,21 @@ pub struct Position {
     batch_eligible: bool,
     anchor_pinned: bool,
 }
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct ArchiveKey {
+    source: PathBuf,
+    chain: Vec<String>,
+}
+#[derive(Clone, Debug)]
+struct EncodingMemory {
+    encoding: String,
+    stamps: Vec<Stamp>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct EncodingPlan {
+    layers: Vec<(Vec<String>, String, Vec<Stamp>)>,
+}
+#[derive(Clone, Default)]
 pub struct Browser {
     pub view: View,
     pub pos: Position,
@@ -669,6 +952,9 @@ pub struct Browser {
     pub forward: Vec<Location>,
     pub generation: u64,
     pub selection_revision: u64,
+    encodings: BTreeMap<ArchiveKey, EncodingMemory>,
+    archive_stamps: HashMap<PathBuf, Vec<Stamp>>,
+    disk_roots: HashMap<PathBuf, DiskRoot>,
 }
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum Travel {
@@ -678,6 +964,9 @@ pub enum Travel {
     Refresh,
 }
 impl Browser {
+    pub fn locate_prefix(&self, query: &str) -> Option<usize> {
+        self.view.locate_prefix(query)
+    }
     pub fn snapshot(&self, cursor_only: bool) -> Option<SourceSnapshot> {
         let selection = if self.archive().is_some() {
             SourceRows::Archive
@@ -772,8 +1061,239 @@ impl Browser {
             .copied()
             .unwrap_or(fallback)
     }
+    /// Remember the root-to-current ZIP decoder chain returned by
+    /// `Archive::encoding_chain`. `auto` entries remove an override.
+    pub fn remember_encodings(&mut self, place: &Place, encodings: Vec<String>) {
+        if place.source.as_os_str().is_empty()
+            || place.chain.len() >= MAX_LAYERS
+            || place
+                .chain
+                .iter()
+                .any(|part| relative(part).ok().as_deref() != Some(part.as_str()))
+            || encodings.len() > place.chain.len() + 1
+            || encodings
+                .iter()
+                .any(|value| value != "auto" && canonical_encoding(value).is_none())
+        {
+            return;
+        }
+        let known_stamps = self.archive_stamps.get(&place.source).cloned();
+        let count = if encodings.is_empty() {
+            place.chain.len() + 1
+        } else {
+            encodings.len()
+        };
+        for layer in 0..count {
+            let key = ArchiveKey {
+                source: place.source.clone(),
+                chain: place.chain[..layer].to_vec(),
+            };
+            let choice = encodings.get(layer).map_or("auto", String::as_str);
+            if choice == "auto" {
+                self.encodings.remove(&key);
+                continue;
+            }
+            let Some(encoding) = canonical_encoding(choice) else {
+                continue;
+            };
+            let stamps = known_stamps.clone().unwrap_or_else(|| {
+                self.encodings
+                    .get(&key)
+                    .map(|memory| memory.stamps.clone())
+                    .unwrap_or_default()
+            });
+            self.encodings.insert(
+                key,
+                EncodingMemory {
+                    encoding: encoding.to_owned(),
+                    stamps,
+                },
+            );
+        }
+    }
+    pub fn remember_encoding(&mut self, place: &Place, encoding: &str) -> Result<()> {
+        validate_place(place)?;
+        let key = ArchiveKey {
+            source: place.source.clone(),
+            chain: place.chain.clone(),
+        };
+        if encoding == "auto" {
+            self.encodings.remove(&key);
+            return Ok(());
+        }
+        let encoding =
+            canonical_encoding(encoding).ok_or_else(|| Error::option("zip.invalid_encoding"))?;
+        let stamps = self
+            .archive_stamps
+            .get(&place.source)
+            .cloned()
+            .or_else(|| self.encodings.get(&key).map(|memory| memory.stamps.clone()))
+            .unwrap_or_default();
+        self.encodings.insert(
+            key,
+            EncodingMemory {
+                encoding: encoding.to_owned(),
+                stamps,
+            },
+        );
+        Ok(())
+    }
+    pub fn encodings_for(&self, place: &Place) -> Vec<String> {
+        if place.source.as_os_str().is_empty()
+            || place.chain.len() >= MAX_LAYERS
+            || place
+                .chain
+                .iter()
+                .any(|part| relative(part).ok().as_deref() != Some(part.as_str()))
+        {
+            return Vec::new();
+        }
+        let layers = (0..=place.chain.len())
+            .map(|layer| {
+                self.encodings
+                    .get(&ArchiveKey {
+                        source: place.source.clone(),
+                        chain: place.chain[..layer].to_vec(),
+                    })
+                    .map(|memory| memory.encoding.clone())
+            })
+            .collect::<Vec<_>>();
+        if layers.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        layers
+            .into_iter()
+            .map(|choice| choice.unwrap_or_else(|| "auto".into()))
+            .collect()
+    }
+    /// Keep decoder choices and row position across our own verified writes.
+    /// Marks never transfer authority to changed entries. The next load must
+    /// still match the new on-disk stamp before applying any decoder.
+    pub fn accept_publications(&mut self, report: &Report) {
+        for write in &report.publications {
+            let Some(known) = self.archive_stamps.get_mut(&write.path) else {
+                continue;
+            };
+            if known.as_slice() != std::slice::from_ref(&write.before) {
+                continue;
+            }
+            known[0] = write.version.clone();
+            for (key, memory) in &mut self.encodings {
+                if key.source == write.path
+                    && memory.stamps.as_slice() == std::slice::from_ref(&write.before)
+                {
+                    memory.stamps[0] = write.version.clone();
+                }
+            }
+            self.memory.retain(|loc, _| loc.place.source != write.path);
+            if self.place().source == write.path {
+                self.clear_marks();
+            }
+        }
+    }
+
+    pub fn encoding_plan(&self, place: &Place) -> EncodingPlan {
+        let mut layers = Vec::new();
+        if place.source.as_os_str().is_empty()
+            || place.chain.len() >= MAX_LAYERS
+            || place
+                .chain
+                .iter()
+                .any(|part| relative(part).ok().as_deref() != Some(part.as_str()))
+        {
+            return EncodingPlan { layers };
+        }
+        for layer in 0..=place.chain.len() {
+            let key = ArchiveKey {
+                source: place.source.clone(),
+                chain: place.chain[..layer].to_vec(),
+            };
+            let Some(memory) = self.encodings.get(&key) else {
+                continue;
+            };
+            if !memory.stamps.is_empty()
+                && self
+                    .archive_stamps
+                    .get(&place.source)
+                    .is_some_and(|stamps| stamps != &memory.stamps)
+            {
+                continue;
+            }
+            layers.push((key.chain, memory.encoding.clone(), memory.stamps.clone()));
+        }
+        EncodingPlan { layers }
+    }
+    fn observe_encodings(&mut self, catalog: &Catalog, replace_source: bool) {
+        let Some(mut archive) = catalog.archive.clone() else {
+            return;
+        };
+        let source = catalog.source.clone();
+        if replace_source {
+            self.encodings.retain(|key, _| key.source != source);
+        }
+        let mut layers = Vec::new();
+        loop {
+            let chain = archive
+                .chain
+                .iter()
+                .map(|member| member.path.clone())
+                .collect::<Vec<_>>();
+            layers.push((chain, archive.zip_encoding(), archive.stamps.clone()));
+            let Some(parent) = archive.parent.clone() else {
+                break;
+            };
+            archive = parent;
+        }
+        for (chain, encoding, stamps) in layers.into_iter().rev() {
+            if encoding == "auto" {
+                continue;
+            }
+            self.encodings.insert(
+                ArchiveKey {
+                    source: source.clone(),
+                    chain,
+                },
+                EncodingMemory {
+                    encoding: encoding.to_owned(),
+                    stamps,
+                },
+            );
+        }
+    }
+    fn forget_source(&mut self, source: &Path) {
+        let outside = |path: &Path| !path.starts_with(source);
+        self.memory.retain(|loc, _| outside(&loc.place.source));
+        self.recent.retain(|(place, _)| outside(&place.source));
+        self.back.retain(|loc| outside(&loc.place.source));
+        self.forward.retain(|loc| outside(&loc.place.source));
+        self.encodings.retain(|key, _| outside(&key.source));
+        self.archive_stamps.retain(|path, _| outside(path));
+        self.disk_roots.retain(|path, _| outside(path));
+    }
+    fn preserve_decoded_refresh(&self, view: &View, travel: Travel) -> Option<View> {
+        if travel != Travel::Refresh
+            || self.view.catalog.source != view.catalog.source
+            || self.view.location.place.chain != view.location.place.chain
+        {
+            return None;
+        }
+        let old = self.view.catalog.archive.as_ref()?;
+        let incoming = view.catalog.archive.as_ref()?;
+        if old.stamps != incoming.stamps
+            || old.encoding_chain().is_empty()
+            || !incoming.encoding_chain().is_empty()
+        {
+            return None;
+        }
+        if self.view.location == view.location && self.view.sort == view.sort {
+            return Some(self.view.clone());
+        }
+        // A different filter or order must be prepared by navigate_encoded
+        // on the listing worker. Never rebuild a view on the event loop.
+        None
+    }
     pub fn install_decoded(&mut self, view: View) {
-        self.install(view, Travel::Refresh, None);
+        self.install_inner(view, Travel::Refresh, None, true);
         self.pos = Position {
             cursor: usize::from(self.count() > 0),
             ..Default::default()
@@ -783,10 +1303,67 @@ impl Browser {
         self.selection_revision += 1;
     }
     pub fn install(&mut self, view: View, travel: Travel, locate: Option<String>) {
+        self.install_inner(view, travel, locate, false);
+    }
+    fn install_inner(
+        &mut self,
+        mut view: View,
+        travel: Travel,
+        locate: Option<String>,
+        explicit_encoding: bool,
+    ) {
+        let source = view.catalog.source.clone();
+        let current_source = self.view.catalog.source == source;
+        let previous_archive = self.archive_stamps.get(&source).or_else(|| {
+            if current_source {
+                self.view
+                    .catalog
+                    .archive
+                    .as_ref()
+                    .map(|archive| &archive.stamps)
+            } else {
+                None
+            }
+        });
+        let previous_disk = self.disk_roots.get(&source).or_else(|| {
+            if current_source {
+                self.view.catalog.disk_root.as_ref()
+            } else {
+                None
+            }
+        });
+        let replaced = match (&view.catalog.archive, &view.catalog.disk_root) {
+            (Some(archive), _) => {
+                previous_disk.is_some()
+                    || previous_archive.is_some_and(|stamps| stamps != &archive.stamps)
+            }
+            (None, Some(root)) => {
+                previous_archive.is_some() || previous_disk.is_some_and(|disk| disk != root)
+            }
+            (None, None) => false,
+        };
+        if replaced {
+            self.forget_source(&source);
+        }
+        if !explicit_encoding
+            && !replaced
+            && let Some(preserved) = self.preserve_decoded_refresh(&view, travel)
+        {
+            view = preserved;
+        }
+        if let Some(archive) = &view.catalog.archive {
+            self.archive_stamps
+                .insert(source.clone(), archive.stamps.clone());
+        }
+        if let Some(root) = &view.catalog.disk_root {
+            self.disk_roots.insert(source.clone(), *root);
+        }
+        let old_catalog = self.view.catalog.clone();
         let old = self.view.location.clone();
         let changed = view.location != old;
+        let discard_old = replaced && old.place.source.starts_with(&source);
         self.pos.current = self.row().map(|r| r.id.clone());
-        if !old.place.source.as_os_str().is_empty() {
+        if !old.place.source.as_os_str().is_empty() && !discard_old {
             if self.archive().is_some() {
                 self.sorts.insert(
                     (old.place.source.clone(), old.place.chain.clone()),
@@ -819,13 +1396,19 @@ impl Browser {
                 }
             }
         }
-        if view.catalog.archive.is_some() && !Arc::ptr_eq(&self.view.catalog, &view.catalog) {
+        if !Arc::ptr_eq(&old_catalog, &view.catalog) {
             // The new catalog decides which locations still exist. A single
             // deleted item may remove any number of synthesized parents.
             let valid = |p: &Place| {
-                p.source != view.catalog.source
-                    || p.chain != view.location.place.chain
-                    || view.catalog.children.contains_key(&p.base)
+                if p.source != view.catalog.source {
+                    return true;
+                }
+                if view.catalog.archive.is_some() {
+                    p.chain != view.location.place.chain
+                        || view.catalog.children.contains_key(&p.base)
+                } else {
+                    !p.chain.is_empty() || view.catalog.children.contains_key(&p.base)
+                }
             };
             self.memory.retain(|loc, _| valid(&loc.place));
             self.recent.retain(|(p, _)| valid(p));
@@ -837,6 +1420,7 @@ impl Browser {
             }
         }
         self.view = view;
+        self.observe_encodings(&self.view.catalog.clone(), explicit_encoding);
         self.pos = self
             .memory
             .remove(&self.view.location)

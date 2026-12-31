@@ -20,6 +20,7 @@ mod actions;
 mod form;
 mod interaction;
 mod jobs;
+mod management;
 mod picker;
 mod preflight;
 mod transfers;
@@ -30,8 +31,11 @@ mod readers;
 use readers::{ReadKind, Readers};
 mod scene;
 mod settings;
+mod sidebar;
 mod stats;
+mod tabs;
 use settings::SaveGroup;
+pub use tabs::NavigationSettings;
 #[cfg(test)]
 mod tests;
 pub use command::*;
@@ -49,6 +53,7 @@ pub enum Focus {
     Address,
     Header,
     Status,
+    Tree,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -89,6 +94,7 @@ pub struct Preferences {
     pub cache_dir: Option<PathBuf>,
     pub rar_engine: Option<PathBuf>,
     pub presets: Vec<Preset>,
+    pub navigation: NavigationSettings,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -113,6 +119,7 @@ impl Default for Preferences {
             cache_dir: None,
             rar_engine: None,
             presets: Vec::new(),
+            navigation: NavigationSettings::default(),
         }
     }
 }
@@ -152,6 +159,7 @@ impl Preferences {
         }
         let v = serde_json::from_slice::<Self>(&bytes).map_err(|_| invalid())?;
         if v.version == 1
+            && v.navigation.valid()
             && v.presets.len() <= 32
             && v.widths.iter().all(|&n| (6..=128).contains(&n))
             && v.visible[0]
@@ -417,6 +425,8 @@ type RarReply = rar::ProbeInfo;
 
 pub struct Ui {
     pub browser: Browser,
+    tabs: tabs::Tabs,
+    sidebar: sidebar::Sidebar,
     pub focus: Focus,
     pub terminal: bool,
     pub mouse: bool,
@@ -445,6 +455,7 @@ pub struct Ui {
     saves: settings::Saves,
     edits: edits::Session,
     transfers: transfers::Session,
+    management: management::Session,
     pub native: Option<PlatformRequest>,
     pub clipboard: Option<String>,
     pub capture: Option<Capture>,
@@ -493,8 +504,22 @@ impl Ui {
         Self::initial_view(path, terminal, prefs, OpenFrom::Direct)
     }
     fn initial_view(path: &Path, terminal: bool, prefs: Preferences, origin: OpenFrom) -> Self {
-        let mut s = Self {
+        let mut s = Self::empty(terminal, prefs);
+        s.load_from(
+            Place::disk(path).into(),
+            Travel::Visit,
+            None,
+            None,
+            false,
+            origin,
+        );
+        s
+    }
+    fn empty(terminal: bool, prefs: Preferences) -> Self {
+        Self {
             browser: Browser::default(),
+            tabs: tabs::Tabs::default(),
+            sidebar: sidebar::Sidebar::default(),
             focus: Focus::List,
             terminal,
             mouse: true,
@@ -523,6 +548,7 @@ impl Ui {
             saves: settings::Saves::default(),
             edits: edits::Session::default(),
             transfers: transfers::Session::default(),
+            management: management::Session::default(),
             native: None,
             clipboard: None,
             capture: None,
@@ -553,16 +579,7 @@ impl Ui {
             queue_manager_open: false,
             queue_tick: None,
             batch: None,
-        };
-        s.load_from(
-            Place::disk(path).into(),
-            Travel::Visit,
-            None,
-            None,
-            false,
-            origin,
-        );
-        s
+        }
     }
     pub fn is_loading(&self) -> bool {
         self.nav.is_some()
@@ -697,6 +714,7 @@ impl Drop for Ui {
         self.stop_preflight();
         self.reset_rar();
         self.stats.stop();
+        self.stop_suggestions();
         self.stop_picker();
         self.stop_batch();
         if let Some(n) = &self.nav {

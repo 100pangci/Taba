@@ -14,6 +14,7 @@ pub(super) enum SaveGroup {
     Layout(usize),
     Reset,
     Recent,
+    Navigation(Box<NavigationSettings>),
 }
 
 impl Preferences {
@@ -81,6 +82,15 @@ impl Preferences {
                 latest.sort = self.sort;
             }
             SaveGroup::Recent => latest.last.clone_from(&self.last),
+            SaveGroup::Navigation(base) => {
+                if before.is_some()
+                    && latest.navigation != **base
+                    && self.navigation != latest.navigation
+                {
+                    return Err(Error::msg(Code::Conflict, "settings.changed").at(path));
+                }
+                latest.navigation.clone_from(&self.navigation);
+            }
         }
         if !actions::levels(latest.format).contains(&latest.level)
             || !latest.format.writable()
@@ -88,6 +98,7 @@ impl Preferences {
                 .recovery_percent
                 .is_some_and(|v| !(1..=100).contains(&v))
             || latest.rar_engine.as_ref().is_some_and(|p| !p.is_absolute())
+            || !latest.navigation.valid()
             || latest.presets.len() > 32
             || latest.conflict == Conflict::Overwrite
             || !latest.visible[0]
@@ -318,6 +329,10 @@ impl Ui {
                             );
                         }
                         SaveGroup::Recent => self.exit = true,
+                        SaveGroup::Navigation(_) => {
+                            self.prefs.navigation = merged.navigation;
+                            self.message = lang.text("settings.saved").into();
+                        }
                     }
                 }
             }

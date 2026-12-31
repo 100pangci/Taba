@@ -7329,6 +7329,7 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "natord",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
