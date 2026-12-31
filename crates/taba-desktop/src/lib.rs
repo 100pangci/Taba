@@ -15,6 +15,7 @@ use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, ThemeChoi
 struct Desktop {
     ui: Ui,
     scene: Scene,
+    picture: Option<paint::DisplayedImage>,
     scale: f32,
     theme: ThemeChoice,
     hover_row: Option<usize>,
@@ -49,6 +50,7 @@ impl Desktop {
             files,
             ui,
             scene,
+            picture: None,
             scale: window.scale_factor(),
             theme: ThemeChoice::Light,
             hover_row: None,

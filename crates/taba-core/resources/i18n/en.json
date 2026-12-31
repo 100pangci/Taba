@@ -1486,7 +1486,7 @@
   "edit.table_size": "Size",
   "edit.table_status": "State",
   "edit.table_writable": "Write",
-  "edit.table_unknown": "?",
+  "edit.table_unknown": "Unknown",
   "edit.table_no": "No",
   "edit.table_yes": "Yes",
   "edit.table_empty": "No matching copies.",
