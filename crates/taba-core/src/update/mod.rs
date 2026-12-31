@@ -500,7 +500,7 @@ impl UpdatePlan {
                 return Err(error);
             }
             drop(original);
-            let report = match &self.manage {
+            let mut report = match &self.manage {
                 Some(manage) => Report {
                     completed: manage.paths.clone(),
                     renamed: manage.renamed.clone(),
@@ -522,6 +522,12 @@ impl UpdatePlan {
                 {
                     return Err(changed(source));
                 }
+                report.publications.push(ArchivePublication {
+                    path: source.clone(),
+                    before: self.stamp.clone(),
+                    version: published.stamps[0].clone(),
+                    digest: wanted,
+                });
                 record(&published.stamps[0], Some(wanted));
                 Ok(())
             })();

@@ -928,3 +928,64 @@ fn layered_manual_encodings_reuse_the_decoded_cache_when_climbing() {
     ));
     assert!(climbed.rows.iter().any(|row| row.id == "中文/root.txt"));
 }
+
+#[test]
+fn only_a_verified_publication_can_carry_navigation_decoders_to_a_new_version() {
+    let root = setup();
+    let zip = root.path().join("named.zip");
+    raw_stored_zip(
+        &zip,
+        &[(b"\xd6\xd0\xce\xc4.txt", b"body"), (b"old.txt", b"other")],
+    );
+    let c = control();
+    let archive = Arc::new(list(&zip, None, &c).unwrap())
+        .zip_names("gbk", &c)
+        .unwrap();
+    let place = Place::disk(&zip);
+    let mut browser = Browser::default();
+    browser.install_decoded(view_for(
+        Catalog::from_archive(archive.clone(), &c).unwrap(),
+        place.clone(),
+        None,
+        Sort::default(),
+    ));
+    browser.cursor(browser.view.pos("中文.txt").unwrap(), false);
+    browser.toggle(browser.pos.cursor);
+    let report = ArchiveChange::rename(&archive, "old.txt", "new.txt", &c)
+        .unwrap()
+        .commit(&archive, &c)
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("publication")
+    );
+    let next = |browser: &Browser| {
+        Catalog::navigate_encoded(&place, None, None, &browser.encoding_plan(&place), &c).unwrap()
+    };
+    assert_eq!(
+        next(&browser).archive.as_ref().unwrap().zip_encoding(),
+        "auto"
+    );
+    browser.accept_publications(&report);
+    let current = next(&browser);
+    assert_eq!(current.archive.as_ref().unwrap().zip_encoding(), "gbk");
+    browser.install(
+        view_for(current, place.clone(), None, Sort::default()),
+        Travel::Refresh,
+        None,
+    );
+    assert_eq!(browser.row().unwrap().id, "中文.txt");
+    assert!(browser.pos.marked.is_empty());
+    assert!(browser.view.pos("new.txt").is_some());
+    // An identical external replacement must not inherit even a real receipt.
+    let copy = root.path().join("another.zip");
+    fs::copy(&zip, &copy).unwrap();
+    fs::rename(&zip, root.path().join("previous.zip")).unwrap();
+    fs::rename(copy, &zip).unwrap();
+    browser.accept_publications(&report);
+    assert_eq!(
+        next(&browser).archive.as_ref().unwrap().zip_encoding(),
+        "auto"
+    );
+}

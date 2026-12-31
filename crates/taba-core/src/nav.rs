@@ -1135,6 +1135,32 @@ impl Browser {
             .map(|choice| choice.unwrap_or_else(|| "auto".into()))
             .collect()
     }
+    /// Keep decoder choices and row position across our own verified writes.
+    /// Marks never transfer authority to changed entries. The next load must
+    /// still match the new on-disk stamp before applying any decoder.
+    pub fn accept_publications(&mut self, report: &Report) {
+        for write in &report.publications {
+            let Some(known) = self.archive_stamps.get_mut(&write.path) else {
+                continue;
+            };
+            if known.as_slice() != std::slice::from_ref(&write.before) {
+                continue;
+            }
+            known[0] = write.version.clone();
+            for (key, memory) in &mut self.encodings {
+                if key.source == write.path
+                    && memory.stamps.as_slice() == std::slice::from_ref(&write.before)
+                {
+                    memory.stamps[0] = write.version.clone();
+                }
+            }
+            self.memory.retain(|loc, _| loc.place.source != write.path);
+            if self.place().source == write.path {
+                self.clear_marks();
+            }
+        }
+    }
+
     pub fn encoding_plan(&self, place: &Place) -> EncodingPlan {
         let mut layers = Vec::new();
         if place.source.as_os_str().is_empty()

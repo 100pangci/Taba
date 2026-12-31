@@ -1,7 +1,6 @@
 mod common;
 mod disk;
 mod publication;
-use publication::Publication;
 
 use self::{
     common::{
@@ -488,10 +487,10 @@ fn same_desired(left: &[Desired], right: &[Desired]) -> bool {
 /// then remove the source selection from the refreshed archive.
 fn cut_from_refreshed(
     source: &ArchiveSource,
-    publication: &Publication,
+    publication: &ArchivePublication,
     prepared: &BTreeMap<String, Prepared>,
     c: &Control,
-) -> Result<()> {
+) -> Result<Report> {
     // UpdatePlan checked every added body and each enclosing layer before
     // issuing this proof. Bind the second transaction to those precise bytes.
     let fresh = publication.reopen(&source.archive, c)?;
@@ -530,14 +529,14 @@ fn cut_from_refreshed(
     })?;
     let change = ArchiveChange::remove(&fresh_source.archive, &fresh_source.selection, c)?;
     publication.check_removal(&change)?;
-    change.commit(&fresh_source.archive, c).map_err(|error| {
-        archive_cut_failure(error, &source.base, failed_archive_sources(source))
-    })?;
-    Ok(())
+    change
+        .commit(&fresh_source.archive, c)
+        .map_err(|error| archive_cut_failure(error, &source.base, failed_archive_sources(source)))
 }
 
 fn source_partial(mut error: Error, mut report: Report, failed: Vec<String>) -> Error {
     if let Some(mut inner) = error.partial.take() {
+        report.publications.append(&mut inner.publications);
         report.warnings += inner.warnings;
         report.completed.append(&mut inner.completed);
         report.created_parents.append(&mut inner.created_parents);
@@ -613,7 +612,10 @@ fn finish_cut_archive(
         ));
     }
     match change.commit_checked(&source.archive, c, check_target) {
-        Ok(_) => Ok(()),
+        Ok(removed) => {
+            report.publications.extend(removed.publications);
+            Ok(())
+        }
         Err(error) => Err(source_partial(
             archive_cut_failure(error, &source.base, failed_archive_sources(source)),
             std::mem::take(report),
@@ -1018,7 +1020,7 @@ impl Plan {
                 let update = UpdatePlan::append_named(archive, base, &paths, Some(&labels), c)?;
                 verify_update_conflicts(&update, base, &target.conflicts())?;
                 let (mut report, publication) =
-                    match Publication::publish(&update, archive, overwrite, c) {
+                    match ArchivePublication::publish(&update, archive, overwrite, c) {
                         Ok(report) => report,
                         Err(error) => {
                             let error = normalize_partial_paths(error, base);
@@ -1141,7 +1143,7 @@ impl Plan {
                     )?;
                     verify_update_conflicts(&update, base, &target.conflicts())?;
                     let (mut report, publication) =
-                        match Publication::publish(&update, archive, overwrite, c) {
+                        match ArchivePublication::publish(&update, archive, overwrite, c) {
                             Ok(report) => report,
                             Err(error) => {
                                 let error = normalize_partial_paths(error, base);
@@ -1158,12 +1160,15 @@ impl Plan {
                     report.completed = self.paths.clone();
                     report.created_parents.clear();
                     if *cut && source.archive.path == archive.path {
-                        if let Err(error) = cut_from_refreshed(source, &publication, &prepared, c) {
-                            return Err(source_partial(
-                                error,
-                                report,
-                                failed_archive_sources(source),
-                            ));
+                        match cut_from_refreshed(source, &publication, &prepared, c) {
+                            Ok(removed) => report.publications.extend(removed.publications),
+                            Err(error) => {
+                                return Err(source_partial(
+                                    error,
+                                    report,
+                                    failed_archive_sources(source),
+                                ));
+                            }
                         }
                     } else if *cut {
                         let change = remove

@@ -1,35 +1,14 @@
 use super::*;
 
-/// Proof returned by the archive transaction *after* reopening its published
-/// output and comparing both identity and digest with the verified candidate.
-/// Never obtain this proof by opening the destination after commit returns.
-pub(super) struct Publication {
-    path: PathBuf,
-    version: Stamp,
-    digest: [u8; 32],
-}
-
-impl Publication {
+impl ArchivePublication {
     pub(super) fn publish(
         update: &UpdatePlan,
         archive: &Archive,
         overwrite: bool,
         control: &Control,
     ) -> Result<(Report, Self)> {
-        let mut proof = None;
-        let report = update.commit_checked(
-            archive,
-            overwrite,
-            control,
-            || Ok(()),
-            |version, digest| {
-                proof = digest.map(|digest| Self {
-                    path: archive.path.clone(),
-                    version: version.clone(),
-                    digest,
-                });
-            },
-        )?;
+        let report = update.commit(archive, overwrite, control)?;
+        let proof = report.publications.last().cloned();
         match proof {
             Some(receipt) => Ok((report, receipt)),
             None => Err(attach_partial(
@@ -96,7 +75,7 @@ mod tests {
         create(&path, &[original], &CreateOptions::default(), &c).unwrap();
         let a = list(&path, None, &c).unwrap();
         let update = UpdatePlan::append_named(&a, "", &[extra], None, &c).unwrap();
-        let (_, publication) = Publication::publish(&update, &a, false, &c).unwrap();
+        let (_, publication) = ArchivePublication::publish(&update, &a, false, &c).unwrap();
         let current = publication.reopen(&a, &c).unwrap();
         assert_eq!(current.entries.len(), 2);
         let candidate = root.join("new.zip");
