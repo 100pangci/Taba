@@ -19,16 +19,16 @@ use windows_sys::Win32::{
         INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::{
-        ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+        ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             GetSecurityInfo, SE_FILE_OBJECT,
         },
-        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAclInformation,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
-        INHERIT_ONLY_ACE, INHERITED_ACE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE,
-        OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        INHERIT_ONLY_ACE, INHERITED_ACE, IsValidAcl, IsValidSid, NO_PROPAGATE_INHERIT_ACE,
+        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+        TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -61,8 +61,6 @@ use windows_sys::Win32::{
 const MAX_IO: usize = 64 * 1024;
 const IO_TIMEOUT_MS: u32 = 4_000;
 const PIPE_ATTEMPTS: usize = 100;
-const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 
 struct Handle(HANDLE);
 
@@ -83,6 +81,12 @@ struct Sid {
 
 fn sid_text(value: windows_sys::Win32::Security::PSID) -> io::Result<String> {
     let mut text = ptr::null_mut();
+    if value.is_null() || unsafe { IsValidSid(value) } == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid user SID",
+        ));
+    }
     if unsafe { ConvertSidToStringSidW(value, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -217,23 +221,54 @@ impl SecurityDescriptor {
         Self::from_sddl(&format!("O:{sid}D:P(A;OICI;GA;;;{sid})"))
     }
 
-    #[cfg(test)]
-    fn dacl(&self) -> io::Result<*mut windows_sys::Win32::Security::ACL> {
+    fn dacl(&self) -> io::Result<ptr::NonNull<ACL>> {
         let mut present = 0;
         let mut defaulted = 0;
-        let mut dacl = ptr::null_mut();
-        if unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) }
-            == 0
-            || present == 0
-            || dacl.is_null()
+        let mut acl = std::mem::MaybeUninit::uninit();
+        // SAFETY: the output pointer is defined only on success with a present DACL.
+        if unsafe {
+            GetSecurityDescriptorDacl(self.0, &mut present, acl.as_mut_ptr(), &mut defaulted)
+        } == 0
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "missing private DACL",
-            ));
+            return Err(io::Error::last_os_error());
         }
-        Ok(dacl)
+        if present == 0 {
+            return Err(invalid_dacl());
+        }
+        let acl = ptr::NonNull::new(unsafe { acl.assume_init() }).ok_or_else(invalid_dacl)?;
+        if unsafe { IsValidAcl(acl.as_ptr()) } == 0 {
+            return Err(invalid_dacl());
+        }
+        Ok(acl)
     }
+
+    fn acl_bytes(&self) -> io::Result<(&[u8], u32)> {
+        let acl = self.dacl()?;
+        let mut info = ACL_SIZE_INFORMATION::default();
+        if unsafe {
+            GetAclInformation(
+                acl.as_ptr(),
+                (&raw mut info).cast(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let size = info.AclBytesInUse as usize;
+        if !(std::mem::size_of::<ACL>()..=u16::MAX as usize).contains(&size) {
+            return Err(invalid_dacl());
+        }
+        // SAFETY: this valid DACL belongs to the live descriptor. The OS
+        // reports the initialized prefix including ACL, excluding unused space.
+        let bytes = unsafe { slice::from_raw_parts(acl.as_ptr().cast::<u8>(), size) };
+        Ok((bytes, info.AceCount))
+    }
+}
+
+fn invalid_dacl() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "untrusted directory DACL")
 }
 
 impl Drop for SecurityDescriptor {
@@ -245,9 +280,8 @@ impl Drop for SecurityDescriptor {
 }
 
 struct DirectorySecurity {
-    _descriptor: SecurityDescriptor,
-    owner: windows_sys::Win32::Security::PSID,
-    dacl: Option<*mut ACL>,
+    descriptor: SecurityDescriptor,
+    owner: String,
     dacl_protected: bool,
 }
 
@@ -274,194 +308,67 @@ fn directory_security(handle: HANDLE) -> io::Result<DirectorySecurity> {
         }
         return Err(io::Error::from_raw_os_error(status as i32));
     }
+    if descriptor.is_null() {
+        return Err(invalid_dacl());
+    }
     let descriptor = SecurityDescriptor(descriptor);
     let mut control = 0u16;
     let mut revision = 0u32;
     if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut present = 0;
-    let mut defaulted = 0;
-    let mut checked_dacl = ptr::null_mut();
-    if unsafe {
-        GetSecurityDescriptorDacl(
-            descriptor.0,
-            &mut present,
-            &mut checked_dacl,
-            &mut defaulted,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
     Ok(DirectorySecurity {
-        _descriptor: descriptor,
-        owner,
-        dacl: (present != 0 && !checked_dacl.is_null()).then_some(checked_dacl),
+        descriptor,
+        owner: sid_text(owner)?,
         dacl_protected: control & SE_DACL_PROTECTED != 0,
     })
 }
 
-fn trusted_owner(owner: windows_sys::Win32::Security::PSID, sid: &Sid) -> bool {
-    if owner.is_null() {
-        return false;
+impl DirectorySecurity {
+    fn entries(&self) -> io::Result<Vec<windows_acl::Entry<'_>>> {
+        let (bytes, count) = self.descriptor.acl_bytes()?;
+        windows_acl::entries(&bytes[std::mem::size_of::<ACL>()..], count)
     }
-    if unsafe { EqualSid(owner, sid.value) } != 0 {
-        return true;
-    }
-    sid_text(owner).is_ok_and(|text| text == "S-1-5-32-544")
 }
 
 fn validate_jobs_dacl(security: &DirectorySecurity, sid: &Sid) -> io::Result<()> {
-    let Some(dacl) = security.dacl else {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "missing jobs directory DACL",
-        ));
+    let entries = security.entries()?;
+    let [ace] = entries.as_slice() else {
+        return Err(invalid_dacl());
     };
-    if !security.dacl_protected {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "unprotected jobs directory DACL",
-        ));
-    }
-    let mut info = ACL_SIZE_INFORMATION::default();
-    if unsafe {
-        GetAclInformation(
-            dacl,
-            (&raw mut info).cast(),
-            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if info.AceCount != 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "unexpected jobs directory ACE count",
-        ));
-    }
-    let mut raw_ace = ptr::null_mut();
-    if unsafe { GetAce(dacl, 0, &mut raw_ace) } == 0 || raw_ace.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let header = unsafe { (*raw_ace.cast::<ACCESS_ALLOWED_ACE>()).Header };
-    let expected_flags = (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) as u8;
-    if header.AceType != ACCESS_ALLOWED_ACE_TYPE
-        || (header.AceSize as usize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>()
-        || header.AceFlags != expected_flags
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "untrusted jobs directory DACL",
-        ));
-    }
-    let ace = raw_ace.cast::<ACCESS_ALLOWED_ACE>();
     let file_all_access = windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
-    let actual_mask = unsafe { (*ace).Mask };
-    let user = ace_sid(raw_ace, header.AceSize as usize)?;
-    if (actual_mask != GENERIC_ALL && actual_mask != file_all_access)
-        || unsafe { EqualSid(user, sid.value) } == 0
+    if !security.dacl_protected
+        || !ace.allow
+        || ace.flags != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) as u8
+        || (ace.mask != GENERIC_ALL && ace.mask != file_all_access)
+        || sid_text(ace.sid.as_ptr().cast_mut().cast())? != sid.text()?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "untrusted jobs directory DACL",
-        ));
+        return Err(invalid_dacl());
     }
     Ok(())
 }
 
-fn ace_sid(raw_ace: *mut std::ffi::c_void, ace_size: usize) -> io::Result<*mut std::ffi::c_void> {
-    let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-    if ace_size < sid_offset + 8 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "invalid taba directory DACL",
-        ));
-    }
-    let sid = unsafe {
-        raw_ace
-            .cast::<u8>()
-            .add(sid_offset)
-            .cast::<std::ffi::c_void>()
-    };
-    let sub_authorities = unsafe { *sid.cast::<u8>().add(1) as usize };
-    let sid_size = 8 + sub_authorities * std::mem::size_of::<u32>();
-    if sub_authorities > 15 || sid_offset + sid_size > ace_size {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "invalid taba directory DACL",
-        ));
-    }
-    Ok(sid)
-}
-
 fn validate_taba_dacl(security: &DirectorySecurity, sid: &Sid) -> io::Result<()> {
-    let Some(dacl) = security.dacl else {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "missing taba directory DACL",
-        ));
-    };
-    let mut info = ACL_SIZE_INFORMATION::default();
-    if unsafe {
-        GetAclInformation(
-            dacl,
-            (&raw mut info).cast(),
-            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
     let known_flags = (OBJECT_INHERIT_ACE
         | CONTAINER_INHERIT_ACE
         | NO_PROPAGATE_INHERIT_ACE
         | INHERIT_ONLY_ACE
         | INHERITED_ACE) as u8;
     let read_access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
-    for index in 0..info.AceCount {
-        let mut raw_ace = ptr::null_mut();
-        if unsafe { GetAce(dacl, index, &mut raw_ace) } == 0 || raw_ace.is_null() {
-            return Err(io::Error::last_os_error());
+    let user = sid.text()?;
+    for ace in security.entries()? {
+        if ace.flags & !known_flags != 0 {
+            return Err(invalid_dacl());
         }
-        let header = unsafe { (*raw_ace.cast::<ACCESS_ALLOWED_ACE>()).Header };
-        let ace_size = header.AceSize as usize;
-        if header.AceFlags & !known_flags != 0
-            || ace_size < std::mem::size_of::<ACCESS_ALLOWED_ACE>()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "untrusted taba directory DACL",
-            ));
+        if !ace.allow || ace.mask & !read_access == 0 {
+            continue;
         }
-        match header.AceType {
-            ACCESS_DENIED_ACE_TYPE => {
-                ace_sid(raw_ace, ace_size)?;
-            }
-            ACCESS_ALLOWED_ACE_TYPE => {
-                let ace = raw_ace.cast::<ACCESS_ALLOWED_ACE>();
-                let principal = ace_sid(raw_ace, ace_size)?;
-                let text = sid_text(principal)?;
-                let trusted = unsafe { EqualSid(principal, sid.value) } != 0
-                    || matches!(text.as_str(), "S-1-5-18" | "S-1-5-32-544")
-                    || (text == "S-1-3-0" && header.AceFlags & INHERIT_ONLY_ACE as u8 != 0);
-                if !trusted && unsafe { (*ace).Mask } & !read_access != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "untrusted taba directory DACL",
-                    ));
-                }
-            }
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "unknown taba directory ACE",
-                ));
-            }
+        let text = sid_text(ace.sid.as_ptr().cast_mut().cast())?;
+        let trusted = text == user
+            || matches!(text.as_str(), "S-1-5-18" | "S-1-5-32-544")
+            || (text == "S-1-3-0" && ace.flags & INHERIT_ONLY_ACE as u8 != 0);
+        if !trusted {
+            return Err(invalid_dacl());
         }
     }
     Ok(())
@@ -533,7 +440,9 @@ fn ensure_private_directory(
         .map_err(|e| Error::io(e, path))?;
     check_directory_handle(&file, path)?;
     let security = directory_security(file.as_raw_handle()).map_err(|e| Error::io(e, path))?;
-    if !trusted_owner(security.owner, sid) {
+    if security.owner != "S-1-5-32-544"
+        && security.owner != sid.text().map_err(|e| Error::io(e, path))?
+    {
         return Err(Error::msg(Code::Permission, "service.permissions").at(path));
     }
     let validate = if created {
@@ -1010,7 +919,7 @@ mod tests {
     fn set_test_dacl(path: &Path, sddl: &str, protected: bool) {
         let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
         let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC).unwrap();
-        let dacl = descriptor.dacl().unwrap();
+        let dacl = descriptor.dacl().unwrap().as_ptr();
         let protection = if protected {
             PROTECTED_DACL_SECURITY_INFORMATION
         } else {
@@ -1033,14 +942,13 @@ mod tests {
     fn dacl_snapshot(path: &Path) -> Vec<u8> {
         let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
         let security = directory_security(file.as_raw_handle()).unwrap();
-        let dacl = security.dacl.unwrap();
-        unsafe { slice::from_raw_parts(dacl.cast::<u8>(), (*dacl).AclSize as usize).to_vec() }
+        security.descriptor.acl_bytes().unwrap().0.to_vec()
     }
 
     fn owner_snapshot(path: &Path) -> String {
         let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
         let security = directory_security(file.as_raw_handle()).unwrap();
-        sid_text(security.owner).unwrap()
+        security.owner
     }
 
     #[test]
@@ -1056,7 +964,7 @@ mod tests {
         let sid = current_sid().unwrap();
         let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
         let security = directory_security(file.as_raw_handle()).unwrap();
-        assert!(unsafe { EqualSid(sid.value, security.owner) != 0 });
+        assert_eq!(sid.text().unwrap(), security.owner);
         assert!(security.dacl_protected);
         validate_taba_dacl(&security, &sid).unwrap();
         let before = dacl_snapshot(&dir);
@@ -1098,7 +1006,7 @@ mod tests {
         let sid = current_sid().unwrap();
         let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
         let security = directory_security(file.as_raw_handle()).unwrap();
-        assert!(unsafe { EqualSid(sid.value, security.owner) != 0 });
+        assert_eq!(sid.text().unwrap(), security.owner);
         validate_jobs_dacl(&security, &sid).unwrap();
         let before = dacl_snapshot(&dir);
         assert_eq!(private(dir.clone()).unwrap(), dir);
@@ -1115,7 +1023,7 @@ mod tests {
         let sid = current_sid().unwrap();
         let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
         let security = directory_security(file.as_raw_handle()).unwrap();
-        assert!(unsafe { EqualSid(sid.value, security.owner) != 0 });
+        assert_eq!(sid.text().unwrap(), security.owner);
         validate_jobs_dacl(&security, &sid).unwrap();
     }
 

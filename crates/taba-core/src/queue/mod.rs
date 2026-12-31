@@ -24,6 +24,8 @@ mod service;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+mod windows_acl;
 #[cfg(any(windows, target_os = "linux"))]
 pub use service::{jobs, jobs_interactive, submit, worker};
 
