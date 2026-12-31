@@ -16,6 +16,7 @@ parser.add_argument('out',type=Path)
 parser.add_argument('--route',choices=['gui-mouse','gui-keys','tui-mouse','tui-keys'])
 parser.add_argument('--scenario',type=int,choices=range(1,17))
 parser.add_argument('--only',choices=['tui','gui'])
+parser.add_argument('--has-gui',action='store_true',help='发行包包含桌面界面')
 parser.add_argument('--package-sha')
 args=parser.parse_args()
 if not __debug__:parser.error('验收禁止使用 Python 优化模式')
@@ -26,13 +27,17 @@ flows={1:[1,3],2:[5],51:[5],52:[5],3:[2,4],4:[5,11,12,13],6:[6,16],7:[7],9:[9],9
 
 if args.package_sha:
     flows.update({i:[7] for i in range(70,80)})
-    flows.update({53:[5],54:[5],101:[1],102:[1],111:[11],131:[13],141:[14],142:[14],151:[15],161:[16],201:[2]})
+    flows.update({301:[12],302:[8],303:[8]})
+    flows.update({53:[5],54:[5],101:[1],102:[1],111:[11],131:[13],141:[14],142:[14],151:[15],161:[16],201:[2],202:[2]})
     flows.update({i:[i] for i in (8,10,11,12,13,14,15)})
 
 def driver(route,flow):
     gui=route.startswith('gui')
     mode='mouse' if route.endswith('mouse') else 'keyboard'
-    if flow in range(70,80) or flow in (8,10,12,14,15,101,102,111,131,141,142,151,161,201) or (gui and flow in (3,11,12,13,53,54)):
+    if flow in (301,302,303):
+        script='gui_engine25.py' if gui else 'engine_ui25.py'
+        return script,[mode,{301:'301',302:'salvage',303:'recovery-multiple'}[flow]]
+    if flow in range(70,80) or flow in (8,10,12,14,15,101,102,111,131,141,142,151,161,201,202) or (gui and flow in (3,11,12,13,53,54)):
         script='gui_engine25.py' if gui else 'engine_ui25.py';params=[mode,str(flow)]
     elif flow in (6,7,9,91,92,93) or (gui and flow in (1,51,52)):
         script='gui_engine25.py' if gui else 'engine_ui25.py'
@@ -46,7 +51,7 @@ def driver(route,flow):
 def run(pair):
     route,flow=pair
     gui=route.startswith('gui')
-    exe=app/('taba-desktop' if gui else 'taba')
+    exe=app/'taba'
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     name=f'{route}-{flow}'
     folder=out/name;folder.mkdir(exist_ok=False)
@@ -57,7 +62,7 @@ def run(pair):
         p=sp.run([sys.executable,'-I',scripts/script,exe,folder,*params],capture_output=True,timeout=500)
     except sp.TimeoutExpired:
         p=sp.CompletedProcess([],124,b'',b'timeout')
-    row=dict(route=route,flow=flow,returncode=p.returncode,seconds=round(time.monotonic()-start,2),elf=binary)
+    row=dict(route=route,flow=flow,returncode=p.returncode,seconds=round(time.monotonic()-start,2),elf=binary,launch='gui' if gui else 'tui')
     if args.package_sha:row['package_sha256']=args.package_sha
     if p.returncode==0:
         try:r=json.loads(p.stdout)
@@ -81,9 +86,9 @@ failed=False
 ran=0
 for ui in ('tui','gui'):
     if args.only and args.only!=ui:continue
-    if ui=='gui' and not (app/'taba-desktop').exists():continue
+    if ui=='gui' and not args.has_gui:continue
     pairs=[(route,n) for route in (ui+'-mouse',ui+'-keys') if not args.route or route==args.route for n,ids in flows.items() if not args.scenario or args.scenario in ids]
-    if ui=='gui':pairs=[pair for pair in pairs if pair[1] in (1,6,7,8,9,10,14,15,91,92,93,51,52) or (args.package_sha and pair[1] in (*range(70,80),3,11,12,13,53,54,101,102,111,131,141,142,151,161,201))]
+    if ui=='gui':pairs=[pair for pair in pairs if pair[1] in (1,6,7,8,9,10,14,15,91,92,93,51,52) or (args.package_sha and pair[1] in (*range(70,80),3,11,12,13,53,54,101,102,111,131,141,142,151,161,201,202,301,302,303))]
     else:pairs=[pair for pair in pairs if pair[1] not in (11,13,51,52,53,54)]
     if args.package_sha:
         for route in {route for route,_ in pairs}:

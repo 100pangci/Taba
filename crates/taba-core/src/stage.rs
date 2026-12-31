@@ -16,13 +16,25 @@ use std::{
     },
 };
 
+mod reading;
+
 const NOTICE: &str = "Taba 暂存说明.txt";
-const MESSAGE: &str = "Taba · 任务暂存区\r\n\r\n请先确认所有 Taba 进程的任务已经结束。任务仍可能在使用这里的文件。\r\n如果任务意外中断，请保留原件与本目录，在副本上测试压缩包并核对内容。\r\n数字文件可能是部分解压的数据。original、restore 和 saved 开头的文件可能是原件或备份。\r\n内容可能未加密。请勿直接执行、分享或把此目录加入新包。\r\nTaba 不会在下次启动时自动清理本目录。\r\n";
 
 struct Member {
     id: u128,
     // Once verified, a file must stay unchanged through handoff.
     sealed: Option<Stamp>,
+    // Originals moved by an overwrite require a final writer check.
+    displaced: bool,
+}
+
+impl Member {
+    fn unchanged(&self, path: &Path) -> bool {
+        match &self.sealed {
+            Some(expected) => stamp(path).as_ref().ok() == Some(expected),
+            None => !self.displaced,
+        }
+    }
 }
 
 pub(crate) struct Stage {
@@ -31,9 +43,74 @@ pub(crate) struct Stage {
     guard: Option<DirGuard>,
     members: Mutex<HashMap<OsString, Member>>,
     preserve: AtomicBool,
+    lease: Mutex<Option<Reservation>>,
+    reader: Option<File>,
+}
+
+/// A reservation is owned by its stage. An Arc clone of a nested archive,
+/// a preview or a background reader never double-counts that stage.
+const MAX_TEMP: u64 = 8 * 1024 * 1024 * 1024;
+static RESERVED: Mutex<(u64, usize)> = Mutex::new((0, 0));
+pub(crate) struct Reservation(u64);
+impl Reservation {
+    fn acquire(dir: &Path, known: Option<u64>, ceiling: u64) -> Result<Self> {
+        let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
+        let mut used = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = MAX_TEMP.min(free / 2).saturating_sub(used.0).min(ceiling);
+        let need = known.unwrap_or(limit);
+        if limit == 0 || need > limit || used.1 >= 64 {
+            return Err(Error::localized(
+                Code::Limit,
+                "error.compound",
+                [("size", size(limit))],
+            ));
+        }
+        used.0 += need;
+        used.1 += 1;
+        Ok(Self(need))
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut used = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
+        used.0 -= self.0;
+        used.1 -= 1;
+    }
+}
+impl Stage {
+    /// Call before handing the limit to the SDK. It enforces this for both
+    /// streamed writes and SetSize, including entries without a known size.
+    pub(crate) fn reserve(&self, known: Option<u64>) -> Result<u64> {
+        self.reserve_within(known, MAX_TEMP)
+    }
+    pub(crate) fn retain_budget(&self) -> Option<Reservation> {
+        self.lease.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+    pub(crate) fn reserve_within(&self, known: Option<u64>, ceiling: u64) -> Result<u64> {
+        let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = lease.as_ref() {
+            return Ok(active.0);
+        }
+        let reservation = Reservation::acquire(&self.dir, known, ceiling)?;
+        let limit = reservation.0;
+        *lease = Some(reservation);
+        Ok(limit)
+    }
+    pub(crate) fn measured(&self, bytes: u64) -> Result<()> {
+        let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
+        let item = lease
+            .as_mut()
+            .ok_or_else(|| Error::msg(Code::Internal, "compound.size"))?;
+        if bytes > item.0 {
+            return Err(Error::msg(Code::Limit, "compound.size"));
+        }
+        RESERVED.lock().unwrap_or_else(|e| e.into_inner()).0 -= item.0 - bytes;
+        item.0 = bytes;
+        Ok(())
+    }
 }
 fn changed(p: &Path) -> Error {
-    Error::new(Code::Changed, "暂存对象发生变化，已停止交付").at(p)
+    Error::msg(Code::Changed, "stage.changed").at(p)
 }
 impl Stage {
     /// A hint for directory listings, never a grant to delete or overwrite.
@@ -47,15 +124,11 @@ impl Stage {
 
     pub(crate) fn reject_source(path: &Path) -> Result<()> {
         if Self::marked(path) {
-            return Err(Error::new(
-                Code::UnsafePath,
-                "来源含任务暂存目录，可能有未加密数据。请先核对暂存说明并另选来源",
-            )
-            .at(path));
+            return Err(Error::msg(Code::UnsafePath, "stage.source").at(path));
         }
         Ok(())
     }
-    fn open(base: &Path) -> Result<Self> {
+    pub(crate) fn open(base: &Path) -> Result<Self> {
         let _parent = DirGuard::take(base, false)?;
         #[cfg(target_os = "linux")]
         let base_anchor = _parent.anchor();
@@ -86,12 +159,21 @@ impl Stage {
             guard: Some(guard),
             members: Mutex::default(),
             preserve: AtomicBool::new(false),
+            lease: Mutex::default(),
+            reader: None,
         };
         // Fixed, non-sensitive instructions survive abrupt process termination.
         // No user-supplied paths, input names or secrets are stored here.
         let note = stage.dir.join(NOTICE);
         let mut file = stage.create(&note)?;
-        file.write_all(MESSAGE.as_bytes())?;
+        static INSTRUCTIONS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            [
+                Language::Chinese.text("stage.instructions"),
+                Language::English.text("stage.instructions"),
+            ]
+            .concat()
+        });
+        file.write_all(INSTRUCTIONS.as_bytes())?;
         file.sync_all()?;
         drop(file);
         stage.seal(&note)?;
@@ -117,17 +199,19 @@ impl Stage {
         if stage.clean() {
             return result;
         }
-        let notice = format!("有待核对的暂存文件，已保留目录 {}", stage.path().display());
+        let args = [("path", stage.path().display().to_string())];
         match result {
             Ok(data) => {
-                let mut error = Error::new(Code::Changed, notice).at(stage.path());
+                let mut error =
+                    Error::localized(Code::Changed, "error.retained", args).at(stage.path());
                 error.partial = report(data).map(Box::new);
                 Err(error)
             }
-            Err(mut error) => {
-                error.message.push_str(" · ");
-                error.message.push_str(&notice);
-                Err(error)
+            Err(mut cause) => {
+                let mut error = Error::localized(cause.code, "error.retained_after", args);
+                error.partial = cause.partial.take();
+                error.path = cause.path.take();
+                Err(error.caused_by(cause))
             }
         }
     }
@@ -145,6 +229,14 @@ impl Stage {
         guard.verify(&self.dir)?;
         Ok(guard)
     }
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn checked_dir(&self) -> Result<&DirGuard> {
+        let guard = self.guard.as_ref().ok_or_else(|| changed(&self.dir))?;
+        if stamp(&self.dir)?.id != self.id {
+            return Err(changed(&self.dir));
+        }
+        Ok(guard)
+    }
     pub(crate) fn path(&self) -> &Path {
         &self.dir
     }
@@ -160,7 +252,14 @@ impl Stage {
         if id == 0 || files.contains_key(name) {
             return Err(changed(path));
         }
-        files.insert(name.to_owned(), Member { id, sealed: None });
+        files.insert(
+            name.to_owned(),
+            Member {
+                id,
+                sealed: None,
+                displaced: false,
+            },
+        );
         Ok(())
     }
     pub(crate) fn create(&self, path: &Path) -> Result<File> {
@@ -250,7 +349,7 @@ impl Stage {
         let verified = self.open_owned(from, false)?;
         #[cfg(target_os = "linux")]
         {
-            linux::publish(from, to, &verified, None, expected)
+            linux::publish(from, to, &verified, None, expected).map(drop)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -258,8 +357,15 @@ impl Stage {
             place_new(from, to)
         }
     }
-    pub(crate) fn swap(&self, from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
-        let apply = || self.swap_inner(from, to, before, saved);
+    pub(crate) fn swap(
+        &self,
+        from: &Path,
+        to: &Path,
+        before: &Stamp,
+        saved: &Path,
+        prior: Prior<'_>,
+    ) -> Result<()> {
+        let apply = || self.swap_inner(from, to, before, saved, prior);
         #[cfg(target_os = "linux")]
         {
             crate::queue::journal::deliver(from, to, apply)
@@ -269,7 +375,14 @@ impl Stage {
             apply()
         }
     }
-    fn swap_inner(&self, from: &Path, to: &Path, before: &Stamp, saved: &Path) -> Result<()> {
+    fn swap_inner(
+        &self,
+        from: &Path,
+        to: &Path,
+        before: &Stamp,
+        saved: &Path,
+        prior: Prior<'_>,
+    ) -> Result<()> {
         self.leaf(saved)?;
         if existing(saved)?.is_some() {
             return Err(changed(saved));
@@ -280,22 +393,46 @@ impl Stage {
         let expected = self.members.lock().unwrap()[self.leaf(from)?].id;
         #[cfg(target_os = "linux")]
         let verified = self.open_owned(from, false)?;
+        #[cfg(target_os = "linux")]
+        let mut rolled_back = None;
         match replace(
             from,
             to,
             before,
             saved,
+            prior,
             #[cfg(target_os = "linux")]
             &verified,
+            #[cfg(target_os = "linux")]
+            &mut rolled_back,
         ) {
-            Ok(()) if stamp(to).ok().is_some_and(|s| s.id == expected) => {
-                self.record(saved, before.id)
+            Ok(backup)
+                if backup.id == before.id && stamp(to).ok().is_some_and(|s| s.id == expected) =>
+            {
+                // Never discard a backup modified via a still-open descriptor
+                // after verification, including during post-publication tests.
+                self.record(saved, before.id)?;
+                let mut members = self.members.lock().unwrap();
+                let record = members.get_mut(self.leaf(saved)?).unwrap();
+                record.sealed = Some(backup);
+                record.displaced = true;
+                Ok(())
             }
-            Ok(()) => {
+            Ok(_) => {
                 self.preserve.store(true, Ordering::Release);
                 Err(changed(to))
             }
             Err(e) => {
+                // An exchange followed by a verified rollback changes ctime.
+                // Only accept that exact returned stamp for normal cleanup.
+                #[cfg(target_os = "linux")]
+                if let Some(staged) = rolled_back
+                    && let Some(member) = self.members.lock().unwrap().get_mut(self.leaf(from)?)
+                    && let Some(sealed) = &mut member.sealed
+                    && staged.id == member.id
+                {
+                    sealed.changed = staged.changed;
+                }
                 // Keep all possible recovery copies if Windows partially moved
                 // the original or a different object appeared during replacement.
                 if !matches!(existing(saved), Ok(None)) || !to.exists() {
@@ -306,13 +443,28 @@ impl Stage {
         }
     }
 
+    pub(crate) fn keep_for_recovery(&self) {
+        self.preserve.store(true, Ordering::Release);
+    }
     fn clean(&mut self) -> bool {
         let Some(mut guard) = self.guard.take() else {
             return true;
         };
-        if self.preserve.load(Ordering::Acquire)
-            || stamp(self.path()).ok().is_none_or(|v| v.id != self.id)
-        {
+        if stamp(self.path()).ok().is_none_or(|v| v.id != self.id) {
+            // If the containing folder moved, name the verified recovery
+            // directory in the diagnostic. Never use the discovered path
+            // as new permission to clean or publish anything.
+            #[cfg(target_os = "linux")]
+            if let Ok(moved) = fs::read_link(guard.anchor())
+                && moved.is_absolute()
+                && guard.verify(&moved).is_ok()
+                && stamp(&moved).is_ok_and(|s| s.id == self.id)
+            {
+                self.dir = moved;
+            }
+            return false;
+        }
+        if self.preserve.load(Ordering::Acquire) {
             return false;
         }
         // Published items have already been moved out. Enumerate only what
@@ -334,25 +486,17 @@ impl Stage {
                 ok = false;
                 continue;
             };
-            if record
-                .sealed
-                .as_ref()
-                .is_some_and(|s| stamp(&entry.path()).as_ref().ok() != Some(s))
-                || !remove_verified(&entry.path(), record.id, false)
-            {
+            if !remove_staged_file(&entry.path(), record) {
                 ok = false;
             }
         }
+        drop(self.reader.take());
         if !ok {
             return false;
         }
         let note = self.dir.join(NOTICE);
         if let Some(record) = members.get(std::ffi::OsStr::new(NOTICE))
-            && (record
-                .sealed
-                .as_ref()
-                .is_some_and(|s| stamp(&note).as_ref().ok() != Some(s))
-                || !remove_verified(&note, record.id, false))
+            && (!record.unchanged(&note) || !remove_verified(&note, record.id, false))
         {
             return false;
         }
@@ -366,19 +510,65 @@ impl Drop for Stage {
     }
 }
 
+#[cfg(not(windows))]
+fn remove_staged_file(path: &Path, record: &Member) -> bool {
+    // Publication and its independent read-back may be far apart. A new
+    // writer can hold the previous inode by now, even with no visible
+    // change yet. Keep the read lease through the final check and unlink.
+    #[cfg(target_os = "linux")]
+    let _lease = if record.displaced {
+        let Some(sealed) = &record.sealed else {
+            return false;
+        };
+        let Ok(lease) = FileLease::readers_only(path, sealed) else {
+            return false;
+        };
+        if lease.check().is_err() {
+            return false;
+        }
+        Some(lease)
+    } else {
+        None
+    };
+    record.unchanged(path) && remove_verified(path, record.id, false)
+}
+
 #[cfg(windows)]
-fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+fn remove_staged_file(path: &Path, record: &Member) -> bool {
+    remove_windows(path, record.id, false, Some(record), None, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+    remove_windows(path, expected, dir, None, None, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn remove_document(path: &Path, version: &crate::Stamp, exclusive: bool) -> bool {
+    remove_windows(path, version.id, false, None, Some(version), exclusive)
+}
+
+#[cfg(windows)]
+fn remove_windows(
+    path: &Path,
+    expected: u128,
+    dir: bool,
+    stage: Option<&Member>,
+    version: Option<&crate::Stamp>,
+    exclusive: bool,
+) -> bool {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let Ok(file) = File::options()
         .access_mode(FILE_READ_ATTRIBUTES | DELETE)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(if exclusive { 0 } else { FILE_SHARE_READ })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
     else {
         return false;
     };
-    if file_identity(&file, path).ok() != Some(expected)
+    if version.is_some_and(|v| crate::stamp(path).as_ref().ok() != Some(v))
+        || file_identity(&file, path).ok() != Some(expected)
         || file
             .metadata()
             .ok()
@@ -388,6 +578,46 @@ fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     }
     // The same open handle is used for inspection and removal. No path
     // lookup follows the identity check. Directories must already be empty.
+    if let Some(record) = stage {
+        // Recheck the version after the open has excluded writers and renames.
+        if !record.unchanged(path) {
+            return false;
+        }
+        // ReplaceFileW may have moved a file that still has shared readers.
+        // Classic disposition leaves the backup name pending, preventing the
+        // stage from being removed until the last reader closes. Unlink only
+        // our verified stage entry. Do not override read-only attributes.
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: the checked handle and matching disposition buffer remain
+        // valid for this synchronous call.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        } != 0
+        {
+            return true;
+        }
+        if !std::io::Error::last_os_error()
+            .raw_os_error()
+            .is_some_and(|e| {
+                matches!(
+                    e as u32,
+                    ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED
+                )
+            })
+        {
+            return false;
+        }
+    }
     // windows-sys 0.101 起 DeleteFile 是 BOOL 的原始字节，不再是 bool。
     let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     unsafe {
@@ -401,11 +631,11 @@ fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
+pub(crate) fn remove_verified(path: &Path, expected: u128, dir: bool) -> bool {
     linux::remove(path, expected, dir).is_ok()
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn remove_verified(_path: &Path, _expected: u128, _dir: bool) -> bool {
+pub(crate) fn remove_verified(_path: &Path, _expected: u128, _dir: bool) -> bool {
     // No publication or deletion before a platform adapter is implemented.
     false
 }
@@ -451,7 +681,13 @@ mod tests {
             stage.create(&owned)?.write_all(b"owned")?;
             stage.seal(&owned)?;
             fs::write(&backup, b"unrelated")?;
-            stage.swap(&owned, &dest, &before, &backup)?;
+            stage.swap(
+                &owned,
+                &dest,
+                &before,
+                &backup,
+                Prior::File(crate::extract::hash(&dest, &Control::default())?),
+            )?;
             Ok(Report::default())
         })
         .unwrap_err();
@@ -460,6 +696,78 @@ mod tests {
         let backup = PathBuf::from(e.path.unwrap());
         assert_eq!(fs::read(&backup).unwrap(), b"unrelated");
         assert!(!backup.with_file_name("new").exists());
+    }
+    #[test]
+    fn idle_writer_on_a_displaced_original_keeps_the_backup_and_delivery_record() {
+        let tmp = sandbox();
+        let dest = tmp.path().join("destination");
+        fs::write(&dest, b"first").unwrap();
+        let before = stamp(&dest).unwrap();
+        let mut writer = None;
+        let result = Stage::write(tmp.path(), |stage| {
+            let candidate = stage.path().join("next");
+            let saved = stage.path().join("saved");
+            stage.create(&candidate)?.write_all(b"published")?;
+            let prior = Prior::File(crate::extract::hash(&dest, &Control::default())?);
+            stage.swap(&candidate, &dest, &before, &saved, prior)?;
+            // Acquired after post-exchange verification. There is no
+            // change of size, timestamps or content to detect at cleanup.
+            writer = Some(File::options().write(true).open(&saved)?);
+            Ok(Report {
+                completed: vec!["destination".into()],
+                ..Report::default()
+            })
+        });
+        let mut writer = writer.unwrap();
+        writer.write_all(b"later").unwrap();
+        writer.sync_all().unwrap();
+        drop(writer);
+        let err = result.unwrap_err();
+        assert_eq!(err.code, Code::Changed);
+        assert_eq!(err.partial.unwrap().completed, ["destination"]);
+        assert_eq!(fs::read(&dest).unwrap(), b"published");
+        let backup = PathBuf::from(err.path.unwrap()).join("saved");
+        assert_eq!(stamp(&backup).unwrap().id, before.id);
+        assert_eq!(fs::read(backup).unwrap(), b"later");
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn late_write_on_displaced_handle_is_never_cleaned_up() {
+        let tmp = sandbox();
+        let dest = tmp.path().join("destination");
+        fs::write(&dest, b"first").unwrap();
+        let before = stamp(&dest).unwrap();
+        let digest = crate::extract::hash(&dest, &Control::default()).unwrap();
+        // A pre-existing writer must abort the swap. Keep a reader
+        // pinned here and acquire write access to the very same inode
+        // only after publication to exercise the cleanup boundary.
+        use std::os::fd::AsRawFd;
+        let prior = File::open(&dest).unwrap();
+        let err = Stage::scratch(tmp.path(), |stage| {
+            let candidate = stage.path().join("next");
+            stage.create(&candidate)?.write_all(b"published")?;
+            stage.swap(
+                &candidate,
+                &dest,
+                &before,
+                &stage.path().join("saved"),
+                Prior::File(digest),
+            )?;
+            let mut other = File::options()
+                .write(true)
+                .open(format!("/proc/self/fd/{}", prior.as_raw_fd()))?;
+            assert_eq!(file_identity(&other, &dest)?, before.id);
+            other.write_all(b"late change")?;
+            other.sync_all()?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.code, Code::Changed);
+        assert_eq!(fs::read(&dest).unwrap(), b"published");
+        assert_eq!(
+            fs::read(PathBuf::from(err.path.unwrap()).join("saved")).unwrap(),
+            b"late change"
+        );
     }
     #[test]
     fn recovery_keeps_completed_inventory_and_unrelated_subtree() {
@@ -521,6 +829,34 @@ mod linux_tests {
         let sock = root.path().join("sock");
         let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         assert_eq!(stamp(&sock).unwrap_err().code, Code::UnsafePath);
+    }
+
+    #[test]
+    fn competing_preflight_and_replacement_cannot_break_the_publishers_read_lease() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shared");
+        fs::write(&path, b"original").unwrap();
+        let before = stamp(&path).unwrap();
+        // Pause a publisher after the exclusive lock and its idle-writer check.
+        let owner = open_snapshot(&path, &before).unwrap();
+        owner.try_lock().unwrap();
+        let readers = FileLease::readers_only(&path, &before).unwrap();
+        let probe = extract::read_for_replacement(&path, &before).unwrap();
+        drop(probe);
+        readers.check().unwrap();
+        let err = save_sidecar(&path, Some(&before), b"contender").unwrap_err();
+        assert_eq!(err.code, Code::Conflict);
+        readers.check().unwrap();
+        assert_eq!(stamp(&path).unwrap(), before);
+        drop(readers);
+        drop(owner);
+        save_sidecar(&path, Some(&before), b"verified").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"verified");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

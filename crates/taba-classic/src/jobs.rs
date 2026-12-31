@@ -1,7 +1,17 @@
 use crate::*;
+#[derive(Clone, Default)]
+pub(super) enum OpenFrom {
+    #[default]
+    Direct,
+    Incoming(Arc<transfer::Incoming>),
+    Recent {
+        home: PathBuf,
+    },
+}
 pub(super) struct Navigation {
     pub control: Control,
     pub loc: Location,
+    origin: OpenFrom,
     travel: Travel,
     locate: Option<String>,
     rx: mpsc::Receiver<Result<View>>,
@@ -9,98 +19,139 @@ pub(super) struct Navigation {
     last_draw: Instant,
 }
 impl Navigation {
-    fn label(&self) -> &'static str {
+    fn label_id(&self) -> &'static str {
         if self.loc.filter.is_some() {
-            "查找"
+            "cmd.Find"
         } else {
-            "打开"
+            "nav.open"
         }
     }
-    fn object(&self) -> String {
+    fn object(&self) -> Message {
         let p = &self.loc.place;
         let address = p.address(!p.base.is_empty());
-        self.loc
-            .filter
-            .as_ref()
-            .map(|f| format!("{} · 查找“{}”", address, f.query))
-            .unwrap_or(address)
+        if let Some(f) = &self.loc.filter {
+            Message::new(
+                "archive.paths",
+                [
+                    ("path", Argument::Raw(address)),
+                    ("query", Argument::Raw(f.query.clone())),
+                ],
+            )
+        } else {
+            Message::raw(address)
+        }
     }
 }
 pub(super) enum Operation {
+    Transfer(Box<transfers::Action>),
+    ExportFiles(Arc<transfer::FileSet>, PathBuf),
+    Document(Box<edits::Action>),
+    Enqueue(Box<Operation>),
     Create(PathBuf, Vec<PathBuf>, CreateOptions),
     InspectDeletion(Arc<Archive>, Selection),
     Delete(Arc<Archive>, DeleteRequest),
     PreviewDisk(PathBuf),
     PreviewEntry(Arc<Archive>, String),
     Read(PathBuf, Cmd),
+    Salvage(PathBuf, PathBuf),
+    Repair(PathBuf, PathBuf, Option<Arc<rar::RecoveryPlan>>),
     Test(Arc<Archive>),
-    Extract(Arc<Archive>, ExtractRequest),
+    Extract(Arc<Archive>, ExtractRequest, Option<MemberPolicy>),
     Batch(batch::BatchPlans),
 }
 impl Operation {
-    pub fn label(&self) -> &'static str {
+    fn label_id(&self) -> &'static str {
         match self {
-            Self::Create(..) => "添加",
-            Self::InspectDeletion(..) | Self::Delete(..) => "删除",
-            Self::PreviewDisk(_) | Self::PreviewEntry(..) => "查看",
-            Self::Read(_, Cmd::Test) | Self::Test(_) => "测试",
-            Self::Read(_, Cmd::Extract) => "解压到",
-            Self::Read(_, _) => "读取压缩包",
-            Self::Extract(_, _) => "解压到",
-            Self::Batch(_) => "批量处理",
+            Self::Document(action) => action.label(),
+            Self::Transfer(action) => action.label(),
+            Self::ExportFiles(..) => "transfer.export",
+            Self::Enqueue(op) => op.label_id(),
+            Self::Salvage(..) => "salvage.title",
+            Self::Repair(..) => "form.repair",
+            Self::Create(..) => "cmd.Add",
+            Self::InspectDeletion(..) | Self::Delete(..) => "cmd.Delete",
+            Self::PreviewDisk(_) | Self::PreviewEntry(..) => "cmd.Preview",
+            Self::Read(_, Cmd::Test) | Self::Test(_) => "cmd.Test",
+            Self::Read(_, Cmd::Extract) => "cmd.Extract",
+            Self::Read(_, _) => "task.read",
+            Self::Extract(..) => "cmd.Extract",
+            Self::Batch(_) => "task.batch",
         }
     }
-    pub fn object(&self) -> String {
+    fn object(&self) -> Message {
         match self {
-            Self::Create(p, s, _) => format!("{} 个来源 → {}", s.len(), p.display()),
-            Self::InspectDeletion(a, _) | Self::Delete(a, _) => a.path.display().to_string(),
-            Self::PreviewDisk(p) => p.display().to_string(),
-            Self::PreviewEntry(_, id) => id.clone(),
-            Self::Read(p, _) => p.display().to_string(),
-            Self::Test(a) => a.path.display().to_string(),
-            Self::Extract(a, r) => format!("{} → {}", a.path.display(), r.dest.display()),
-            Self::Batch(plans) => format!("{} 个压缩包", plans.infos().len()),
+            Self::Document(action) => Message::raw(action.object()),
+            Self::Transfer(action) => Message::raw(action.object()),
+            Self::ExportFiles(_, p) | Self::PreviewDisk(p) | Self::Read(p, _) => {
+                Message::raw(p.display().to_string())
+            }
+            Self::Enqueue(op) => op.object(),
+            Self::Create(p, sources, _) => Message::new(
+                "task.create",
+                [
+                    ("sources", Argument::Count("sources", sources.len())),
+                    ("path", Argument::Raw(p.display().to_string())),
+                ],
+            ),
+            Self::InspectDeletion(a, _) | Self::Delete(a, _) | Self::Test(a) => {
+                Message::raw(a.logical_name())
+            }
+            Self::PreviewEntry(_, id) => Message::raw(id.clone()),
+            Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
+                Message::raw(format!("{} → {}", src.display(), dst.display()))
+            }
+            Self::Extract(a, r, _) => {
+                Message::raw(format!("{} → {}", a.logical_name(), r.dest.display()))
+            }
+            Self::Batch(plans) => Message::value(Argument::Count("archives", plans.infos().len())),
         }
     }
-    fn details(&self) -> Vec<String> {
+    fn details(&self, lang: Language) -> Vec<String> {
+        let number = |id: &str, n: usize| lang.format(id, &[("count", &n.to_string())]);
         let mut lines = Vec::new();
         match self {
+            Self::Enqueue(op) => return op.details(lang),
             Self::Create(_, sources, options) => {
                 lines.push(format!(
                     "{} · {} · {}",
                     options.format.name(),
-                    options.level.label(),
-                    crate::actions::options_text(options)
+                    lang.text(options.level.label_id()),
+                    crate::actions::options_message(options).render(lang)
                 ));
-                lines.push(format!("来源共 {} 项", sources.len()));
+                lines.push(number("task.source_count", sources.len()));
                 lines.extend(sources.iter().take(64).map(|s| s.display().to_string()));
                 if sources.len() > 64 {
-                    lines.push("仅列出前 64 项".into());
+                    lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::Extract(_, r) => {
-                lines.push(format!(
-                    "起点 /{}   ·   同名处理 {}",
-                    r.selection.base,
-                    r.conflict.label()
+            Self::Extract(_, r, policy) => {
+                if let Some(policy) = policy {
+                    lines.push(lang.text(policy.label()).to_owned());
+                }
+                lines.push(lang.format(
+                    "task.location",
+                    &[
+                        ("base", &r.selection.base),
+                        ("conflict", lang.text(r.conflict.label_id())),
+                    ],
                 ));
                 if r.selection.entries.is_empty() {
-                    lines.push("提取起点内全部内容".into());
+                    lines.push(lang.text("task.exact_scope").into());
                 } else {
-                    lines.push(format!("选定 {} 项", r.selection.entries.len()));
+                    lines.push(number("task.selected", r.selection.entries.len()));
                     lines.extend(r.selection.entries.iter().take(64).cloned());
                     if r.selection.entries.len() > 64 {
-                        lines.push("仅列出前 64 项".into());
+                        lines.push(lang.text("batch.limit").into());
                     }
                 }
             }
             Self::InspectDeletion(a, s) => {
-                lines.push(a.path.display().to_string());
-                lines.push(format!("勾选 {} 项，正在核对目录后代", s.entries.len()));
+                lines.push(a.logical_name());
+                lines.push(number("task.inspect", s.entries.len()));
                 lines.extend(s.entries.iter().take(64).cloned());
             }
             Self::Delete(a, r) => {
-                lines.push(format!("移除 {} 个条目", r.indices.len()));
+                lines.push(number("task.erase", r.indices.len()));
                 lines.extend(
                     r.indices
                         .iter()
@@ -108,40 +159,114 @@ impl Operation {
                         .filter_map(|&i| a.entries.get(i as usize).map(|e| e.path.clone())),
                 );
                 if r.indices.len() > 64 {
-                    lines.push("仅列出前 64 项".into());
+                    lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::PreviewEntry(a, _) => lines.push(a.path.display().to_string()),
+            Self::PreviewEntry(a, _) => lines.push(a.logical_name()),
             Self::Batch(plans) => {
                 let infos = plans.infos();
-                lines.push(format!("共 {} 个批处理计划", infos.len()));
+                lines.push(number("task.plans", infos.len()));
                 lines.extend(infos.iter().take(64).map(|info| {
                     let dest = info
                         .dest
                         .as_ref()
                         .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "（内存测试）".into());
+                        .unwrap_or_else(|| lang.text("task.test_memory").into());
                     format!("{} → {dest}", info.source.display())
                 }));
                 if infos.len() > 64 {
-                    lines.push("仅列出前 64 项".into());
+                    lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::Test(a) => lines.push(format!(
-                "{}  ·  {} 卷  ·  {} 个条目",
-                a.format.name(),
-                a.parts.len(),
-                a.entries.len()
+            Self::Test(a) => lines.push(lang.format(
+                "task.volumes",
+                &[
+                    ("format", a.format.name()),
+                    ("volumes", &lang.count("archive.volumes", a.parts.len())),
+                    ("entries", &lang.count("archive.entries", a.entries.len())),
+                ],
             )),
             _ => (),
         }
         lines
     }
-    fn run(&self, pass: Option<&str>, c: &Control, terminal: bool) -> Result<Outcome> {
+    fn run(
+        &self,
+        pass: Option<&str>,
+        c: &Control,
+        terminal: bool,
+        binding: &Binding,
+    ) -> Result<Outcome> {
         match self {
-            Self::Create(p, sources, settings) => {
-                Ok(Outcome::Written(create(p, sources, settings, c)?))
+            Self::ExportFiles(files, p) => Ok(Outcome::Written(files.export(p, c)?)),
+            Self::Transfer(action) => Ok(Outcome::Transfer(Box::new(action.run(pass, c)?))),
+            Self::Document(action) => {
+                Ok(Outcome::Document(Box::new(action.run(pass, c, binding)?)))
             }
+            #[cfg(target_os = "linux")]
+            Self::Enqueue(op) => {
+                let (plans, secret) = match op.as_ref() {
+                    Self::Read(source, Cmd::Test) => {
+                        (vec![queue::Plan::read_with(source.clone(), None, c)?], None)
+                    }
+                    Self::Batch(plans) => (plans.plans.clone(), pass),
+                    Self::Create(output, sources, options) => (
+                        vec![queue::Plan::create_with(
+                            output.clone(),
+                            sources.clone(),
+                            options,
+                            c,
+                        )?],
+                        options.password.as_ref().map(|p| p.as_str()),
+                    ),
+                    Self::Extract(a, req, None) if a.chain.is_empty() => {
+                        let plan = queue::Plan::read_with(a.path.clone(), Some(req), c)?;
+                        a.check_source_with(c)?;
+                        (vec![plan], pass)
+                    }
+                    _ => return Err(Error::option("task.background_unsupported")),
+                };
+                binding.verify(c)?;
+                c.commit()?;
+                Ok(Outcome::Submitted(queue::submit(plans, None, secret)?))
+            }
+            #[cfg(not(target_os = "linux"))]
+            Self::Enqueue(_) => Err(Error::msg(Code::Unsupported, "queue.linux")),
+            Self::Salvage(src, dst) => Ok(Outcome::Written(salvage(src, dst, pass, c)?)),
+            Self::Repair(src, dst, plan) => Ok(Outcome::Written(rar::repair_with(
+                src,
+                dst,
+                plan.as_ref().is_some_and(|p| !p.single()),
+                plan.as_deref(),
+                c,
+            )?)),
+            Self::Create(p, sources, settings) if binding.external.is_some() => {
+                let input = binding.external.as_ref().unwrap();
+                if input.paths() != sources {
+                    return Err(Error::option("error.context"));
+                }
+                Ok(Outcome::Written(input.create(
+                    p,
+                    settings,
+                    binding.engine.as_ref().map(rar::ProbeIdentity::path),
+                    c,
+                    |_| {
+                        if binding.engine.as_ref().is_some_and(|e| !e.current()) {
+                            Err(preflight::engine_changed())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )?))
+            }
+            Self::Create(p, sources, settings) => Ok(Outcome::Written(create_guarded(
+                p,
+                sources,
+                settings,
+                c,
+                binding.engine.as_ref().map(rar::ProbeIdentity::path),
+                |control| binding.verify(control),
+            )?)),
             Self::InspectDeletion(a, s) => {
                 let req = DeleteRequest::prepare_with_control(a, s.clone(), c)?;
                 Ok(Outcome::Plan(Box::new(crate::actions::delete_plan(
@@ -152,19 +277,32 @@ impl Operation {
                 )?)))
             }
             Self::Delete(a, request) => Ok(Outcome::Written(delete(a, request, c)?)),
-            Self::PreviewDisk(p) => Ok(Outcome::Text(preview_disk(p, c)?)),
+            Self::PreviewDisk(p) => {
+                let text = preview_disk(p, c)?;
+                binding.verify(c)?;
+                Ok(Outcome::Text(text))
+            }
             Self::PreviewEntry(a, path) => Ok(Outcome::Text(preview_entry(a, path, pass, c)?)),
             Self::Read(p, cmd) => {
                 let archive = Arc::new(list(p, pass, c)?);
-                if *cmd == Cmd::Extract {
-                    validate_index_with_control(&archive, c)?
+                let mut special = false;
+                if *cmd == Cmd::Extract
+                    && let Err(e) = validate_index_with_control(&archive, c)
+                {
+                    if MemberPolicy::choices(archive.format).is_empty()
+                        || !matches!(e.code, Code::Ambiguous | Code::UnsafePath)
+                    {
+                        return Err(e);
+                    }
+                    special = true;
                 }
                 if *cmd == Cmd::Test {
-                    Self::Test(archive).run(pass, c, terminal)
+                    Self::Test(archive).run(pass, c, terminal, binding)
                 } else {
                     Ok(Outcome::Archive(
                         archive,
                         *cmd,
+                        special,
                         pass.map(|s| Secret::new(s.to_owned())),
                     ))
                 }
@@ -175,30 +313,49 @@ impl Operation {
                     a.warnings,
                     vec![
                         if a.warnings != 0 {
-                            format!("完整性通过，包头警告 0x{:X}", a.warnings)
+                            Message::new(
+                                "task.verify_ok",
+                                [("warning", Argument::Raw(format!("{:X}", a.warnings)))],
+                            )
                         } else {
-                            "完整性测试通过".into()
+                            Message::text("task.check")
                         },
-                        a.path.display().to_string(),
-                        format!("共 {} 个条目", a.entries.len()),
+                        Message::raw(a.logical_name()),
+                        Message::new(
+                            "task.total",
+                            [("count", Argument::Raw(a.entries.len().to_string()))],
+                        ),
                     ],
                 ))
             }
-            Self::Extract(a, r) => Ok(Outcome::Written(extract(a, r, pass, c)?)),
-            Self::Batch(plans) => Ok(Outcome::Written(crate::batch::run_plans(plans, pass, c)?)),
+            Self::Extract(a, r, policy) => Ok(Outcome::Written(extract_with_policy(
+                a, r, *policy, pass, c,
+            )?)),
+            Self::Batch(plans) => Ok(Outcome::Batch(Box::new(crate::batch::run_plans(
+                plans, pass, c,
+            )?))),
         }
     }
 }
 enum Outcome {
+    Transfer(Box<transfers::Event>),
+    Document(Box<edits::Event>),
+    #[cfg(target_os = "linux")]
+    Submitted(serde_json::Value),
     Plan(Box<Dialog>),
     Text(Preview),
-    Archive(Arc<Archive>, Cmd, Option<Secret>),
-    Summary(u64, Vec<String>),
+    Archive(Arc<Archive>, Cmd, bool, Option<Secret>),
+    Summary(u64, Vec<Message>),
     Written(Report),
+    Batch(Box<batch::BatchReport>),
 }
 fn result_phase(res: &Result<Outcome>) -> Phase {
     match res {
         Ok(Outcome::Summary(warnings, _)) if *warnings != 0 => Phase::Partial,
+        Ok(Outcome::Batch(batch)) => batch.phase(),
+        Ok(Outcome::Document(e)) if matches!(**e, edits::Event::Cleaned(_, _, true)) => {
+            Phase::Partial
+        }
         Ok(Outcome::Written(r)) if r.is_partial() => Phase::Partial,
         Ok(_) => Phase::Completed,
         Err(e) if e.code == Code::Cancelled => Phase::Cancelled,
@@ -207,6 +364,7 @@ fn result_phase(res: &Result<Outcome>) -> Phase {
     }
 }
 pub(super) struct Job {
+    binding: Binding,
     pub control: Control,
     pub(super) op: Arc<Operation>,
     /// Held only until completion, for editable retry if no volume was delivered.
@@ -229,8 +387,16 @@ impl Job {
         self.control.finish(phase);
     }
     fn final_result(&self, res: Result<Outcome>) -> Result<Outcome> {
-        let waiting = matches!(&res, Ok(Outcome::Plan(_) | Outcome::Archive(..)))
-            || matches!(&res,Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword));
+        if matches!(&res,Ok(Outcome::Document(e)) if matches!(**e,edits::Event::Cleaned(..))) {
+            return res;
+        }
+        let waiting = matches!(
+            &res,
+            Ok(Outcome::Plan(_)
+                | Outcome::Archive(..)
+                | Outcome::Transfer(_)
+                | Outcome::Document(_))
+        ) || matches!(&res,Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword));
         if waiting && self.control.snapshot().phase == Phase::Cancelling {
             Err(Error::cancelled())
         } else {
@@ -238,58 +404,119 @@ impl Job {
         }
     }
 }
-fn report_lines(r: &Report) -> Vec<String> {
-    let mut lines = vec![format!(
-        "完成 {}   跳过 {}   改名 {}   失败 {}",
-        r.completed.len(),
-        r.skipped.len(),
-        r.renamed.len(),
-        r.failed.len()
+fn report_lines(r: &Report, issues: Vec<Message>) -> Vec<Message> {
+    use Argument::*;
+    let mut lines = vec![Message::new(
+        "task.result",
+        [
+            ("done", Raw(r.completed.len().to_string())),
+            ("skipped", Raw(r.skipped.len().to_string())),
+            ("renamed", Raw(r.renamed.len().to_string())),
+            ("failed", Raw((r.failed.len() + issues.len()).to_string())),
+        ],
     )];
     if r.warnings != 0 {
-        lines.push(format!("包头警告 0x{:X}，请核对提取结果。", r.warnings));
+        lines.push(Message::new(
+            "archive.extract_warning",
+            [("code", Raw(format!("{:X}", r.warnings)))],
+        ));
     }
     if let Some(comp) = &r.compression {
-        lines.push(comp.describe())
+        lines.push(Message::value(Compression(Box::new(comp.clone()))))
+    }
+    if let Some(items) = &r.salvage {
+        lines.push(Message::text("salvage.partial"));
+        for verified in [false, true] {
+            for item in items
+                .iter()
+                .filter(|i| (i.status == SalvageStatus::Verified) == verified)
+            {
+                lines.push(Message::new(
+                    "salvage.row",
+                    [
+                        ("path", Raw(item.path.clone())),
+                        ("reason", Text(item.reason)),
+                    ],
+                ));
+            }
+        }
+        return lines;
     }
     // Exceptions must be visible before a potentially very long success list.
-    lines.extend(r.failed.iter().map(|s| format!("失败  {s}")));
-    lines.extend(r.skipped.iter().map(|s| format!("跳过  {s}")));
-    lines.extend(r.renamed.iter().map(|(a, b)| format!("改名  {a} → {b}")));
-    lines.extend(r.created_parents.iter().map(|s| format!("新建父目录  {s}")));
-    lines.extend(r.completed.iter().map(|s| format!("✓  {s}")));
+    lines.extend(issues);
+    lines.extend(r.failed.iter().map(|s| Message::pair("phase.error", s)));
+    lines.extend(r.skipped.iter().map(|s| Message::pair("form.skip", s)));
+    lines.extend(
+        r.renamed
+            .iter()
+            .map(|(a, b)| Message::pair("cli.renamed", format!("{a} → {b}"))),
+    );
+    lines.extend(
+        r.created_parents
+            .iter()
+            .map(|s| Message::pair("task.created", s)),
+    );
+    lines.extend(r.completed.iter().map(|s| Message::raw(format!("✓  {s}"))));
     lines
 }
+fn status(action: &'static str, phase: &'static str) -> Message {
+    Message::new(
+        "display.status",
+        [
+            ("action", Argument::Text(action)),
+            ("phase", Argument::Text(phase)),
+        ],
+    )
+}
+
 impl Ui {
-    fn record(&mut self, control: &Control, title: &str, lines: &[String]) {
+    fn record(&mut self, control: &Control, title: Message, lines: &[Message]) {
         let p = control.snapshot();
-        let mut history = vec![format!(
-            "#{}  {title}    {:.1}s",
-            p.id,
-            p.elapsed.as_secs_f64()
-        )];
-        history.extend(lines.iter().cloned());
+        let mut history = Vec::with_capacity(1 + lines.len());
+        history.push(Message::new(
+            "task.history",
+            [
+                ("id", Argument::Raw(p.id.to_string())),
+                ("title", Argument::Series(vec![title], "")),
+                (
+                    "seconds",
+                    Argument::Raw(format!("{:.1}", p.elapsed.as_secs_f64())),
+                ),
+            ],
+        ));
+        history.extend_from_slice(lines);
         if self.history.len() >= 20 {
             self.history.remove(0);
         }
         self.history.push(history);
     }
-    pub(super) fn cancel_form(&mut self, control: &Control, path: &Path, label: &str) {
+    pub(super) fn cancel_form(
+        &mut self,
+        control: &Control,
+        archive: &Archive,
+        label: &'static str,
+    ) {
         control.cancel();
         control.finish(Phase::Cancelled);
         self.record(
             control,
-            &format!("{label} · 已取消"),
-            &[path.display().to_string()],
+            status(label, "phase.stopped"),
+            &[Message::raw(archive.logical_name())],
         );
     }
     /// After a failed or cancelled first open, the containing folder is a
     /// usable starting position. A later failed address edit must stay editable.
-    fn recover_startup(&mut self, loc: &Location) {
+    fn recover_startup(&mut self, n: &Navigation) {
         if !self.browser.place().source.as_os_str().is_empty() || !self.dialogs.is_empty() {
             return;
         }
-        let Ok(source) = std::path::absolute(&loc.place.source) else {
+        if let OpenFrom::Recent { home } = &n.origin {
+            // A saved mount and its parent can both be unavailable. Do not
+            // issue another request to the same mount after the user cancels.
+            self.load(Place::disk(home).into(), Travel::Visit, None, None, true);
+            return;
+        }
+        let Ok(source) = std::path::absolute(&n.loc.place.source) else {
             return;
         };
         let Some(parent) = source.parent().filter(|p| !p.as_os_str().is_empty()) else {
@@ -301,9 +528,9 @@ impl Ui {
     pub(super) fn show_reader(&mut self) {
         if let Some(n) = self.nav.as_mut() {
             n.observed = true;
-            let mut d = Dialog::new(
+            let mut d = Dialog::named(
                 Sheet::Reading(n.control.snapshot().id),
-                "读取任务详情",
+                "task.read_details",
                 &[Button::Hide, Button::Cancel],
             );
             d.focus_button(Button::Hide);
@@ -322,6 +549,7 @@ impl Ui {
         }
     }
     pub(super) fn stop_navigation(&mut self, recover: bool) {
+        self.readers.cancel_listing();
         if let Some(n) = self.nav.take() {
             let waiting = n.control.snapshot().phase == Phase::Password;
             self.close_reader(n.control.snapshot().id);
@@ -330,12 +558,12 @@ impl Ui {
             if waiting || n.loc.filter.is_some() || n.observed {
                 self.record(
                     &n.control,
-                    &format!("{} · 已取消", n.label()),
+                    status(n.label_id(), "phase.stopped"),
                     &[n.object()],
                 );
             }
             if recover {
-                self.recover_startup(&n.loc);
+                self.recover_startup(&n);
             }
         }
     }
@@ -348,7 +576,7 @@ impl Ui {
             j.control.finish(Phase::Cancelled);
             self.record(
                 &j.control,
-                &format!("{} · 已取消", j.op.label()),
+                status(j.op.label_id(), "phase.stopped"),
                 &[j.op.object()],
             );
             self.dialogs
@@ -372,6 +600,26 @@ impl Ui {
         secret: Option<Secret>,
         fresh: bool,
     ) {
+        let origin = if secret.is_some() {
+            self.nav
+                .as_ref()
+                .map(|n| n.origin.clone())
+                .unwrap_or_default()
+        } else {
+            OpenFrom::Direct
+        };
+        self.load_from(loc, travel, locate, secret, fresh, origin)
+    }
+    pub(super) fn load_from(
+        &mut self,
+        loc: Location,
+        travel: Travel,
+        locate: Option<String>,
+        secret: Option<Secret>,
+        fresh: bool,
+        origin: OpenFrom,
+    ) {
+        self.stop_preflight();
         let retry = secret.is_some();
         let reuse = if retry {
             self.nav.take().map(|n| n.control)
@@ -387,9 +635,22 @@ impl Ui {
         }
         let cat = (!fresh && self.browser.place().source == loc.place.source)
             .then(|| self.browser.view.catalog.clone());
-        let sort = self.prefs.sort;
-        self.message = "正在读取…".into();
+        let binding = if travel == Travel::Visit
+            && !fresh
+            && self.browser.archive().is_none()
+            && self
+                .browser
+                .row()
+                .is_some_and(|r| self.browser.place().source.join(&r.id) == loc.place.source)
+        {
+            self.browser.snapshot(true)
+        } else {
+            None
+        };
+        let sort = self.browser.sort_for(&loc.place, self.prefs.sort);
+        self.message = self.language().text("nav.read").into();
         self.nav = Some(Navigation {
+            origin: origin.clone(),
             control: control.clone(),
             loc: loc.clone(),
             travel,
@@ -398,33 +659,93 @@ impl Ui {
             observed: retry,
             last_draw: Instant::now(),
         });
-        self.readers.push(std::thread::spawn(move || {
-            let result = (|| {
-                let cat = match cat {
-                    Some(c) => c,
-                    None => Catalog::read(
-                        &loc.place.source,
+        self.readers
+            .latest(ReadKind::List(loc.place.source.clone()), move || {
+                if control.check().is_err() {
+                    return;
+                }
+                let result = (|| {
+                    if let Some(source) = binding {
+                        source.verify(&control)?;
+                    }
+                    let mut loc = loc;
+                    match &origin {
+                        OpenFrom::Incoming(input) => input.verify(&control)?,
+                        OpenFrom::Recent { home } => {
+                            // last is optional and never authorizes opening a file.
+                            if !loc.place.source.is_dir() {
+                                loc = Place::disk(home).into();
+                            }
+                            control.check()?;
+                        }
+                        OpenFrom::Direct => {}
+                    }
+                    let cat = Catalog::navigate(
+                        &loc.place,
+                        cat,
                         secret.as_ref().map(|p| p.as_str()),
                         &control,
-                    )?,
-                };
-                let mut destination = loc;
-                if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
-                    cat.restore_location(&mut destination)
-                }
-                View::read(cat, destination, sort, &control)
-            })();
-            let _ = tx.send(result);
-        }));
+                    )?;
+                    if let OpenFrom::Incoming(input) = &origin {
+                        input.verify(&control)?;
+                    }
+                    let mut destination = loc;
+                    if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
+                        cat.restore_location(&mut destination)
+                    }
+                    View::read(cat, destination, sort, &control)
+                })();
+                let _ = tx.send(result);
+            });
+    }
+    pub(super) fn enqueue(&mut self, op: Operation, pass: Option<Secret>) {
+        let sheet = self.pop().unwrap();
+        let mut binding = sheet.binding.clone();
+        if matches!(&op, Operation::Create(_, _, opts) if opts.format == Format::Rar) {
+            binding.engine = self.rar_identity.clone();
+        }
+        if matches!(sheet.sheet, Sheet::Batch { .. }) {
+            self.stop_batch();
+        }
+        self.start_bound(
+            Operation::Enqueue(Box::new(op)),
+            Control::default(),
+            pass,
+            binding,
+        );
+        self.job.as_mut().unwrap().retry_form = Some(sheet);
     }
     pub(super) fn run(&mut self, op: Operation) {
-        self.start(op, Control::default(), None);
+        let source = match op {
+            Operation::PreviewDisk(_) => self.browser.snapshot(true),
+            Operation::Read(_, _) => self.browser.snapshot(false),
+            _ => None,
+        };
+        self.start_bound(
+            op,
+            Control::default(),
+            None,
+            Binding {
+                external: None,
+                source,
+                engine: None,
+            },
+        );
     }
     pub(super) fn start(
         &mut self,
         op: impl Into<Arc<Operation>>,
         control: Control,
         password: Option<Secret>,
+    ) {
+        self.start_bound(op, control, password, Binding::default())
+    }
+    pub(super) fn start_bound(
+        &mut self,
+        op: impl Into<Arc<Operation>>,
+        control: Control,
+        password: Option<Secret>,
+        binding: Binding,
     ) {
         // Share immutable requests with the worker and any password retry.
         // A large explicit selection and its secret must not be duplicated here.
@@ -433,11 +754,15 @@ impl Ui {
         let work = op.clone();
         let terminal = self.terminal;
         let c = control.clone();
+        let check = binding.clone();
         let thread = std::thread::spawn(move || {
-            let result = work.run(password.as_ref().map(|p| p.as_str()), &c, terminal);
+            let result = check.verify(&c).and_then(|_| {
+                work.run(password.as_ref().map(|p| p.as_str()), &c, terminal, &check)
+            });
             let _ = tx.send(result);
         });
         self.job = Some(Job {
+            binding,
             control,
             op,
             retry_form: None,
@@ -447,28 +772,28 @@ impl Ui {
         self.progress_dialog();
     }
     pub(super) fn progress_dialog(&mut self) {
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Progress,
-            "任务进度",
+            "task.progress",
             &[Button::Pause, Button::Details, Button::Hide, Button::Cancel],
         );
         d.focus_button(Button::Hide);
         self.push(d);
     }
     pub(super) fn password_dialog(&mut self, err: Error, job: bool) {
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Password { job },
             if err.code == Code::WrongPassword {
-                "请重试密码"
+                "task.retry"
             } else {
-                "请输入密码"
+                "task.input"
             },
             &[Button::Ok, Button::Close],
         );
-        d.lines = vec![err.to_string()];
+        d.message(Message::error(err));
         d.fields = vec![
-            Field::password("pass", "密码"),
-            Field::check("show", "临时显示密码", false),
+            Field::password("pass", "form.password"),
+            Field::check("show", "form.temp", false),
         ];
         self.push(d)
     }
@@ -476,10 +801,17 @@ impl Ui {
         if job {
             if let Some(j) = self.job.take() {
                 j.control.resume();
-                self.start(j.op, j.control, Some(pass));
+                self.start_bound(j.op, j.control, Some(pass), j.binding);
             }
         } else if let Some(n) = self.nav.as_ref() {
-            self.load(n.loc.clone(), n.travel, n.locate.clone(), Some(pass), true);
+            let reload = n.loc.place.chain.is_empty() || n.travel == Travel::Refresh;
+            self.load(
+                n.loc.clone(),
+                n.travel,
+                n.locate.clone(),
+                Some(pass),
+                reload,
+            );
         }
     }
     fn finish_job(&mut self, res: Result<Outcome>) {
@@ -504,6 +836,7 @@ impl Ui {
             && match &res {
                 Err(e) => e.partial.as_deref().is_some_and(Report::has_output),
                 Ok(Outcome::Written(r)) => r.is_partial() && r.has_output(),
+                Ok(Outcome::Batch(batch)) => phase != Phase::Completed && batch.report.has_output(),
                 _ => false,
             };
         if self.pending_exit && !review {
@@ -516,6 +849,35 @@ impl Ui {
         }
         let mut lines = vec![j.op.object()];
         match res {
+            Ok(Outcome::Transfer(event)) => {
+                j.control.finish(phase);
+                self.record(
+                    &j.control,
+                    status(j.op.label_id(), phase.label_id()),
+                    &lines,
+                );
+                self.transfer_event(*event);
+                return;
+            }
+            Ok(Outcome::Document(event)) => {
+                j.control.finish(phase);
+                self.record(
+                    &j.control,
+                    status(j.op.label_id(), phase.label_id()),
+                    &lines,
+                );
+                self.document_event(*event);
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            Ok(Outcome::Submitted(value)) => {
+                j.control.finish(phase);
+                if let Some((control, _)) = j.retry_form.take().and_then(|d| d.continuation) {
+                    control.finish(Phase::Completed);
+                }
+                self.show_submitted(&value);
+                return;
+            }
             Ok(Outcome::Plan(mut d)) => {
                 j.control.waiting_form();
                 d.continuation = Some((j.control, None));
@@ -524,12 +886,12 @@ impl Ui {
             }
             Ok(Outcome::Text(v)) => {
                 j.control.finish(phase);
-                self.record(&j.control, "查看 · 完成", &lines);
+                self.record(&j.control, status("cmd.Preview", "phase.done"), &lines);
                 self.display_preview(v);
                 return;
             }
-            Ok(Outcome::Archive(a, cmd, pass)) => {
-                self.archive_action(a, cmd);
+            Ok(Outcome::Archive(a, cmd, special, pass)) => {
+                self.archive_form(a, cmd, special);
                 if cmd == Cmd::Extract
                     && let Some(d) = self.dialogs.last_mut()
                 {
@@ -537,13 +899,21 @@ impl Ui {
                     d.continuation = Some((j.control, pass));
                 } else {
                     j.control.finish(phase);
-                    self.record(&j.control, "信息 · 完成", &lines);
+                    self.record(&j.control, status("cmd.Info", "phase.done"), &lines);
                 }
                 return;
             }
             Ok(Outcome::Summary(_, v)) => lines = v,
+            Ok(Outcome::Batch(batch)) => {
+                lines.extend(report_lines(&batch.report, batch.issues));
+            }
             Ok(Outcome::Written(r)) => {
-                if matches!(j.op.as_ref(), Operation::Create(..))
+                if let Operation::Salvage(_, path) | Operation::ExportFiles(_, path) = j.op.as_ref()
+                    && r.has_output()
+                {
+                    self.load(Place::disk(path).into(), Travel::Visit, None, None, true);
+                }
+                if matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
                     && let Some(path) = r.completed.first()
                 {
                     let path = PathBuf::from(path);
@@ -570,7 +940,7 @@ impl Ui {
                         true,
                     )
                 }
-                lines.extend(report_lines(&r));
+                lines.extend(report_lines(&r, Vec::new()));
             }
             Err(e)
                 if matches!(e.code, Code::WrongPassword | Code::PasswordRequired)
@@ -581,16 +951,66 @@ impl Ui {
                 self.password_dialog(e, true);
                 return;
             }
-            Err(e) => {
+            Err(mut e) => {
+                if matches!(
+                    j.op.as_ref(),
+                    Operation::Repair(..)
+                        | Operation::Salvage(..)
+                        | Operation::Enqueue(_)
+                        | Operation::ExportFiles(..)
+                ) && e.code != Code::Cancelled
+                    && e.exit_code() != 4
+                    && let Some(mut form) = j.retry_form.take()
+                {
+                    j.control.finish(phase);
+                    form.set_problem(self.language(), Message::error(e.clone()));
+                    if let Sheet::Repair(source) = &form.sheet
+                        && !source
+                            .extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("rev"))
+                        && matches!(
+                            e.code,
+                            Code::Corrupt | Code::Unsupported | Code::MissingVolume
+                        )
+                        && !form.buttons.contains(&Button::Rescue)
+                    {
+                        form.buttons.insert(1, Button::Rescue);
+                    }
+                    if e.code == Code::Changed {
+                        self.reset_rar();
+                    }
+                    self.record(
+                        &j.control,
+                        status(j.op.label_id(), phase.label_id()),
+                        &[Message::error(e)],
+                    );
+                    let batch = matches!(form.sheet, Sheet::Batch { .. });
+                    self.push(form);
+                    if batch {
+                        self.refresh_batch();
+                    }
+                    return;
+                }
                 if e.code == Code::Conflict
                     && e.exit_code() == 3
                     && let Some(mut d) = j.retry_form.take()
                 {
                     j.control.finish(Phase::Failed);
-                    lines.push(e.to_string());
-                    self.record(&j.control, "添加 · 目标冲突", &lines);
-                    self.message = "添加 · 目标冲突".into();
-                    d.error = "目标包或分卷已存在。请修改文件名或取消。".into();
+                    lines.push(Message::error(e));
+                    self.record(
+                        &j.control,
+                        status("cmd.Add", "task.target_conflict"),
+                        &lines,
+                    );
+                    self.message = self.language().format(
+                        "display.status",
+                        &[
+                            ("action", Cmd::Add.localized(self.language())),
+                            ("phase", self.language().text("task.target_conflict")),
+                        ],
+                    );
+                    d.set_problem(self.language(), Message::text("form.filename_taken"));
+                    d.invalid_field = Some("name");
                     d.focus = 0;
                     if let Some(ed) = d.edit() {
                         ed.select();
@@ -598,40 +1018,93 @@ impl Ui {
                     self.push(d);
                     return;
                 }
-                if let Some(path) = &e.path {
-                    lines.insert(0, path.clone());
+                if let Some(path) = e.path.take() {
+                    lines.insert(0, Message::raw(path.clone()));
                     if e.code == Code::MissingVolume
-                        && let Some(part) = Path::new(path).file_name()
+                        && let Some(part) = Path::new(&path).file_name()
                     {
-                        lines.insert(0, format!("请补齐  {}", part.to_string_lossy()));
+                        lines.insert(0, Message::pair("task.parts", part.to_string_lossy()));
                     }
                 }
-                lines.insert(0, e.message);
-                if let Some(r) = e.partial {
-                    lines.extend(report_lines(&r));
+                let partial = e.partial.take();
+                lines.insert(0, Message::error(e));
+                if let Some(r) = partial {
+                    lines.extend(report_lines(&r, Vec::new()));
                 }
             }
         }
         j.control.finish(phase);
-        let title = format!("{} · {}", j.op.label(), phase.label());
-        self.message = title.clone();
-        self.record(&j.control, &title, &lines);
-        if review {
+        let title = status(j.op.label_id(), phase.label_id());
+        self.message = title.render(self.language());
+        self.record(&j.control, title.clone(), &lines);
+        // A cancelled native copy or drag has no delivered data to review.
+        // Return control to the list, keeping the cancellation in F8.
+        if phase == Phase::Cancelled && matches!(&*j.op, Operation::Transfer(_)) {
+            self.dirty = true;
+            return;
+        }
+        let mut d = if review {
             let mut d = Dialog::new(
                 Sheet::ReviewExit,
-                format!("退出前核对 · {title}"),
+                "",
                 &[Button::Close, Button::Copy, Button::Quit],
             );
-            d.lines
-                .push("已有部分文件写入。请先核对清单，再决定是否退出。".into());
-            d.lines.extend(lines);
-            self.push(d);
+            d.title(Message::new(
+                "task.failed_title",
+                [("title", Argument::Series(vec![title], ""))],
+            ));
+            d.message(Message::text("task.partial_output"));
+            d
         } else {
-            self.tell(title, lines);
+            let mut d = Dialog::new(Sheet::Message, "", &[Button::Ok]);
+            d.title(title);
+            d
+        };
+        for line in lines {
+            d.message(line);
         }
+        self.push(d);
     }
     pub fn poll(&mut self) -> bool {
-        self.readers.retain(|h| !h.is_finished());
+        self.poll_saves();
+        self.poll_edits();
+        if let Some(d) = self.dialogs.last_mut()
+            && let Some((row, rx)) = &d.backend_lookup
+            && let Ok((found, path)) = rx.try_recv()
+        {
+            let msg = Message::new(
+                "help.engine",
+                [
+                    (
+                        "status",
+                        Argument::Text(if found { "help.found" } else { "help.missing" }),
+                    ),
+                    ("path", Argument::Raw(path.display().to_string())),
+                ],
+            );
+            d.set_message(*row, msg);
+            d.backend_lookup = None;
+            self.dirty = true;
+        }
+        self.poll_rar();
+        self.poll_preflight();
+        if let Some(d) = self.dialogs.last_mut()
+            && let Some(pending) = &d.suggestion
+        {
+            match pending.1.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => (),
+                result => {
+                    d.suggestion = None;
+                    d.recovery_hint(
+                        result.unwrap_or_else(|_| {
+                            Err(Error::msg(Code::Internal, "task.worker_error"))
+                        }),
+                    );
+                    self.invalidate_input();
+                }
+            }
+        }
+        self.readers.poll();
         // Exit owns the top layer. In-flight callbacks wait until the user
         // chooses to return or cancel instead of obscuring that decision.
         if self
@@ -645,7 +1118,7 @@ impl Ui {
         self.poll_mapping();
         self.poll_batch();
         self.poll_queue();
-        let receive_error = || Error::new(Code::Internal, "工作线程意外退出，请刷新后重试");
+        let receive_error = || Error::msg(Code::Internal, "task.worker_error");
         if let Some(n) = &mut self.nav
             && n.control.snapshot().phase != Phase::Password
         {
@@ -660,6 +1133,9 @@ impl Ui {
             };
             if let Some(result) = result {
                 let n = self.nav.take().unwrap();
+                // A fast listing can finish before the 90 ms progress tick.
+                // Repaint behind a modal without clearing its pointer capture.
+                self.dirty = true;
                 let details = self.close_reader(n.control.snapshot().id);
                 // A completed background refresh can replace list rows, but the
                 // topmost sheet owns an independent press/release and edit state.
@@ -669,16 +1145,39 @@ impl Ui {
                 match result {
                     Ok(view) => {
                         n.control.finish(Phase::Completed);
-                        let title = format!("{} · 完成", n.label());
-                        let summary = vec![
-                            n.object(),
-                            format!("{} 个文件夹    {} 个文件", view.dirs, view.files),
+                        let title = status(n.label_id(), "phase.done");
+                        let object = if matches!(n.origin, OpenFrom::Recent { .. }) {
+                            Message::raw(view.location.place.address(false))
+                        } else {
+                            n.object()
+                        };
+                        let summary = [
+                            object,
+                            Message::new(
+                                "display.list",
+                                [
+                                    ("folders", Argument::Count("folders", view.dirs)),
+                                    ("files", Argument::Count("files", view.files)),
+                                ],
+                            ),
                         ];
                         if n.loc.filter.is_some() || n.observed {
-                            self.record(&n.control, &title, &summary);
+                            self.record(&n.control, title.clone(), &summary);
                         }
                         let fallback = view.location.place.base != n.loc.place.base;
+                        self.prefs.sort = view.sort;
                         self.browser.install(view, n.travel, n.locate);
+                        if self.browser.archive().is_none()
+                            && self
+                                .browser
+                                .view
+                                .catalog
+                                .rows
+                                .iter()
+                                .any(|r| matches!(r.archive, Some(Format::Rar | Format::Rar5)))
+                        {
+                            self.request_rar();
+                        }
                         self.browser.ensure_visible(self.page);
                         self.address.set(self.browser.address());
                         self.focus = Focus::List;
@@ -686,7 +1185,7 @@ impl Ui {
                             self.horizontal = 0;
                         }
                         self.message = if fallback {
-                            "原目录已不存在，已返回最近的有效目录".into()
+                            self.language().text("nav.missing").into()
                         } else {
                             String::new()
                         };
@@ -697,15 +1196,19 @@ impl Ui {
                             .staging_notice
                             .as_ref())
                         {
-                            self.message = why.clone();
+                            self.message = self.language().diagnostic(why);
                         } else if let Some(a) = self.browser.archive().filter(|a| a.warnings != 0) {
-                            self.message = format!(
-                                "包头警告 0x{:X}，请测试并核对内容。已禁用删除。",
-                                a.warnings
+                            self.message = self.language().format(
+                                "archive.delete_warning",
+                                &[("code", &format!("{:X}", a.warnings))],
                             );
                         }
                         if self.browser.archive().is_none() {
-                            self.last_open = Some(self.current_dir());
+                            // JSON 设置不能表示 Unix 原始字节，保留上次可恢复目录。
+                            let dir = self.current_dir();
+                            if dir.to_str().is_some() {
+                                self.last_open = Some(dir);
+                            }
                         }
                         if self
                             .dialogs
@@ -715,7 +1218,12 @@ impl Ui {
                             self.pop();
                         }
                         if details {
-                            self.tell(title, summary);
+                            let mut dialog = Dialog::new(Sheet::Message, "", &[Button::Ok]);
+                            dialog.title(title);
+                            for line in summary {
+                                dialog.message(line);
+                            }
+                            self.push(dialog);
                         }
                     }
                     Err(e) if matches!(e.code, Code::PasswordRequired | Code::WrongPassword) => {
@@ -728,11 +1236,11 @@ impl Ui {
                         if n.observed || n.loc.filter.is_some() {
                             self.record(
                                 &n.control,
-                                &format!("{} · 失败", n.label()),
-                                &[n.object(), e.to_string()],
+                                status(n.label_id(), "phase.error"),
+                                &[n.object(), Message::error(e.clone())],
                             );
                         }
-                        self.recover_startup(&n.loc);
+                        self.recover_startup(&n);
                         self.fail(e)
                     }
                 }
@@ -740,7 +1248,7 @@ impl Ui {
         }
         if let Some(j) = &self.job {
             let p = j.control.snapshot();
-            if let Some(c) = &p.collision
+            if let Some(c) = p.collision
                 && !self
                     .dialogs
                     .iter()
@@ -756,20 +1264,29 @@ impl Ui {
                         Button::Overwrite,
                     ]
                 };
-                let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &buttons);
-                d.lines = vec![
-                    format!("已有  {}", c.path),
-                    format!("      {}", c.existing),
-                    format!("待写  {}", c.source),
-                    format!("      {}", c.incoming),
-                    if c.type_mismatch {
-                        "文件和目录类型不同，不可覆盖".into()
-                    } else {
-                        "覆盖将替换原有内容".into()
-                    },
-                ];
-                d.fields
-                    .push(Field::check("all", "应用到后续同类冲突", false));
+                let mut d = Dialog::named(Sheet::Conflict, "form.collision", &buttons);
+                d.message(Message::new(
+                    "task.existing",
+                    [("path", Argument::Raw(c.path))],
+                ));
+                d.message(Message::new(
+                    "task.file_info",
+                    [("description", Argument::Collision(c.existing))],
+                ));
+                d.message(Message::new(
+                    "task.incoming",
+                    [("path", Argument::Raw(c.source))],
+                ));
+                d.message(Message::new(
+                    "task.file_info",
+                    [("description", Argument::Collision(c.incoming))],
+                ));
+                d.message(Message::text(if c.type_mismatch {
+                    "form.replace_type"
+                } else {
+                    "form.replace_warning"
+                }));
+                d.fields.push(Field::check("all", "form.applyall", false));
                 d.focus_button(Button::Close);
                 self.push(d);
             } else if p.phase != Phase::Password {
@@ -792,15 +1309,20 @@ impl Ui {
     pub(super) fn progress_details(&self) -> Vec<String> {
         let mut v = self.progress_lines();
         if let Some(j) = &self.job {
-            v.extend(j.op.details());
+            v.extend(j.op.details(self.language()));
         }
         v
     }
     pub fn progress_lines(&self) -> Vec<String> {
+        let lang = self.language();
         let (p, label, object) = if let Some(j) = &self.job {
-            (j.control.snapshot(), j.op.label(), j.op.object())
+            (
+                j.control.snapshot(),
+                j.op.label_id(),
+                j.op.object().render(lang),
+            )
         } else if let Some(n) = &self.nav {
-            (n.control.snapshot(), n.label(), n.object())
+            (n.control.snapshot(), n.label_id(), n.object().render(lang))
         } else {
             return vec![];
         };
@@ -808,10 +1330,15 @@ impl Ui {
         let rate = p
             .rate
             .map(|r| format!("{}/s", size(r)))
-            .unwrap_or_else(|| "计算中".into());
+            .unwrap_or_else(|| lang.text("task.rate").into());
         let eta = p
             .remaining
-            .map(|d| format!("约 {}s", d.as_secs().max(1)))
+            .map(|d| {
+                lang.format(
+                    "task.estimated",
+                    &[("seconds", &d.as_secs().max(1).to_string())],
+                )
+            })
             .unwrap_or_else(|| "–".into());
         let bar = if let Some(n) = p.total.filter(|n| *n > 0 && p.done <= *n) {
             let f = p.done as f64 / n as f64;
@@ -823,20 +1350,32 @@ impl Ui {
                 f * 100.
             )
         } else {
-            format!("正在处理  {}", "·".repeat(1 + (time * 4.) as usize % 8))
+            format!(
+                "{}  {}",
+                lang.text("task.busy"),
+                "·".repeat(1 + (time * 4.) as usize % 8)
+            )
         };
         vec![
-            format!("#{}  {} · {}  {}", p.id, label, p.stage, p.phase.label()),
+            format!(
+                "#{}  {} · {}  {}",
+                p.id,
+                lang.text(label),
+                p.localized_stage(lang),
+                lang.text(p.phase.label_id())
+            ),
             object,
             p.item,
             bar,
-            format!(
-                "{} 项  读写 {}  {}  已用 {:.1}s  剩余 {}",
-                p.items,
-                size(p.bytes),
-                rate,
-                time,
-                eta
+            lang.format(
+                "task.info",
+                &[
+                    ("count", &p.items.to_string()),
+                    ("bytes", &size(p.bytes)),
+                    ("rate", &rate),
+                    ("time", &format!("{time:.1}")),
+                    ("eta", &eta),
+                ],
             ),
         ]
     }

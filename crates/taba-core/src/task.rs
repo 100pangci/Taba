@@ -6,12 +6,35 @@ use std::{
     },
     time::{Duration, Instant},
 };
+/// A folder caption is a message. A file description or caller-supplied
+/// text is opaque, even if it happens to match that caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollisionInfo {
+    Folder(String),
+    Text(String),
+}
+
+impl From<&str> for CollisionInfo {
+    fn from(s: &str) -> Self {
+        Self::Text(s.to_owned())
+    }
+}
+
+impl CollisionInfo {
+    pub fn render(&self, lang: crate::Language) -> String {
+        match self {
+            Self::Folder(time) => lang.format("task.folder_time", &[("time", time)]),
+            Self::Text(description) => description.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collision {
     pub path: String,
     pub source: String,
-    pub incoming: String,
-    pub existing: String,
+    pub incoming: CollisionInfo,
+    pub existing: CollisionInfo,
     pub type_mismatch: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,19 +54,22 @@ pub enum Phase {
 }
 impl Phase {
     pub fn label(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Running => "进行中",
-            Self::Pausing => "正在暂停",
-            Self::Paused => "已暂停",
-            Self::Waiting => "等待冲突处理",
-            Self::Form => "确认参数",
-            Self::Password => "等待密码",
-            Self::Cancelling => "正在取消",
-            Self::Commit => "提交中，暂不可中断",
-            Self::Completed => "完成",
-            Self::Partial => "部分完成",
-            Self::Failed => "失败",
-            Self::Cancelled => "已取消",
+            Self::Running => "phase.running",
+            Self::Pausing => "phase.pausing",
+            Self::Paused => "phase.paused",
+            Self::Waiting => "phase.conflict",
+            Self::Form => "phase.form",
+            Self::Password => "phase.password",
+            Self::Cancelling => "phase.cancel",
+            Self::Commit => "phase.commit",
+            Self::Completed => "phase.done",
+            Self::Partial => "phase.partial",
+            Self::Failed => "phase.error",
+            Self::Cancelled => "phase.stopped",
         }
     }
     pub fn terminal(self) -> bool {
@@ -57,6 +83,7 @@ impl Phase {
 pub struct Progress {
     pub id: u64,
     pub stage: String,
+    stage_id: Option<&'static str>,
     pub item: String,
     pub phase: Phase,
     pub done: u64,
@@ -68,6 +95,13 @@ pub struct Progress {
     pub rate: Option<u64>,
     pub remaining: Option<Duration>,
 }
+impl Progress {
+    pub fn localized_stage(&self, lang: crate::Language) -> &str {
+        self.stage_id
+            .map_or(self.stage.as_str(), |id| lang.text(id))
+    }
+}
+
 struct State {
     p: Progress,
     started: Instant,
@@ -75,6 +109,7 @@ struct State {
     paused: Duration,
     stop: Option<Instant>,
     answer: Option<(Conflict, bool)>,
+    pause_at: Option<(&'static str, u64)>,
     cancel_flag: Option<&'static AtomicBool>,
 }
 impl State {
@@ -115,7 +150,8 @@ impl Default for Control {
             Mutex::new(State {
                 p: Progress {
                     id,
-                    stage: "准备".into(),
+                    stage: crate::Language::Chinese.text("operation.prepare").into(),
+                    stage_id: Some("operation.prepare"),
                     item: String::new(),
                     phase: Phase::Running,
                     done: 0,
@@ -132,6 +168,7 @@ impl Default for Control {
                 paused: Duration::ZERO,
                 stop: None,
                 answer: None,
+                pause_at: None,
                 cancel_flag: None,
             }),
             Condvar::new(),
@@ -169,6 +206,11 @@ impl Control {
             }
         }
         p
+    }
+    /// Arm a one-shot pause before dispatch, so even a fast worker cannot
+    /// pass the requested progress boundary between two snapshots.
+    pub fn pause_at_bytes(&self, stage: &'static str, bytes: u64) {
+        self.lock().pause_at = Some((stage, bytes));
     }
     pub fn pause(&self) {
         let mut s = self.lock();
@@ -255,7 +297,18 @@ impl Control {
         Ok(s)
     }
     pub fn update(&self, change: impl FnOnce(&mut Progress)) -> Result<()> {
-        change(&mut self.checkpoint()?.p);
+        let mut s = self.checkpoint()?;
+        change(&mut s.p);
+        if s.p.phase == Phase::Running
+            && let Some((stage, bytes)) = s.pause_at
+            && s.p.stage == stage
+            && s.p.bytes >= bytes
+        {
+            s.pause_at = None;
+            s.change(Phase::Pausing);
+            drop(s);
+            self.check()?;
+        }
         Ok(())
     }
     /// Record progress without taking a pause checkpoint.
@@ -276,7 +329,14 @@ impl Control {
         Ok(())
     }
     pub fn stage(&self, label: &str, total: Option<u64>) -> Result<()> {
+        self.set_stage(None, label, total)
+    }
+    pub fn begin(&self, id: &'static str, total: Option<u64>) -> Result<()> {
+        self.set_stage(Some(id), crate::Language::Chinese.text(id), total)
+    }
+    fn set_stage(&self, id: Option<&'static str>, label: &str, total: Option<u64>) -> Result<()> {
         self.update(|p| {
+            p.stage_id = id;
             p.stage = label.into();
             p.done = 0;
             p.total = total;

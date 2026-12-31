@@ -1,30 +1,237 @@
-//! Original Taba toolbar glyphs. Solid fills avoid hinting issues at fractional DPI.
+//! Pinned Microsoft Fluent UI System Icons. See resources/fluent/manifest.json.
 use gpui::{App, RenderImage};
-use std::sync::Arc;
-const DRAWINGS: [&str; 12] = [
-    r##"<path fill="#b66b13" d="M3 6h15l5 5h6v17H3z"/><path fill="#f3b94c" d="M2 10h28l-2 17H4z"/><path fill="#ffe098" d="M2 10l4-6h9l3 6z"/><circle cx="22" cy="21" r="10" fill="#138254"/><path stroke="white" stroke-width="3" d="M22 15v12m-6-6h12"/>"##,
-    r##"<path fill="#bc731b" d="M2 11h25v16H2z"/><path fill="#f7c356" d="M1 13h12l3 3h15l-4 13H4z"/><path fill="#1567bc" stroke="white" stroke-width="1.2" d="M12 2h8v9h6L16 22 6 11h6z"/>"##,
-    r##"<path fill="#45728f" d="M5 4h22v26H5z"/><path fill="#e0f2fa" d="M8 7h16v20H8z"/><path fill="#25546f" d="M11 2h10v7H11z"/><path fill="none" stroke="#078253" stroke-linecap="round" stroke-width="3.7" d="M10 18l5 5L26 12"/>"##,
-    r##"<path fill="#3a639e" d="M5 2h15l7 7v21H5z"/><path fill="#ebf6ff" d="M7 4h11v8h7v16H7z"/><path fill="#689acf" d="M18 3v9h9z"/><path stroke="#216dad" stroke-width="2" d="M10 16h12m-12 4h12m-12 4h8"/>"##,
-    r##"<path fill="#ae3f39" d="M6 9h20l-2 20H8z"/><path fill="#e4594c" d="M8 10h16l-2 17H10zM4 5h24v4H4zM12 2h8v3h-8z"/><path stroke="#ffe4df" stroke-width="2" d="M13 13v11m6-11v11"/>"##,
-    r##"<path fill="none" stroke="#284d72" stroke-width="6" stroke-linecap="round" d="M19 19l9 9"/><circle cx="13" cy="13" r="10.5" stroke="#147f90" stroke-width="3" fill="#c2edf0"/><path stroke="white" stroke-linecap="round" stroke-width="3" d="M7 13q1-6 6-6"/>"##,
-    r##"<circle cx="16" cy="16" r="14" fill="#256fc0"/><circle cx="16" cy="9" r="2.2" fill="white"/><path stroke="white" stroke-width="3.3" d="M13 15h3v10m-4 0h9"/>"##,
-    // Small list glyphs: parent, folder, document, archive and protected file.
-    r##"<path fill="#d9982c" d="M2 7h10l4 4h14v17H2z"/><path fill="#ffca62" d="M2 13h28v15H2z"/><path fill="#2167ab" d="M19 2 9 14h7v10h6V14h7z"/>"##,
-    r##"<path fill="#bb781c" d="M2 5h11l5 5h12v18H2z"/><path fill="#f4b53d" d="M3 6h10l5 5h11v16H3z"/><path fill="#ffda7b" d="M2 12h28v15H2z"/><path stroke="#ffecb3" stroke-width="2" d="M3 13h26"/>"##,
-    r##"<path fill="#eff6ff" stroke="#6687a6" stroke-width="1.8" d="M6 2h13l7 7v21H6z"/><path fill="#85afcc" d="M18 2v9h8z"/><path stroke="#7295b6" stroke-width="2" d="M10 15h12m-12 5h12m-12 5h8"/>"##,
-    r##"<path fill="#f4ba45" d="M2 5h12l4 4h12v18H2z"/><rect x="1" y="8" width="30" height="22" rx="3" fill="#185894"/><path stroke="#fff" stroke-width="4" d="M7 14h18m-9 0v12"/>"##,
-    r##"<path fill="#f4f9ff" stroke="#708ea8" stroke-width="2" d="M5 2h14l6 7v19H5z"/><path fill="none" stroke="#80532e" stroke-width="3" d="M15 20v-4a5 5 0 0 1 10 0v4"/><rect fill="#eea637" x="10" y="18" width="20" height="13" rx="2"/><path stroke="#725225" stroke-width="3" d="M20 22v5"/>"##,
+use std::{collections::HashMap, sync::Arc};
+use taba_classic::{Cmd, Glyph, ThemeChoice};
+type Image = Arc<RenderImage>;
+
+fn menu(cmd: Cmd) -> &'static str {
+    match cmd {
+        Cmd::CopyFiles => {
+            include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
+        }
+        Cmd::PasteFiles => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),
+        Cmd::OpenArchive => include_str!("../resources/fluent/ic_fluent_open_16_regular.svg"),
+        Cmd::OpenWith => include_str!("../resources/fluent/ic_fluent_edit_16_regular.svg"),
+        Cmd::Append => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),
+        Cmd::Edits => include_str!("../resources/fluent/ic_fluent_history_16_regular.svg"),
+        Cmd::Open => include_str!("../resources/fluent/ic_fluent_folder_open_16_regular.svg"),
+        Cmd::Enter => include_str!("../resources/fluent/ic_fluent_open_16_regular.svg"),
+        Cmd::Up => include_str!("../resources/fluent/ic_fluent_arrow_up_16_regular.svg"),
+        Cmd::Back => include_str!("../resources/fluent/ic_fluent_arrow_left_16_regular.svg"),
+        Cmd::Next => include_str!("../resources/fluent/ic_fluent_arrow_right_16_regular.svg"),
+        Cmd::Address => include_str!("../resources/fluent/ic_fluent_edit_16_regular.svg"),
+        Cmd::History => include_str!("../resources/fluent/ic_fluent_history_16_regular.svg"),
+        Cmd::Refresh => {
+            include_str!("../resources/fluent/ic_fluent_arrow_clockwise_16_regular.svg")
+        }
+        Cmd::Exit => include_str!("../resources/fluent/ic_fluent_sign_out_24_regular.svg"),
+        Cmd::Add => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),
+        Cmd::Extract => include_str!("../resources/fluent/ic_fluent_arrow_download_16_regular.svg"),
+        Cmd::Test => {
+            include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
+        }
+        Cmd::Preview => include_str!("../resources/fluent/ic_fluent_eye_16_regular.svg"),
+        Cmd::Delete => include_str!("../resources/fluent/ic_fluent_delete_16_regular.svg"),
+        Cmd::Find => include_str!("../resources/fluent/ic_fluent_search_16_regular.svg"),
+        Cmd::Info => include_str!("../resources/fluent/ic_fluent_info_16_regular.svg"),
+        Cmd::Locate => include_str!("../resources/fluent/ic_fluent_folder_search_16_regular.svg"),
+        Cmd::Actions => {
+            include_str!("../resources/fluent/ic_fluent_more_horizontal_16_regular.svg")
+        }
+        Cmd::Salvage => include_str!("../resources/fluent/ic_fluent_arrow_download_16_regular.svg"),
+        Cmd::Repair => include_str!("../resources/fluent/ic_fluent_wrench_16_regular.svg"),
+        Cmd::Tasks => {
+            include_str!("../resources/fluent/ic_fluent_document_bullet_list_16_regular.svg")
+        }
+        Cmd::Select => {
+            include_str!("../resources/fluent/ic_fluent_checkbox_checked_16_regular.svg")
+        }
+        Cmd::All => include_str!("../resources/fluent/ic_fluent_select_all_on_16_regular.svg"),
+        Cmd::Clear => include_str!("../resources/fluent/ic_fluent_select_all_off_16_regular.svg"),
+        Cmd::Invert => {
+            include_str!("../resources/fluent/ic_fluent_checkbox_indeterminate_16_regular.svg")
+        }
+        Cmd::Anchor => include_str!("../resources/fluent/ic_fluent_flag_16_regular.svg"),
+        Cmd::Range => include_str!("../resources/fluent/ic_fluent_select_object_16_regular.svg"),
+        Cmd::Filter => include_str!("../resources/fluent/ic_fluent_filter_16_regular.svg"),
+        Cmd::Unfilter => {
+            include_str!("../resources/fluent/ic_fluent_filter_dismiss_16_regular.svg")
+        }
+        Cmd::Settings => include_str!("../resources/fluent/ic_fluent_settings_16_regular.svg"),
+        Cmd::Layout => include_str!("../resources/fluent/ic_fluent_table_settings_16_regular.svg"),
+        Cmd::Reset => include_str!("../resources/fluent/ic_fluent_arrow_reset_24_regular.svg"),
+        Cmd::Mouse => include_str!("../resources/fluent/ic_fluent_cursor_16_regular.svg"),
+        Cmd::CycleTheme => {
+            include_str!("../resources/fluent/ic_fluent_circle_half_fill_16_regular.svg")
+        }
+        Cmd::CycleLanguage => {
+            include_str!("../resources/fluent/ic_fluent_translate_16_regular.svg")
+        }
+        Cmd::Help => include_str!("../resources/fluent/ic_fluent_question_circle_16_regular.svg"),
+        Cmd::About => include_str!("../resources/fluent/ic_fluent_info_16_regular.svg"),
+    }
+}
+const TOOL_IMAGES: &[(Cmd, &str)] = &[
+    (
+        Cmd::Add,
+        include_str!("../resources/fluent/ic_fluent_add_circle_32_color.svg"),
+    ),
+    (
+        Cmd::Extract,
+        include_str!("../resources/fluent/ic_fluent_arrow_square_down_32_color.svg"),
+    ),
+    (
+        Cmd::Test,
+        include_str!("../resources/fluent/ic_fluent_checkmark_circle_32_color.svg"),
+    ),
+    (
+        Cmd::Preview,
+        include_str!("../resources/fluent/ic_fluent_document_text_32_color.svg"),
+    ),
+    (
+        Cmd::Delete,
+        include_str!("../resources/fluent/ic_fluent_delete_24_regular.svg"),
+    ),
+    (
+        Cmd::Find,
+        include_str!("../resources/fluent/ic_fluent_search_24_regular.svg"),
+    ),
+    (
+        Cmd::Info,
+        include_str!("../resources/fluent/ic_fluent_info_24_regular.svg"),
+    ),
 ];
-/// Prepare just the twelve static glyphs once. Keeping RenderImages avoids
-/// the async placeholder frame and file-type lookups while scrolling.
-pub fn icons(cx: &App) -> Vec<Arc<RenderImage>> {
-    let renderer = cx.svg_renderer();
-    DRAWINGS.iter().enumerate().map(|(i, drawing)| {
-        let side = if i < 7 { 64 } else { 32 };
-        let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 32 32">{drawing}</svg>"#
-        );
-        renderer.render_single_frame(svg.as_bytes(), 1.).expect("invalid built-in Taba glyph")
-    }).collect()
+const FILE_IMAGES: &[(Glyph, &str)] = &[
+    (
+        Glyph::Up,
+        include_str!("../resources/fluent/ic_fluent_arrow_up_16_regular.svg"),
+    ),
+    (
+        Glyph::Folder,
+        include_str!("../resources/fluent/ic_fluent_folder_16_regular.svg"),
+    ),
+    (
+        Glyph::File,
+        include_str!("../resources/fluent/ic_fluent_document_24_color.svg"),
+    ),
+    (
+        Glyph::Archive,
+        include_str!("../resources/fluent/ic_fluent_archive_16_regular.svg"),
+    ),
+    (
+        Glyph::Locked,
+        include_str!("../resources/fluent/ic_fluent_document_lock_24_color.svg"),
+    ),
+];
+
+pub struct Icons {
+    pub tools: HashMap<Cmd, Image>,
+    pub files: HashMap<Glyph, Image>,
+    pub menu: HashMap<Cmd, Image>,
+    pub active: HashMap<Cmd, Image>,
+}
+impl Icons {
+    /// GPUI keeps a separate atlas for images already painted in the window.
+    /// Discard the old scale once both frames have stopped using its sprites.
+    pub fn release(self, window: &mut gpui::Window) {
+        for image in self
+            .tools
+            .into_values()
+            .chain(self.files.into_values())
+            .chain(self.menu.into_values())
+            .chain(self.active.into_values())
+        {
+            let _ = window.drop_image(image);
+        }
+    }
+
+    pub fn new(cx: &App, theme: ThemeChoice, scale: f32) -> Self {
+        let p = theme.palette(false);
+        let render = |svg: &str, side: f32, color: u32| {
+            let size = svg
+                .split_once("width=\"")
+                .and_then(|(_, v)| v.split_once('"'))
+                .and_then(|(v, _)| v.parse::<f32>().ok())
+                .unwrap_or(side);
+            let source = if svg.contains("url(#") {
+                svg.to_owned()
+            } else {
+                svg.replace("#212121", &format!("#{color:06x}"))
+            };
+            cx.svg_renderer()
+                .render_single_frame(source.as_bytes(), scale.clamp(1., 4.) * side / size)
+                .expect("checked Fluent icon")
+        };
+        let commands = |color| {
+            taba_classic::COMMANDS
+                .iter()
+                .map(|&cmd| (cmd, render(menu(cmd), 16., color)))
+                .collect()
+        };
+        Self {
+            tools: TOOL_IMAGES
+                .iter()
+                .map(|&(cmd, svg)| {
+                    (
+                        cmd,
+                        render(svg, 32., if cmd == Cmd::Delete { p.error } else { p.icon }),
+                    )
+                })
+                .collect(),
+            files: FILE_IMAGES
+                .iter()
+                .map(|&(kind, svg)| (kind, render(svg, 16., p.icon)))
+                .collect(),
+            menu: commands(p.icon),
+            active: commands(p.on_accent),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn check_pixels(image: &Image, side: i32, gradient: bool) {
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (side, side));
+        let (pixels, rest) = image.as_bytes(0).unwrap().as_chunks::<4>();
+        assert!(rest.is_empty());
+        assert!(pixels.iter().any(|p| p[3] == 0));
+        assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
+        if gradient {
+            let colors: HashSet<_> = pixels.iter().filter(|p| p[3] == 255).collect();
+            assert!(colors.len() > 8, "lost SVG gradient or mask");
+        }
+    }
+
+    #[gpui::test]
+    fn fluent_preserves_color_alpha_and_logical_size(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for scale in [1., 1.25, 2.] {
+                let light = Icons::new(cx, ThemeChoice::Light, scale);
+                let dark = Icons::new(cx, ThemeChoice::Dark, scale);
+                let small = (16. * scale * gpui::SMOOTH_SVG_SCALE_FACTOR) as i32;
+                assert_eq!(light.menu.len(), taba_classic::COMMANDS.len());
+                for (cmd, icon) in &light.menu {
+                    check_pixels(icon, small, false);
+                    assert_ne!(icon.as_bytes(0), dark.menu[cmd].as_bytes(0), "{cmd:?}");
+                }
+                for (cmd, svg) in TOOL_IMAGES {
+                    let icon = &light.tools[cmd];
+                    let gradient = svg.contains("url(#");
+                    check_pixels(icon, 2 * small, gradient);
+                    assert_eq!(
+                        icon.as_bytes(0) == dark.tools[cmd].as_bytes(0),
+                        gradient,
+                        "{cmd:?}"
+                    );
+                }
+                for (kind, svg) in FILE_IMAGES {
+                    check_pixels(&light.files[kind], small, svg.contains("url(#"));
+                }
+            }
+        });
+    }
 }

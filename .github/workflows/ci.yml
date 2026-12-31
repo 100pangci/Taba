@@ -55,6 +55,7 @@ jobs:
       - name: 校验脚本和文档
         run: |
           python3 -I scripts/parity.py --check
+          python3 -I scripts/check_resources.py
           python3 -I -m compileall -q scripts
           for script in scripts/*.sh; do bash -n "$script"; done
           git diff --exit-code
@@ -77,7 +78,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev zstd strace python3-pyte
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -92,11 +93,26 @@ jobs:
       - run: cargo check --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
+      - name: 复核非 UTC 时区的并发 ZIP 时间戳
+        if: runner.os == 'Linux'
+        env:
+          TZ: CST-8
+        run: cargo test --locked --workspace --test transactions concurrent_zip_directory_reads_keep_identical_timestamps -- --exact
+      - run: cargo test --locked -p taba-console --features gui
       - run: cargo test --locked -p taba-console --no-default-features
-      - run: cargo build --locked -p taba-console --no-default-features
+      - run: cargo build --locked -p taba-console --features gui
       - name: Linux 无图形 CLI 回归
         if: runner.os == 'Linux'
-        run: scripts/verify-linux.sh target/debug/taba
+        run: |
+          cargo clippy --locked -p taba-console --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p taba-console --all-targets --features gui -- -D warnings
+          python3 -I scripts/restore_linux.py
+          scripts/verify-linux.sh target/debug/taba
+          python3 -I scripts/verify_edit_quota.py target/debug/taba
+          python3 -I scripts/verify_edit_restart.py target/debug/taba
+          python3 -I scripts/verify_zip_records.py target/debug/taba
+          /usr/bin/python3 -I scripts/verify_edit_soak.py target/debug/taba --seconds 12
+          python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
       - name: Windows 中文 ZIP 与 JSON 契约
         if: runner.os == 'Windows'
         shell: pwsh
@@ -107,13 +123,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --release --workspace --locked
+          cargo build --release --workspace --locked --features taba-console/gui
           if ($LASTEXITCODE) { throw 'Release build failed' }
           ./scripts/package.ps1
           $zip = Get-Item dist/*.zip
           $out = Join-Path $env:RUNNER_TEMP 'portable-check'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out
-          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate') {
+          $apps = @(Get-ChildItem -Path $out -Recurse -File -Filter '*.exe')
+          if ($apps.Count -ne 1 -or $apps[0].Name -ne 'taba.exe') { throw 'Unexpected Windows application layout' }
+          python -I scripts/feature_gate.py "$out/taba.exe" --variant full
+          if ($LASTEXITCODE) { throw 'Missing front end' }
+          python -I scripts/verify_transactions.py "$out/taba.exe"
+          if ($LASTEXITCODE) { throw 'Archive transaction failed' }
+          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md','docs/recovery.md','docs/container-formats.md') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
       - name: 保存 Windows 便携包
@@ -149,42 +171,61 @@ jobs:
       - *integrity
       - *linux
       - *cache
-      - name: 构建完整包、终端包和精简 CLI
+      - name: 构建 Linux 完整包
         run: scripts/build-linux.sh
       - name: 校验归档、依赖和 CLI 行为
         run: |
-          scripts/verify-linux.sh dist/*.tar.gz target/p26-cli/release/taba
+          name=$(python3 -I scripts/distribution.py --stem full)
+          (cd dist/headless && sha256sum -c ./*.sha256)
+          scripts/verify-linux.sh "dist/$name.tar.gz"
           (cd dist && sha256sum -c ./*.sha256)
           {
             printf '### Linux x86_64\n\n```text\n'
-            sha256sum dist/*.tar.gz target/p26-cli/release/taba
+            sha256sum dist/*.tar.gz
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: 封装精简 CLI 并保留可执行权限
-        run: |
-          mkdir -p "$RUNNER_TEMP/Taba-cli/engine"
-          cp target/p26-cli/release/taba "$RUNNER_TEMP/Taba-cli/"
-          cp target/p26-cli/release/engine/7z.so engine/{7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} "$RUNNER_TEMP/Taba-cli/engine/"
-          cp docs/linux.md "$RUNNER_TEMP/Taba-cli/README.md"
-          package=$(python3 -I scripts/distribution.py --stem terminal)
-          cli=$(python3 -I scripts/distribution.py --stem cli)
-          tar -xzf "dist/$package.tar.gz" -C "$RUNNER_TEMP/Taba-cli" --strip-components=1 "$package/third-party"
-          test -s "$RUNNER_TEMP/Taba-cli/third-party/TAFFY.txt"
-          tar -C "$RUNNER_TEMP" -czf "dist/$cli.tar.gz" Taba-cli
-          (cd dist && sha256sum "$cli.tar.gz" > "$cli.tar.gz.sha256")
-          scripts/verify-linux.sh "$RUNNER_TEMP/Taba-cli/taba"
       - name: 校验发行材料与工作树
         run: |
-          for file in dist/*.tar.gz; do
+          for file in dist/*.tar.gz dist/headless/*.tar.gz; do
             dir=$(mktemp -d)
             tar -xzf "$file" -C "$dir" --strip-components=1
-            for part in engine/{7z.so,7z2606-src.tar.xz,COPYING.txt,License.txt,unRarLicense.txt} third-party/{cargo-licenses.tsv,cargo-notices.txt,rust/COPYRIGHT-library.html}; do
+            for part in engine/{7z.so,7z2606-src.tar.xz,linux-time.inc,COPYING.txt,License.txt,unRarLicense.txt} third-party/{cargo-licenses.tsv,cargo-notices.txt,rust/COPYRIGHT-library.html}; do
               test -s "$dir/$part"
             done
+            cmp engine/linux-time.inc "$dir/engine/linux-time.inc"
             cmp engine/7z2606-src.tar.xz "$dir/engine/7z2606-src.tar.xz"
+            cmp third-party/FLUENT-ICONS.txt "$dir/third-party/FLUENT-ICONS.txt"
+            python3 -I scripts/verify_transactions.py "$dir/taba"
           done
           test -z "$(git status --porcelain)"
-      - name: 保存三个 Linux 构建与 SHA-256
+      - name: 独立显示下复验 GPUI 选提、嵌套写回与取消替换
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xkb-data x11-xkb-utils dbus dbus-x11 python3-xlib python3-pyte vim fonts-noto-cjk fonts-dejavu-core libvulkan1 mesa-vulkan-drivers imagemagick
+          name=$(python3 -I scripts/distribution.py --stem full)
+          unpack=$(mktemp -d)
+          tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
+          for route in keyboard mouse; do
+            env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_edit_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" "$route"
+          done
+      - name: 保存已遮盖路径的合成样本操作截图
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gpui-evidence
+          path: |
+            ${{ runner.temp }}/taba-views/*.png
+            ${{ runner.temp }}/taba-views/*.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: 保存无头测试包与 SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: headless-${{ github.sha }}
+          path: dist/headless/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: 保存 Linux 完整包与 SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Taba-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}

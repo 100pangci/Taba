@@ -16,19 +16,25 @@ try {
   $token=[guid]::NewGuid().ToString('N')
   $temp=Join-Path $TabaRoot ".work\package-$token.zip"
   $inputs=[ordered]@{
-    'taba-desktop.exe'='target/release/taba-desktop.exe'
     'taba.exe'='target/release/taba.exe'
     'README.md'='README.md'
     'docs/architecture.md'='docs/architecture.md'
+    'docs/appearance.md'='docs/appearance.md'
     'docs/parity.md'='docs/parity.md'
     'docs/manual.md'='docs/manual.md'
     'docs/linux.md'='docs/linux.md'
+    'docs/recovery.md'='docs/recovery.md'
+    'docs/container-formats.md'='docs/container-formats.md'
     'docs/assets/keyboard-extract.png'='docs/assets/keyboard-extract.png'
+    'docs/assets/phase3d/after-dark-en-150.png'='docs/assets/phase3d/after-dark-en-150.png'
+    'docs/assets/phase3d/after-light-zh-100.png'='docs/assets/phase3d/after-light-zh-100.png'
+    'docs/assets/phase3d/baseline-dark-en-150.png'='docs/assets/phase3d/baseline-dark-en-150.png'
+    'docs/assets/phase3d/baseline-light-zh-100.png'='docs/assets/phase3d/baseline-light-zh-100.png'
   }
   foreach($part in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt','README.md'){
     $inputs["engine/$part"]="engine/$part"
   }
-  foreach($part in 'cargo-licenses.tsv','cargo-notices.txt','TAFFY.txt','option-ext-0.2.0.crate','README.md'){
+  foreach($part in 'cargo-licenses.tsv','cargo-notices.txt','TAFFY.txt','FLUENT-ICONS.txt','option-ext-0.2.0.crate','README.md'){
     $inputs["third-party/$part"]="third-party/$part"
   }
   foreach($part in 'Apache-2.0.txt','BSD-2-Clause.txt','CC-BY-SA-4.0.txt','GCC-exception-3.1.txt','GPL-2.0-only.txt','GPL-3.0-or-later.txt','ISC.txt','LLVM-exception.txt','MIT.txt','NCSA.txt','OFL-1.1.txt','Unicode-3.0.txt','COPYRIGHT-library.html'){
@@ -38,10 +44,12 @@ try {
     if (!(Test-Path -LiteralPath $item.Value -PathType Leaf)){throw "缺少构建产物 $($item.Value)"}
   }
   if ((Get-FileHash 'target/release/engine/7z.dll').Hash -ne (Get-FileHash 'engine/7z.dll').Hash){throw '编译目录中的 7-Zip 已变化'}
-  if ((Get-Item target/release/taba-desktop.exe).VersionInfo.ProductName -ne 'Taba'){throw '桌面资源信息丢失'}
+  if ((Get-Item target/release/taba.exe).VersionInfo.ProductName -ne 'Taba'){throw '桌面资源信息丢失'}
   $cliHelp=& .\target\release\taba.exe --help
-  if ($LASTEXITCODE -or !(($cliHelp -join " ") -match '\btui\b')){throw '打包需要完整终端版'}
-  $audit=python scripts/pe_audit.py target/release
+  if ($LASTEXITCODE -or !(($cliHelp -join " ") -match '\btui\b')){throw '完整包缺少全屏终端入口'}
+  python -I scripts/feature_gate.py target/release/taba.exe --variant full
+  if ($LASTEXITCODE){throw '打包程序缺少桌面界面'}
+  $audit=python scripts/pe_audit.py target/release --variant full
   if ($LASTEXITCODE){throw 'PE 依赖检查未通过'}
   $audit|Set-Content -LiteralPath evidence/pe-imports.json -Encoding utf8NoBOM
   $zip=[IO.Compression.ZipFile]::Open($temp,[IO.Compression.ZipArchiveMode]::Create)

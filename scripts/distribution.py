@@ -11,9 +11,9 @@ from typing import NamedTuple
 class Package(NamedTuple):
     system: str
     arch: str
-    variant: str
     label: str
     launch: str
+    variant: str = ""
 
     @property
     def extension(self):
@@ -26,11 +26,17 @@ class Package(NamedTuple):
 WINDOWS = ("windows", "x64")
 LINUX = ("linux", "x86_64")
 PACKAGES = {
-    "windows": Package(*WINDOWS, "", "便携版", r"`taba-desktop.exe` 或 `.\taba.exe`"),
-    "full": Package(*LINUX, "", "完整版", "`./taba-desktop .` 或 `./taba`"),
-    "terminal": Package(*LINUX, "terminal", "终端版", "`./taba`，包含 TUI 与 CLI"),
-    "cli": Package(*LINUX, "cli", "精简命令行版", "`./taba --help`，仅 CLI"),
+    "windows": Package(*WINDOWS, "完整版", r"`.\taba.exe --gui -- 路径` 或 `.\taba.exe`"),
+    "full": Package(*LINUX, "完整版", "`./taba --gui -- .` 或 `./taba`"),
 }
+
+
+# 无头测试产物独立上传，不进入正式发行汇总。
+HEADLESS = {
+    "terminal": Package(*LINUX, "终端版", "`./taba`", "terminal"),
+    "cli": Package(*LINUX, "精简版", "`./taba --help`", "cli"),
+}
+BUILDS = PACKAGES | HEADLESS
 
 
 def stage(folder, tag):
@@ -75,11 +81,14 @@ def stage(folder, tag):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--stem", choices=PACKAGES)
+    action.add_argument("--stem", choices=BUILDS)
+    action.add_argument("--headless", action="store_true")
     action.add_argument("--stage", type=Path)
     parser.add_argument("--tag", default="")
     args = parser.parse_args()
     if args.stem:
-        print(PACKAGES[args.stem].stem())
+        print(BUILDS[args.stem].stem())
+    elif args.headless:
+        print(*HEADLESS)
     else:
         stage(args.stage, args.tag)

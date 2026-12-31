@@ -91,7 +91,7 @@ def make_large_zip(path, count=100000):
 
 
 class Terminal:
-    def __init__(self, cwd, width=100, height=32, env=None, prefix=None, root=None, secrets=(), counts=None):
+    def __init__(self, cwd, width=100, height=32, env=None, prefix=None, root=None, secrets=(), counts=None, command_prefix=()):
         self.screen = pyte.Screen(width, height)
         self.stream = pyte.ByteStream(self.screen)
         self.fd, slave = pty.openpty()
@@ -104,7 +104,7 @@ class Terminal:
         def attach():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        self.process = sp.Popen([exe], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
+        self.process = sp.Popen([*command_prefix, exe], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
         os.close(slave)
         self.read(.4)
 
@@ -129,6 +129,8 @@ class Terminal:
                 os.write(self.fd, b"\x1b[1;1R")
             if b"\x1b[c" in buf:
                 os.write(self.fd, b"\x1b[?1;2c")
+            if hasattr(self, "record_output"):
+                self.record_output(buf)
             self.stream.feed(buf)
             if getattr(self,'measure_open',False):
                 screen=self.text_screen()
@@ -279,7 +281,8 @@ class Terminal:
             self.key('m')
             for _ in range(menu_idx):
                 self.key('right')
-            for _ in range(item_idx):
+            # 工具菜单首项新增 RAR 修复，旧场景仍按原动作名称验收。
+            for _ in range(item_idx + int(menu_idx == 2)):
                 self.key('down')
             self.key('enter')
 
@@ -287,6 +290,7 @@ class Terminal:
         mapping = {
             'f1': b'\x1bOP', 'f2': b'\x1bOQ', 'f3': b'\x1bOR', 'f4': b'\x1bOS',
             'f5': b'\x1b[15~', 'f6': b'\x1b[17~', 'f7': b'\x1b[18~', 'f8': b'\x1b[19~',
+            'f11': b'\x1b[23~', 'f12': b'\x1b[24~', 'shift-f10': b'\x1b[21;2~',
             'f9': b'\x1b[20~', 'f10': b'\x1b[21~', 'tab': b'\t', 'shift-tab': b'\x1b[Z',
             'down': b'\x1b[B', 'up': b'\x1b[A', 'right': b'\x1b[C', 'left': b'\x1b[D',
             'enter': b'\r', 'space': b' ', 'esc': b'\x1b', 'back': b'\x7f',
@@ -350,8 +354,8 @@ class Terminal:
 def base_env(root):
     env = {**os.environ, 'HOME': str(root), 'XDG_CONFIG_HOME': str(root / 'cfg'),
            'XDG_STATE_HOME': str(root / 'state'), 'XDG_RUNTIME_DIR': str(root / 'run'),
-           'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
-    for k in ['DISPLAY', 'WAYLAND_DISPLAY']:
+           'TERM': 'xterm-256color', 'LANG': 'C.UTF-8', 'LC_MESSAGES': 'zh_CN.UTF-8'}
+    for k in ['DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL']:
         env.pop(k, None)
     return env
 

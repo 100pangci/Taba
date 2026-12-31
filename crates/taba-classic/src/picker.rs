@@ -15,7 +15,7 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
     let mut paths = Vec::new();
     let mut labels = Vec::new();
     if dir.as_os_str().is_empty() {
-        for (label, path) in navigation_roots() {
+        for (label, path) in root_ids() {
             labels.push(label);
             paths.push(path);
         }
@@ -42,17 +42,17 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             }
             let path = entry.path();
             let format = Format::for_path(&path);
-            if !(meta.is_dir() || open && format.is_some()) {
+            if !(meta.is_dir() || open && (format.is_some() || Format::executable_hint(&path))) {
                 continue;
             }
             let name = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| Error::new(Code::UnsafePath, "名称无法无损显示").at(&path))?;
+                .map_err(|_| Error::msg(Code::UnsafePath, "nav.non_utf8").at(&path))?;
             let kind = if meta.is_dir() {
                 "[+]"
             } else {
-                format.unwrap().name()
+                format.map_or("EXE", Format::name)
             };
             items.push((
                 !meta.is_dir(),
@@ -71,21 +71,20 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
 }
 impl Ui {
     pub(super) fn picker(&mut self, path: PathBuf, replace: bool) {
+        self.picker_at(path, replace, None)
+    }
+    pub(super) fn picker_at(&mut self, path: PathBuf, replace: bool, create: Option<String>) {
         self.stop_picker();
         if replace {
             self.pop();
         }
         let open = self.dialogs.iter().any(|d| matches!(d.sheet, Sheet::Open));
-        let mut d = Dialog::new(
+        let mut d = Dialog::named(
             Sheet::Directory {
                 dir: path.clone(),
                 paths: vec![],
             },
-            if open {
-                "选择目录或压缩包"
-            } else {
-                "选择目的地"
-            },
+            if open { "picker.open" } else { "picker.dest" },
             &[
                 Button::Ok,
                 Button::Close,
@@ -95,7 +94,11 @@ impl Ui {
                 Button::Go,
             ],
         );
-        d.fields = vec![Field::text("path", "位置", path.display().to_string())];
+        d.fields = vec![Field::text(
+            "path",
+            "button.roots",
+            path.display().to_string(),
+        )];
         d.focus = 1;
         self.push(d);
         let (tx, rx) = mpsc::channel();
@@ -104,10 +107,21 @@ impl Ui {
             control: control.clone(),
             rx,
         });
-        self.readers.push(std::thread::spawn(move || {
-            let result = list_choices(path, open, !replace, &control);
+        self.readers.latest(ReadKind::Picker, move || {
+            if control.check().is_err() {
+                return;
+            }
+            let result = (|| {
+                let path = if let Some(name) = create {
+                    control.check()?;
+                    new_folder(&path, &name)?
+                } else {
+                    path
+                };
+                list_choices(path, open, !replace, &control)
+            })();
             let _ = tx.send(result);
-        }));
+        });
     }
     pub(super) fn stop_picker(&mut self) {
         if let Some(job) = self.picker_job.take() {
@@ -122,7 +136,7 @@ impl Ui {
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(Error::new(Code::Internal, "读取选择器目录失败，请重试")),
+            Err(_) => Err(Error::msg(Code::Internal, "picker.error")),
         };
         job.control.finish(if result.is_ok() {
             Phase::Completed
@@ -130,6 +144,7 @@ impl Ui {
             Phase::Failed
         });
         self.picker_job = None;
+        let lang = self.language();
         if let Some(d) = self
             .dialogs
             .iter_mut()
@@ -146,13 +161,13 @@ impl Ui {
                         dir: v.dir,
                         paths: v.paths,
                     };
-                    d.error.clear();
+                    d.clear_problem();
                     d.top = 0;
                     d.chosen = 0;
                 }
                 Err(e) => {
                     d.focus = 0;
-                    d.error = e.to_string();
+                    d.set_problem(lang, Message::error(e));
                 }
             }
             self.dirty = true;

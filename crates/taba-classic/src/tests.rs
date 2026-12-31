@@ -29,7 +29,14 @@ fn sandbox() -> tempfile::TempDir {
     temp
 }
 fn run(path: &Path, terminal: bool) -> Ui {
-    let mut v = Ui::new(path, terminal, Preferences::default());
+    let mut v = Ui::new(
+        path,
+        terminal,
+        Preferences {
+            language: Language::Chinese,
+            ..Preferences::default()
+        },
+    );
     settle(&mut v);
     v.prefs.last = v.last_open.clone();
     v
@@ -96,6 +103,15 @@ fn menu(ui: &mut Ui, cmd: Cmd, mouse: bool) {
         }
         ui.key("enter", false)
     }
+    wait_for_preflight(ui);
+}
+fn wait_for_preflight(ui: &mut Ui) {
+    let start = Instant::now();
+    while ui.preflight.is_some() {
+        ui.poll_preflight();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::yield_now();
+    }
 }
 fn fields(ui: &Ui, ids: &[&str]) {
     let dialog = ui.dialogs.last().expect("sheet");
@@ -139,12 +155,22 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
     use Cmd::*;
     let root = sandbox();
     let dir = root.path();
+    fs::write(dir.join("受损.rar"), b"Rar!\x1a\x07\x01\0").unwrap();
     for terminal in [false, true] {
         for mouse in [false, true] {
             for &cmd in COMMANDS {
                 let mut ui = if matches!(
                     cmd,
-                    Delete | Extract | Test | Info | Locate | Unfilter | Preview
+                    Delete
+                        | Extract
+                        | Test
+                        | Info
+                        | Locate
+                        | Unfilter
+                        | Preview
+                        | Append
+                        | CopyFiles
+                        | PasteFiles
                 ) {
                     x64(dir, terminal)
                 } else {
@@ -194,8 +220,62 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 if cmd == Open {
                     ui.prefs.last = ui.last_open.clone();
                 }
+                if matches!(cmd, CopyFiles | PasteFiles) {
+                    focus(&mut ui, "Drivers/x64/说明.txt");
+                    if cmd == PasteFiles {
+                        ui.execute(Cmd::CopyFiles);
+                        settle(&mut ui);
+                        assert!(ui.has_session_files());
+                        ui.navigate(Place::disk(dir.join("输出")).into(), Travel::Visit, None);
+                        settle(&mut ui);
+                    }
+                }
+                if cmd == OpenWith {
+                    focus(&mut ui, "说明.txt");
+                }
+                if cmd == OpenArchive {
+                    focus(&mut ui, "打印机驱动.zip");
+                }
+                if cmd == Salvage {
+                    focus(&mut ui, "受损.rar");
+                    assert!(ui.reason(Salvage).is_none());
+                }
+                if cmd == Repair {
+                    focus(&mut ui, "受损.rar");
+                    assert!(ui.reason(Repair).is_some());
+                    ui.reset_rar();
+                    ui.rar_probe = Some(serde_json::json!({"repair":true}));
+                }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    CopyFiles => {
+                        settle(&mut ui);
+                        assert!(ui.has_session_files());
+                    }
+                    PasteFiles => {
+                        fields(&ui, &["path", "browse", "scope", "conflict"]);
+                        let task = ui.review().unwrap();
+                        assert!(
+                            matches!(task,Review::Extract{request,..} if request.selection.entries==["说明.txt"]&&request.dest==std::path::absolute(dir.join("输出")).unwrap())
+                        )
+                    }
+                    OpenWith => fields(&ui, &["program"]),
+                    Edits => {
+                        settle(&mut ui);
+                        assert!(matches!(
+                            ui.dialogs.last().map(|d| &d.sheet),
+                            Some(Sheet::Document(DocumentDialog::Pending(_)) | Sheet::Message)
+                        ));
+                    }
+                    Append => fields(
+                        &ui,
+                        if terminal {
+                            &["path", "browse"]
+                        } else {
+                            &["path", "browse", "file"]
+                        },
+                    ),
+                    Repair | Salvage => fields(&ui, &["output"]),
                     Open => fields(
                         &ui,
                         if terminal {
@@ -204,7 +284,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             &["path", "browse", "file"]
                         },
                     ),
-                    Enter | Up | Refresh | Back | Next | Unfilter | Locate => {
+                    Enter | OpenArchive | Up | Refresh | Back | Next | Unfilter | Locate => {
                         assert!(ui.is_loading(), "{cmd:?}");
                         settle(&mut ui);
                         assert!(ui.dialogs.is_empty());
@@ -311,6 +391,8 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "cache",
                             "rar",
                             "solid",
+                            "theme",
+                            "language",
                         ],
                     ),
                     Layout => fields(
@@ -321,10 +403,12 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         ],
                     ),
                     Reset => {
+                        settle(&mut ui);
                         assert_eq!(ui.prefs.widths, Preferences::default().widths);
-                        settle(&mut ui)
                     }
                     Mouse => assert!(!ui.mouse),
+                    CycleTheme => assert_eq!(ui.theme(), ThemeChoice::Light),
+                    CycleLanguage => assert_eq!(ui.language(), Language::English),
                     Help | About => assert!(ui.dialogs[0].lines.iter().any(|v| v.contains("Taba"))),
                 }
             }
@@ -387,6 +471,11 @@ fn identical_requests_and_disk_output_in_all_layouts() {
                 }
             }
             menu(&mut ui, Cmd::Add, mouse);
+            assert!(
+                matches!(ui.dialogs.last().map(|d| &d.sheet), Some(Sheet::Add { .. })),
+                "Add failed, terminal={terminal}, mouse={mouse}, message={}",
+                ui.message
+            );
             if mouse {
                 click(&mut ui, Target::Field(3));
                 click(&mut ui, Target::Option(1));
@@ -396,6 +485,10 @@ fn identical_requests_and_disk_output_in_all_layouts() {
             } else {
                 keys(&mut ui, "tab tab tab right tab tab enter right right")
             }
+            assert!(
+                matches!(ui.dialogs.last().map(|d| &d.sheet), Some(Sheet::Advanced)),
+                "Advanced not reached, terminal={terminal}, mouse={mouse}"
+            );
             use std::hash::{BuildHasher, RandomState};
             let password = Secret::new(format!("{:016x}", RandomState::new().hash_one(512)));
             ui.dialogs
@@ -414,6 +507,11 @@ fn identical_requests_and_disk_output_in_all_layouts() {
                     .any(|t| t.text.contains(password.as_str()))
             );
             ui.press(Button::Ok);
+            assert!(
+                matches!(ui.dialogs.last().map(|d| &d.sheet), Some(Sheet::Add { .. })),
+                "Advanced rejected, terminal={terminal}, mouse={mouse}, message={}",
+                ui.message
+            );
             let create = ui.review().unwrap();
             let encoded = serde_json::to_string(&create).unwrap();
             assert!(!encoded.contains(password.as_str()));
@@ -504,7 +602,16 @@ fn modal_refresh_does_not_lose_click_or_allow_click_through() {
         let s = frame(&mut v);
         let (x, y) = point(&s, &Target::Button(Button::Ok));
         v.pointer(&s, x, y, Pointer::Left, Mods::default());
-        settle(&mut v);
+        let started = Instant::now();
+        while v.is_loading() {
+            v.dirty = false;
+            let redraw = v.poll();
+            if !v.is_loading() {
+                assert!(redraw, "finished listing under modal must redraw");
+            }
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
         let s = frame(&mut v);
         v.pointer(&s, x, y, Pointer::Up, Mods::default());
         assert!(v.dialogs.is_empty());
@@ -569,7 +676,7 @@ fn closing_picker_cancels_only_child_and_stale_results_are_ignored() {
     let next = normal(&dir.path().join("输出")).unwrap();
     v.navigate(Place::disk(&next).into(), Travel::Visit, None);
     settle(&mut v);
-    for t in v.readers.drain(..) {
+    for t in v.readers.drain() {
         let _ = t.join();
     }
     v.poll();
@@ -663,7 +770,11 @@ fn matrix_covers_every_command_once() {
         assert_eq!(fields[0], format!("`{}`", cmd.id()));
         assert_eq!(
             fields[1],
-            format!("{}（{}）", cmd.label(), MENUS[cmd.menu()])
+            format!(
+                "{}（{}）",
+                cmd.label(),
+                Language::Chinese.text(MENUS[cmd.menu()])
+            )
         );
         assert!(fields[2..].iter().all(|s| !s.is_empty()));
         assert_eq!(fields[2] == "不适用", cmd == Cmd::Mouse);
@@ -733,6 +844,9 @@ fn selected_folder_size_is_deferred_and_versioned() {
         ui.execute(Cmd::Select);
         ui.poll();
         assert_eq!(ui.selected_size_label(), "计算中");
+        ui.prefs.language = Language::English;
+        assert_eq!(ui.selected_size_label(), "Calculating");
+        ui.prefs.language = Language::Chinese;
         let start = Instant::now();
         while ui.selected_size_label() == "计算中" {
             thread::sleep(Duration::from_millis(4));
@@ -818,6 +932,7 @@ fn basic_context_targets_a_single_item_but_toolbar_keeps_no_mark_default() {
         ui.close_dialog();
         focus(&mut ui, "Drivers/x64/打印机.cat");
         keys(&mut ui, "shift-f10 down enter");
+        wait_for_preflight(&mut ui);
         assert!(
             matches!(ui.review().unwrap(),Review::Extract{request,..} if request.selection.entries==["打印机.cat"])
         );
@@ -828,6 +943,152 @@ fn basic_context_targets_a_single_item_but_toolbar_keeps_no_mark_default() {
         assert_eq!(ui.menu, Some(Menu::Blank));
         assert!(!ui.commands(Menu::Blank).contains(&Cmd::Delete));
     }
+}
+#[test]
+fn the_context_menu_states_its_scope_and_one_shortcut() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        ui.browser.toggle(1);
+        ui.browser.toggle(2);
+        ui.execute(Cmd::Actions);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(ui.context_scope().as_deref(), Some("已选 2 项"));
+        let commands = ui.commands(Menu::Context);
+        assert!(commands.contains(&Cmd::Extract));
+        assert!(!commands.contains(&Cmd::Repair));
+        assert!(commands.iter().all(|&cmd| ui.reason(cmd).is_none()));
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Extract), "解压到（2 项）");
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Delete), "删除（2 项）");
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Test), "测试整个压缩包");
+        // The main menu keeps its plain labels.
+        assert_eq!(ui.menu_label(Menu::Main(1), Cmd::Extract), "解压到");
+        // One chord is shown. The aliases stay bound.
+        assert_eq!(Cmd::Extract.displayed_keys(terminal), "F6");
+        assert!(Cmd::Extract.keys().contains(&"alt-e"));
+        let scene = frame(&mut ui);
+        let item = scene
+            .tiles
+            .iter()
+            .find(|t| t.target == Target::MenuItem(1))
+            .expect("the extract entry");
+        assert!(item.text.contains("解压到（2 项）"), "{}", item.text);
+        assert!(item.text.contains("F6"), "{}", item.text);
+        assert!(!item.text.contains("Alt+E"), "{}", item.text);
+        let status = scene
+            .tiles
+            .iter()
+            .find(|t| t.text.contains("关闭菜单"))
+            .expect("the popup footer");
+        assert!(status.text.contains("已选 2 项"), "{}", status.text);
+        ui.prefs.language = Language::English;
+        assert_eq!(
+            ui.menu_label(Menu::Context, Cmd::Test),
+            "Test entire archive"
+        );
+        assert_eq!(ui.menu_label(Menu::Main(1), Cmd::Test), "Test");
+    }
+}
+#[test]
+fn context_menu_hides_commands_that_cannot_run_for_its_target() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Actions);
+        let commands = ui.commands(Menu::Context);
+        assert!(commands.contains(&Cmd::Preview));
+        assert!(!commands.contains(&Cmd::Extract));
+        assert!(!commands.contains(&Cmd::Test));
+        assert!(!commands.contains(&Cmd::Repair));
+        assert!(commands.iter().all(|&cmd| ui.reason(cmd).is_none()));
+    }
+}
+#[test]
+fn archive_write_actions_follow_the_listing_snapshot_and_refresh() {
+    let root = sandbox();
+    let source = root.path().join("打印机驱动.zip");
+    for terminal in [true, false] {
+        let mut ui = run(&source, terminal);
+        ui.enable_file_transfers();
+        ui.execute(Cmd::All);
+        assert!(ui.reason(Cmd::Append).is_none());
+        let alias = root.path().join("alias.zip");
+        fs::hard_link(&source, &alias).unwrap();
+        // No new filesystem calls merely to expand a menu.
+        assert!(ui.reason(Cmd::Append).is_none());
+        ui.execute(Cmd::Refresh);
+        settle(&mut ui);
+        ui.execute(Cmd::All);
+        assert_eq!(
+            ui.browser.view.catalog.update_block,
+            Some("update.permissions")
+        );
+        for cmd in [Cmd::Append, Cmd::Delete, Cmd::PasteFiles] {
+            assert!(ui.reason(cmd).is_some(), "{cmd:?}");
+            assert!(!ui.commands(Menu::Context).contains(&cmd));
+        }
+        assert!(!ui.can_receive_files(DropZone::Append));
+        assert!(ui.commands(Menu::Context).contains(&Cmd::Extract));
+        fs::remove_file(&alias).unwrap();
+        ui.execute(Cmd::Refresh);
+        settle(&mut ui);
+        assert!(ui.can_receive_files(DropZone::Append));
+        assert!(ui.commands(Menu::Context).contains(&Cmd::Append));
+    }
+}
+
+#[test]
+fn an_unmarked_context_menu_names_the_row_under_the_cursor() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        ui.browser.cursor(1, false);
+        let name = ui.browser.row().unwrap().id.clone();
+        ui.execute(Cmd::Actions);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(ui.context_scope().as_deref(), Some(name.as_str()));
+        assert_eq!(ui.menu_label(Menu::Context, Cmd::Extract), "解压到（1 项）");
+    }
+}
+#[test]
+fn terminal_f10_never_leaves_an_open_menu_or_form() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    ui.browser.cursor(1, false);
+    ui.execute(Cmd::Actions);
+    assert!(ui.menu.is_some());
+    keys(&mut ui, "f10");
+    assert!(!ui.exit, "F10 closed the app with an open menu");
+    assert!(ui.menu.is_some(), "F10 closed the menu instead of the app");
+    keys(&mut ui, "escape");
+    ui.execute(Cmd::Add);
+    assert!(!ui.dialogs.is_empty());
+    keys(&mut ui, "f10");
+    assert!(!ui.exit, "F10 closed the app with an open form");
+    ui.close_dialog();
+    keys(&mut ui, "f10");
+    assert!(ui.exit);
+}
+#[test]
+fn a_chord_the_carrier_cannot_honor_stays_silent() {
+    let root = sandbox();
+    let mut ui = run(root.path(), false);
+    keys(&mut ui, "ctrl-g");
+    assert!(ui.menu.is_none());
+    assert!(ui.message.is_empty(), "{}", ui.message);
+    let mut ui = run(root.path(), true);
+    keys(&mut ui, "ctrl-g");
+    assert!(!ui.message.is_empty());
+}
+#[test]
+fn the_context_menu_closes_with_the_window() {
+    let root = sandbox();
+    let mut ui = x64(root.path(), false);
+    ui.execute(Cmd::Actions);
+    assert!(ui.menu.is_some());
+    ui.focus_lost();
+    assert!(ui.menu.is_none());
 }
 #[test]
 fn submitted_paths_are_bound_to_the_open_form() {
@@ -944,6 +1205,7 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
             assert!(!ui.exit);
         } else {
             click(&mut ui, Target::Button(Button::Quit));
+            settle(&mut ui);
             assert!(ui.exit);
         }
         ui.poll();
@@ -954,7 +1216,7 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
             .history
             .iter()
             .flatten()
-            .cloned()
+            .map(|m| m.render(Language::Chinese))
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!history.contains(secret.as_str()));
@@ -1160,7 +1422,10 @@ fn search_task_is_inspectable_and_cancellation_discards_queued_results() {
                 }
                 let id = format!("#{} ", result.id);
                 assert_eq!(
-                    ui.history.iter().filter(|v| v[0].starts_with(&id)).count(),
+                    ui.history
+                        .iter()
+                        .filter(|v| v[0].render(Language::Chinese).starts_with(&id))
+                        .count(),
                     1
                 );
             }
@@ -1232,20 +1497,37 @@ fn footer_keys_are_bound_clickable_and_explain_disabled_commands() {
     assert_eq!(ui.message, reason);
     assert!(!ui.busy() && ui.dialogs.is_empty());
     let mut desktop = run(root.path(), false);
+    for (name, cmd, key) in [
+        ("素材", Cmd::Add, "F2"),
+        ("打印机驱动.zip", Cmd::Extract, "F6"),
+    ] {
+        focus(&mut desktop, name);
+        let tiles = frame(&mut desktop).tiles;
+        assert!(tiles.iter().any(|t| t.role == Role::Status
+            && t.text.contains("文件夹")
+            && !t.text.contains("已选 0")));
+        assert!(
+            tiles
+                .iter()
+                .all(|t| t.role != Role::Hint || !t.text.contains(key))
+        );
+        desktop.browser.toggle(desktop.browser.pos.cursor);
+        assert!(
+            frame(&mut desktop)
+                .tiles
+                .iter()
+                .any(|t| t.role == Role::Status && t.text.contains("已选 1 项"))
+        );
+        desktop.browser.clear_marks();
+        assert!(desktop.reason(cmd).is_none());
+        assert!(cmd.hint().contains(key));
+    }
+    desktop.select_menu(Menu::Context, 0, 0);
+    let items = desktop.commands(Menu::Context);
+    desktop.menu_item = items.iter().position(|&cmd| cmd == Cmd::Extract).unwrap();
     focus(&mut desktop, "素材");
-    assert!(
-        frame(&mut desktop)
-            .tiles
-            .iter()
-            .any(|t| t.role == Role::Hint && t.text.contains("Alt+A 添加"))
-    );
-    focus(&mut desktop, "打印机驱动.zip");
-    assert!(
-        frame(&mut desktop)
-            .tiles
-            .iter()
-            .any(|t| t.role == Role::Hint && t.text.contains("Alt+E 解压到"))
-    );
+    desktop.key("enter", false);
+    assert!(desktop.menu.is_none() && desktop.dialogs.is_empty() && !desktop.busy());
 }
 
 #[test]
@@ -1257,13 +1539,14 @@ fn two_windows_merge_preferences_and_protect_existing_data() {
     a.format = Format::Seven;
     a.level = Level::Fast;
     a.conflict = Conflict::Rename;
-    a.save_at(&file, SaveGroup::Business).unwrap();
+    a.save_at(&file, SaveGroup::Settings(Box::default()))
+        .unwrap();
     let (_, initial) = Preferences::read(&file).unwrap();
     b.last = Some(root.path().to_owned());
     b.save_at(&file, SaveGroup::Recent).unwrap();
     b.visible[2] = false;
     b.widths[1] = 22;
-    b.save_at(&file, SaveGroup::Layout).unwrap();
+    b.save_at(&file, SaveGroup::Layout(0)).unwrap();
     let (v, _) = Preferences::read(&file).unwrap();
     assert_eq!(
         (v.format, v.level, v.conflict),
@@ -1286,7 +1569,9 @@ fn two_windows_merge_preferences_and_protect_existing_data() {
     assert_eq!(fs::read(&file).unwrap(), bytes);
     fs::write(&file, b"not a preferences file").unwrap();
     assert_eq!(
-        a.save_at(&file, SaveGroup::Business).unwrap_err().code,
+        a.save_at(&file, SaveGroup::Settings(Box::default()))
+            .unwrap_err()
+            .code,
         Code::InvalidOption
     );
     assert_eq!(fs::read(&file).unwrap(), b"not a preferences file");
@@ -1376,7 +1661,10 @@ fn cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation() {
         assert_eq!(ui.dialogs.last().unwrap().title, "删除 · 已取消");
         let id = format!("#{} ", c.snapshot().id);
         assert_eq!(
-            ui.history.iter().filter(|h| h[0].starts_with(&id)).count(),
+            ui.history
+                .iter()
+                .filter(|h| h[0].render(Language::Chinese).starts_with(&id))
+                .count(),
             1
         );
         keys(&mut ui, "enter delete");
@@ -1388,7 +1676,10 @@ fn cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation() {
         keys(&mut ui, "tab enter enter escape");
         assert_eq!(c.snapshot().phase, Phase::Cancelled);
         assert_eq!(
-            ui.history.iter().filter(|h| h[0].starts_with(&id)).count(),
+            ui.history
+                .iter()
+                .filter(|h| h[0].render(Language::Chinese).starts_with(&id))
+                .count(),
             1
         );
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -1404,7 +1695,10 @@ fn cancellation_of_an_already_sent_delete_plan_cannot_open_confirmation() {
         settle(&mut ui);
         assert_eq!(c.snapshot().phase, Phase::Completed);
         assert_eq!(
-            ui.history.iter().filter(|h| h[0].starts_with(&id)).count(),
+            ui.history
+                .iter()
+                .filter(|h| h[0].render(Language::Chinese).starts_with(&id))
+                .count(),
             1
         );
         assert_eq!(ui.browser.count(), 2);
@@ -1424,7 +1718,7 @@ fn task_history_scrolls_to_the_same_entry_and_retains_full_details() {
             ui.key("enter", false);
         }
         assert_eq!(ui.history.len(), 20);
-        let old = ui.history[0][0].clone();
+        let old = ui.history[0][0].render(Language::Chinese);
         for mouse in [true, false] {
             menu(&mut ui, Cmd::Tasks, mouse);
             let s = frame(&mut ui);
@@ -1599,7 +1893,10 @@ fn exiting_while_waiting_for_password_or_review_finishes_only_once() {
             assert!(ui.exit);
             assert_eq!(c.snapshot().phase, Phase::Cancelled);
             assert_eq!(
-                ui.history.iter().filter(|v| v[0].starts_with(&id)).count(),
+                ui.history
+                    .iter()
+                    .filter(|v| v[0].render(Language::Chinese).starts_with(&id))
+                    .count(),
                 1
             );
             let mut ui = x64(root.path(), terminal);
@@ -1802,7 +2099,7 @@ fn pending_mapping_cannot_submit_or_survive_another_scope() {
         assert!(ui.mapping_pending());
         ui.key("escape", false);
         ui.execute(Cmd::Help);
-        for reader in ui.readers.drain(..) {
+        for reader in ui.readers.drain() {
             reader.join().unwrap()
         }
         ui.poll();
@@ -2095,13 +2392,27 @@ fn scan_and_edit_logical_archive_plans() {
     fs::copy(root.join("打印机驱动.zip"), root.join("另一份.zip")).unwrap();
     for test in [true, false] {
         let mut ui = run(&root, test);
-        ui.batch_form(vec![root.clone()], test);
+        ui.batch_form(vec![root.clone()], test, true);
         let start = Instant::now();
         while !ui.batch_ready() {
             ui.poll();
             assert!(start.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(10));
         }
+        // Re-render the same plan without resubmitting the scan or changing
+        // any of its source names.
+        let dialog = ui.dialogs.last().unwrap();
+        let translated = (0..dialog.lines.len())
+            .map(|row| dialog.translated(row, Language::English).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(translated.contains("Archives selected") && translated.contains("打印机驱动.zip"));
+        assert!(translated.contains(if test {
+            "Test only."
+        } else {
+            "Possible conflicts"
+        }));
+        assert!(dialog.lines.iter().any(|s| s.contains("个逻辑包")));
         let initial = ui.batch_plans().unwrap();
         let text = initial
             .plans
@@ -2295,7 +2606,7 @@ fn batch_preview_collapses_multi_selected_volumes_of_one_group() {
     volumes.sort();
     assert!(volumes.len() >= 2, "应生成多卷: {volumes:?}");
     let mut ui = run(&dir, true);
-    ui.batch_form(volumes.clone(), false);
+    ui.batch_form(volumes.clone(), false, false);
     let start = Instant::now();
     while !ui.batch_ready() {
         ui.poll();
@@ -2559,6 +2870,69 @@ fn stress_randomized_delete_cancel_keeps_the_archive_consistent() {
 }
 
 #[test]
+fn queue_pause_applies_to_active_rows_and_survives_translating_details() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        ui.queue_manager_open = true;
+        ui.push(Dialog::named(
+            Sheet::Tasks,
+            "queue.manager",
+            &[Button::Details, Button::Ok],
+        ));
+        let mut job = queue_ui::QueueJob {
+            job_id: "a".repeat(32),
+            status: "pausing".into(),
+            ..Default::default()
+        };
+        for (n, state) in ["running", "queued", "password", "conflict", "completed"]
+            .iter()
+            .enumerate()
+        {
+            job.children.push(queue_ui::QueueChild {
+                id: (n + 1).to_string(),
+                status: state.to_string(),
+                source: "路径/运行中.7z".into(),
+                ..Default::default()
+            });
+        }
+        ui.queue_jobs.push(job);
+        ui.queue_sync_dialog();
+        assert_eq!(ui.queue_rows[1].status, "pausing");
+        ui.queue_jobs[0].status = "paused".into();
+        ui.queue_sync_dialog();
+        assert_eq!(
+            ui.queue_rows
+                .iter()
+                .map(|r| r.status.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "paused",
+                "paused",
+                "paused",
+                "password",
+                "conflict",
+                "completed"
+            ]
+        );
+        assert!(ui.dialogs[0].lines[0].starts_with("已暂停"));
+        ui.press(Button::Details);
+        ui.prefs.language = Language::English;
+        ui.queue_sync_dialog();
+        assert!(ui.dialogs[0].lines[0].starts_with("Paused"));
+        for dialog in &ui.dialogs {
+            assert!(
+                dialog
+                    .lines
+                    .iter()
+                    .any(|s| s.contains("[1] Paused") && s.contains("路径/运行中.7z"))
+            );
+        }
+        assert_eq!(ui.queue_jobs[0].children[0].status, "running");
+    }
+}
+
+#[test]
 fn queue_clear_binds_finished_parent_and_defaults_to_cancel() {
     let temp = sandbox();
     for terminal in [true, false] {
@@ -2623,7 +2997,1530 @@ fn queue_clear_binds_finished_parent_and_defaults_to_cancel() {
 #[test]
 fn help_identifies_linux_on_both_surfaces() {
     for terminal in [true, false] {
-        let header = InputCounts::default().header(terminal, true);
+        let header = InputCounts::default().header(terminal, true, Language::Chinese);
         assert!(header[0].ends_with("Linux x64"));
+    }
+}
+
+#[test]
+fn rar_menu_remains_interactive_before_reply() {
+    let dir = sandbox();
+    fs::write(dir.path().join("慢.rar"), b"Rar!\x1a\x07\x01\0").unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "慢.rar");
+        ui.reset_rar();
+        let (release, wait) = mpsc::channel();
+        let (started, ready) = mpsc::channel();
+        ui.spawn_rar(move |_| {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            (serde_json::json!({"available":true,"repair":true}), None)
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut times = Vec::new();
+        for _ in 0..30 {
+            let start = Instant::now();
+            ui.select_menu(Menu::Context, 1, 1);
+            let _scene = frame(&mut ui);
+            times.push(start.elapsed().as_micros());
+            assert!(ui.menu.is_some());
+            assert!(ui.reason(Cmd::Repair).is_some());
+            ui.key("down", false);
+            assert_ne!(ui.menu_item, 0);
+            ui.key("escape", false);
+            assert!(ui.menu.is_none());
+            assert!(ui.rar_pending.is_some());
+        }
+        let cold = times[0];
+        times.sort();
+        println!(
+            "terminal={terminal} menu_us cold={cold} p50={} p95={} max={}",
+            times[14], times[28], times[29]
+        );
+        ui.select_menu(Menu::Context, 1, 1);
+        ui.key("down", false);
+        let frozen = (ui.menu_snapshot.clone(), ui.menu_at, ui.menu_item);
+        release.send(()).unwrap();
+        let start = Instant::now();
+        while ui.rar_pending.is_some() {
+            ui.poll();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        assert!(ui.reason(Cmd::Repair).is_none());
+        let _ = frame(&mut ui);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(frozen, (ui.menu_snapshot.clone(), ui.menu_at, ui.menu_item));
+        assert!(!ui.menu_snapshot.contains(&Cmd::Repair));
+        ui.key("escape", false);
+        ui.select_menu(Menu::Context, 1, 1);
+        assert!(ui.menu_snapshot.contains(&Cmd::Repair));
+        let index = ui
+            .menu_snapshot
+            .iter()
+            .position(|v| *v == Cmd::Repair)
+            .unwrap();
+        ui.menu_item = index;
+        fs::write(dir.path().join("慢.rar"), b"changed").unwrap();
+        ui.key("enter", false);
+        wait_for_preflight(&mut ui);
+        assert!(ui.dialogs.is_empty());
+        assert!(ui.message.contains("已变化"));
+        fs::write(dir.path().join("慢.rar"), b"Rar!\x1a\x07\x01\0").unwrap();
+        assert!(ui.menu.is_none());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn delayed_rev_suggestion_respects_user_edits_and_dismissal() {
+    let root = sandbox();
+    let path = root.path().join("Archive.part1.rev");
+    fs::write(&path, b"Rar!\x1aRev").unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "Archive.part1.rev");
+        ui.reset_rar();
+        ui.rar_probe = Some(serde_json::json!({"reconstruct_one":true}));
+        ui.execute(Cmd::Repair);
+        assert_eq!(ui.dialogs[0].get("output"), "");
+        let (tx, rx) = mpsc::channel();
+        ui.dialogs[0].suggestion = Some(Suggestion(Control::default(), rx));
+        ui.editor().unwrap().insert("manual.rar");
+        tx.send(Ok(RecoveryHint {
+            target: Some(path.with_file_name("Archive.part2.rar")),
+            plan: None,
+        }))
+        .unwrap();
+        ui.poll();
+        assert_eq!(ui.dialogs[0].get("output"), "manual.rar");
+        ui.close_dialog();
+        ui.execute(Cmd::Repair);
+        ui.close_dialog();
+        ui.poll();
+        assert!(ui.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn appearance_compatibility_and_independent_writers() {
+    let path = sandbox();
+    let config = path.path().join("settings.json");
+    fs::write(
+        &config,
+        r#"{"theme":"future","language":"unknown","widths":[42,14,16,21,14,11]}"#,
+    )
+    .unwrap();
+    let mut a = Preferences::read(&config).unwrap().0;
+    assert_eq!(a.theme, ThemeChoice::System);
+    assert_eq!(a.language, Language::System);
+    let mut b = a.clone();
+    a.language = Language::English;
+    a.theme = ThemeChoice::Dark;
+    b.terminal_theme = ThemeChoice::Light;
+    for (prefs, terminal) in [(&a, false), (&b, true)] {
+        prefs
+            .save_at(
+                &config,
+                SaveGroup::Appearance {
+                    terminal,
+                    theme: true,
+                    language: !terminal,
+                },
+            )
+            .unwrap();
+    }
+    let prefs = Preferences::read(&config).unwrap().0;
+    assert_eq!(prefs.widths[0], 42);
+    assert_eq!(prefs.language, Language::English);
+    assert_eq!(prefs.theme, ThemeChoice::Dark);
+    assert_eq!(prefs.terminal_theme, ThemeChoice::Light);
+    assert!(prefs.theme.dark(false));
+    assert!(!prefs.terminal_theme.dark(true));
+}
+#[test]
+fn english_view_keeps_selected_archive_names_and_form_input() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        keys(&mut ui, "space down space f6");
+        let marked = ui.browser.pos.marked.clone();
+        ui.dialogs[0].set("path", "文件/设置/输出".to_owned());
+        ui.prefs.language = Language::English;
+        let screen = frame(&mut ui);
+        assert!(screen.tiles.iter().any(|t| t.text.contains("Destination")));
+        assert!(
+            screen
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("Selected items"))
+        );
+        assert_eq!(ui.dialogs[0].get("path"), "文件/设置/输出");
+        assert_eq!(ui.browser.pos.marked, marked);
+        ui.close_dialog();
+        ui.select_menu(Menu::Context, 10, 8);
+        let screen = frame(&mut ui);
+        assert!(screen.tiles.iter().any(|t| t.text.contains("Extract (2)")));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn integrity_dialog_switches_title_without_changing_source_or_selection() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        keys(&mut ui, "space down space f7");
+        let id = ui.dialogs[0].token;
+        for (lang, label) in [
+            (Language::English, "Test archive"),
+            (Language::Chinese, "完整性测试"),
+        ] {
+            ui.prefs.language = lang;
+            let scene = frame(&mut ui);
+            assert!(
+                scene
+                    .tiles
+                    .iter()
+                    .any(|t| t.role == Role::Title && t.text.trim() == label)
+            );
+            assert_eq!(ui.dialogs[0].token, id);
+            assert!(
+                matches!(&ui.dialogs[0].sheet, Sheet::Test { source } if *source == root.path().join("打印机驱动.zip"))
+            );
+            assert_eq!(ui.browser.pos.marked.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn menu_rejects_replaced_sources_and_changed_selection_before_release() {
+    for terminal in [false, true] {
+        for change_selection in [false, true] {
+            let dir = sandbox();
+            let mut ui = run(dir.path(), terminal);
+            focus(&mut ui, "打印机驱动.zip");
+            ui.browser.toggle(ui.browser.pos.cursor);
+            focus(&mut ui, "说明.txt");
+            ui.browser.toggle(ui.browser.pos.cursor);
+            ui.select_menu(Menu::Context, 9, 4);
+            let index = ui
+                .menu_snapshot
+                .iter()
+                .position(|v| *v == Cmd::Add)
+                .unwrap();
+            let scene = frame(&mut ui);
+            let (x, y) = point(&scene, &Target::MenuItem(index));
+            ui.pointer(&scene, x, y, Pointer::Left, Mods::default());
+            if change_selection {
+                ui.browser.clear_marks();
+            } else {
+                fs::write(dir.path().join("打印机驱动.zip"), b"replaced").unwrap();
+            }
+            ui.pointer(&scene, x, y, Pointer::Up, Mods::default());
+            wait_for_preflight(&mut ui);
+            assert!(ui.dialogs.is_empty() && !ui.busy() && ui.menu.is_none());
+            assert!(ui.message.contains("已变化"), "{}", ui.message);
+        }
+    }
+}
+
+#[test]
+fn appearance_preview_does_not_commit_settings_or_discard_draft_fields() {
+    for terminal in [true, false] {
+        let dir = sandbox();
+        let mut ui = run(dir.path(), terminal);
+        *ui.prefs.theme_mut(terminal) = ThemeChoice::Light;
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("rar", "/opt/测试/rar");
+        let focus = d.focus;
+        keys(&mut ui, "f11 f12");
+        assert_eq!(ui.theme(), ThemeChoice::Dark);
+        assert_eq!(ui.language(), Language::English);
+        assert_eq!(ui.prefs.language, Language::Chinese);
+        let scene = frame(&mut ui);
+        assert!(scene.tiles.iter().any(|t| t.text.contains("Theme")));
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.get("rar"), "/opt/测试/rar");
+        assert_eq!(d.focus, focus);
+        ui.key("escape", false);
+        assert_eq!(ui.theme(), ThemeChoice::Light);
+        assert_eq!(ui.language(), Language::Chinese);
+    }
+}
+
+#[test]
+fn long_source_is_reflowed_without_changing_the_extraction_scope() {
+    let dir = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(dir.path(), terminal);
+        keys(&mut ui, "space down space f6");
+        let long = format!("/{}驱动.zip", "中文e\u{301} printer driver/".repeat(6));
+        ui.dialogs[0].lines[0].clone_from(&long);
+        ui.prefs.language = Language::English;
+        let scene = if terminal {
+            frame(&mut ui)
+        } else {
+            Scene::build(&mut ui, 540, 480)
+        };
+        assert_eq!(ui.dialogs[0].lines[0], long);
+        assert!(scene.tiles.iter().all(|t| !t.text.contains("起点 /")));
+        let text = scene
+            .tiles
+            .iter()
+            .filter(|t| t.role == Role::Text)
+            .map(|t| t.text.as_str())
+            .collect::<String>();
+        assert!(text.contains(&long));
+        assert_eq!(text.matches("Base /Drivers/x64").count(), 1);
+        assert!(text.contains("2 entries"));
+        assert!(scene.tiles.iter().all(|t| !t.text.starts_with('\u{301}')));
+    }
+}
+
+#[test]
+fn translating_live_dialogs_keeps_data_and_requested_archive_actions() {
+    let dir = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(dir.path(), terminal);
+        ui.execute(Cmd::Info);
+        let visible = |ui: &mut Ui| {
+            frame(ui)
+                .tiles
+                .iter()
+                .filter(|t| t.role == Role::Text)
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(visible(&mut ui).contains("原始大小"));
+        let id = ui.dialogs[0].token;
+        ui.prefs.language = Language::English;
+        let info = visible(&mut ui);
+        assert!(
+            info.contains("Uncompressed")
+                && info.contains("Names encrypted")
+                && info.contains("1 volume"),
+            "{info}"
+        );
+        assert_eq!(ui.dialogs[0].token, id);
+        keys(&mut ui, "escape space");
+        ui.execute(Cmd::Delete);
+        settle(&mut ui);
+        assert!(visible(&mut ui).contains("Disk files stay intact"));
+        assert_eq!(ui.dialogs[0].button(), Some(Button::Close));
+        click(&mut ui, Target::Button(Button::Confirm));
+        assert!(visible(&mut ui).contains("Remove 1 entry?"));
+        assert_eq!(ui.dialogs[1].button(), Some(Button::Close));
+        ui.prefs.language = Language::Chinese;
+        assert!(visible(&mut ui).contains("确认移除 1 个条目"));
+        keys(&mut ui, "escape escape");
+        assert_eq!(ui.browser.pos.marked.len(), 1);
+        let mut d = Dialog::new(Sheet::Conflict, "文件冲突", &[Button::Close]);
+        d.message(Message::new(
+            "task.file_info",
+            [(
+                "description",
+                Argument::Collision(CollisionInfo::Folder("–".into())),
+            )],
+        ));
+        for path in ["删除", "资料  ·  添加/{count}"] {
+            d.message(Message::new(
+                "task.existing",
+                [("path", Argument::Raw(path.into()))],
+            ));
+        }
+        ui.push(d);
+        ui.prefs.language = Language::English;
+        let conflict = visible(&mut ui);
+        assert!(conflict.contains("Folder  –"));
+        assert_eq!(
+            CollisionInfo::Text("文件夹  –".into()).render(Language::English),
+            "文件夹  –"
+        );
+        assert!(
+            conflict.contains("Existing  删除") && conflict.contains("资料  ·  添加/{count}"),
+            "{conflict}"
+        );
+    }
+}
+
+#[test]
+fn inline_validation_marks_only_the_invalid_field_in_both_languages() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "打印机驱动.zip");
+        ui.execute(Cmd::Add);
+        for (language, name) in [
+            (Language::Chinese, "文件名"),
+            (Language::English, "File name"),
+        ] {
+            ui.prefs.language = language;
+            let scene = frame(&mut ui);
+            assert!(scene.tiles.iter().any(|t| t.target == Target::Field(0)
+                && t.role == Role::Error
+                && t.text.contains(name)));
+            assert!(
+                scene
+                    .tiles
+                    .iter()
+                    .all(|t| t.target != Target::Field(1) || t.role != Role::Error)
+            );
+        }
+        ui.dialogs[0].set("name", "Print-{items}.zip");
+        ui.changed();
+        assert!(!frame(&mut ui).tiles.iter().any(|t| t.role == Role::Error));
+        keys(&mut ui, "escape");
+        ui.execute(Cmd::Settings);
+        ui.dialogs[0].set("rar", "relative/location");
+        ui.press(Button::Ok);
+        assert_eq!(ui.dialogs[0].get("rar"), "relative/location");
+        assert!(
+            frame(&mut ui)
+                .tiles
+                .iter()
+                .any(|t| t.role == Role::Error && t.text.contains("RAR path"))
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn repair_rechecks_source_and_does_not_discard_an_occupied_destination() {
+    let root = sandbox();
+    let source = root.path().join("Archive.part1.rev");
+    let occupied = root.path().join("Archive.part2.rar");
+    fs::write(&occupied, b"old").unwrap();
+    for terminal in [true, false] {
+        fs::write(&source, b"Rar!\x1aRev").unwrap();
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "Archive.part1.rev");
+        ui.reset_rar();
+        ui.rar_probe = Some(serde_json::json!({"reconstruct_one":true}));
+        ui.execute(Cmd::Repair);
+        let start = Instant::now();
+        while ui.dialogs[0].suggestion.is_some() {
+            ui.poll();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        assert!(
+            frame(&mut ui)
+                .tiles
+                .iter()
+                .any(|v| v.text.contains("未确认唯一"))
+        );
+        ui.dialogs[0].set("output", occupied.display().to_string());
+        ui.changed();
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert!(!ui.busy());
+        let d = &ui.dialogs[0];
+        assert!(d.error.contains("目标已存在"));
+        assert_eq!(d.get("output"), occupied.display().to_string());
+        assert_eq!(fs::read(&occupied).unwrap(), b"old");
+        let other = root.path().join("Archive.part3.rar");
+        ui.dialogs[0].set("output", other.display().to_string());
+        ui.changed();
+        fs::write(&source, b"externally changed").unwrap();
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert!(ui.dialogs[0].error.contains("已变化"));
+        assert_eq!(ui.dialogs[0].get("output"), other.display().to_string());
+        assert!(!other.exists() && !ui.busy());
+        ui.close_dialog();
+    }
+}
+
+#[test]
+fn translated_main_menus_own_their_full_hit_range() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        for lang in [Language::English, Language::Chinese] {
+            ui.prefs.language = lang;
+            let bar = frame(&mut ui);
+            let mut right = 0;
+            for i in 0..MENUS.len() {
+                let title = bar
+                    .tiles
+                    .iter()
+                    .find(|t| t.target == Target::Menu(i))
+                    .unwrap();
+                let a = title.area;
+                assert!(a.x >= right);
+                right = a.x + a.w;
+                assert_eq!(bar.hit(right - 1, a.y), Target::Menu(i));
+                if lang == Language::English && i == 1 {
+                    assert_eq!(title.text, "Commands");
+                }
+                click(&mut ui, Target::Menu(i));
+                let popup = frame(&mut ui);
+                let first = popup
+                    .tiles
+                    .iter()
+                    .find(|t| t.target == Target::MenuItem(0))
+                    .unwrap()
+                    .area;
+                assert_eq!(first.x, a.x.min(popup.w - first.w));
+                assert_eq!(first.y, a.y + a.h);
+                assert_eq!(popup.hit(first.x, first.y), Target::MenuItem(0));
+                ui.key("escape", false);
+            }
+        }
+    }
+}
+
+#[test]
+fn menu_preflight_is_cancellable_and_never_follows_a_late_cursor() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        ui.browser.mark_all(false);
+        ui.select_menu(Menu::Context, 0, 0);
+        ui.menu_item = ui
+            .menu_snapshot
+            .iter()
+            .position(|&v| v == Cmd::Add)
+            .unwrap();
+        ui.key("enter", false);
+        assert!(ui.is_loading() && ui.menu.is_none() && ui.dialogs.is_empty());
+        assert!(!ui.message.is_empty());
+        ui.key("escape", false);
+        assert!(!ui.is_loading());
+        ui.browser.clear_marks();
+        focus(&mut ui, "说明.txt");
+        settle(&mut ui);
+        assert!(ui.dialogs.is_empty());
+        ui.browser.mark_all(false);
+        ui.select_menu(Menu::Context, 0, 0);
+        ui.menu_item = ui
+            .menu_snapshot
+            .iter()
+            .position(|&v| v == Cmd::Add)
+            .unwrap();
+        ui.key("enter", false);
+        ui.browser.clear_marks();
+        settle(&mut ui);
+        assert!(ui.dialogs.is_empty() && ui.message.contains("已变化"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "creates 100k synthetic files, run separately in release mode"]
+fn measure_listing_and_menu() {
+    fs::create_dir_all("../../qa").unwrap();
+    let tid = fs::read_link("/proc/thread-self").unwrap();
+    println!(
+        "MENU_CONTROLLER {}",
+        tid.file_name().unwrap().to_str().unwrap()
+    );
+    let dir = tempfile::tempdir_in("../../qa").unwrap();
+    let mut generated = 0;
+    let iterations = std::env::var("TABA_BENCH_ROUNDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+    for n in [1, 1000, 10000, 100000] {
+        for index in generated..n {
+            fs::File::create_new(dir.path().join(format!("synthetic-{index:06}"))).unwrap();
+        }
+        generated = n;
+        for round in 0..iterations {
+            let start = Instant::now();
+            let mut ui = Ui::new(
+                dir.path(),
+                true,
+                Preferences {
+                    language: Language::Chinese,
+                    ..Preferences::default()
+                },
+            );
+            let mut longest_tick = start.elapsed().as_micros();
+            loop {
+                let tick = Instant::now();
+                ui.poll();
+                if !ui.is_loading() && !ui.busy() && !ui.mapping_pending() {
+                    ui.prefs.last = ui.last_open.clone();
+                    assert_eq!(ui.browser.count(), n);
+                    let _ = frame(&mut ui);
+                    longest_tick = longest_tick.max(tick.elapsed().as_micros());
+                    break;
+                }
+                longest_tick = longest_tick.max(tick.elapsed().as_micros());
+                assert!(start.elapsed() < Duration::from_secs(60));
+                thread::sleep(Duration::from_millis(1));
+            }
+            let opened = start.elapsed().as_micros();
+            let mark = Instant::now();
+            ui.key("ctrl-a", false);
+            let _ = frame(&mut ui);
+            assert_eq!(ui.browser.pos.marked.len(), n);
+            let marked = mark.elapsed().as_micros();
+            let menu = Instant::now();
+            ui.select_menu(Menu::Context, 0, 0);
+            let _ = frame(&mut ui);
+            let right = menu.elapsed().as_micros();
+            let index = ui
+                .menu_snapshot
+                .iter()
+                .position(|&v| v == Cmd::Add)
+                .unwrap();
+            ui.menu_item = index;
+            let command = Instant::now();
+            ui.key("enter", false);
+            let _ = frame(&mut ui);
+            let first = command.elapsed().as_micros();
+            let mut longest = first;
+            while ui.is_loading() {
+                thread::sleep(Duration::from_millis(1));
+                let tick = Instant::now();
+                if ui.poll() {
+                    let _ = frame(&mut ui);
+                }
+                longest = longest.max(tick.elapsed().as_micros());
+                assert!(command.elapsed() < Duration::from_secs(60));
+            }
+            let verified = command.elapsed().as_micros();
+            assert!(matches!(&ui.dialogs[0].sheet, Sheet::Add{sources} if sources.len()==n));
+            ui.close_dialog();
+            ui.select_menu(Menu::Context, 0, 0);
+            ui.menu_item = index;
+            let cancel = Instant::now();
+            ui.key("enter", false);
+            ui.key("escape", false);
+            let _ = frame(&mut ui);
+            let cancelled = cancel.elapsed().as_micros();
+            assert!(ui.dialogs.is_empty() && !ui.is_loading());
+            let status = fs::read_to_string("/proc/self/status").unwrap();
+            let kib = |label: &str| {
+                status
+                    .lines()
+                    .find(|s| s.starts_with(label))
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+            };
+            let rss = kib("VmRSS:");
+            let peak = kib("VmHWM:");
+            longest_tick = longest_tick
+                .max(marked)
+                .max(right)
+                .max(longest)
+                .max(cancelled);
+            println!(
+                "METRIC {n} {round} {opened} {marked} {right} {first} {verified} {cancelled} {longest} {rss} {longest_tick} {peak}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_stat_does_not_block_frame_cancel_or_other_navigation() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        let (start, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        ui.source_gate = Some((start, gate));
+        ui.browser.mark_all(false);
+        ui.select_menu(Menu::Context, 0, 0);
+        ui.menu_item = ui
+            .menu_snapshot
+            .iter()
+            .position(|cmd| *cmd == Cmd::Add)
+            .unwrap();
+        ui.key("enter", false);
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            frame(&mut ui)
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("核对来源"))
+        );
+        ui.key("escape", false);
+        assert!(ui.preflight.is_none() && ui.dialogs.is_empty());
+        ui.navigate(
+            Place::disk(dir.path().join("素材")).into(),
+            Travel::Visit,
+            None,
+        );
+        settle(&mut ui);
+        assert!(ui.browser.place().source.ends_with("素材"));
+        assert!(!ui.source_readers[0].is_finished());
+        release.send(()).unwrap();
+        ui.source_readers.pop().unwrap().join().unwrap();
+        assert!(!frame(&mut ui).tiles.is_empty());
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+    }
+}
+
+#[test]
+fn keyboard_add_rejects_replaced_member_after_form_opens() {
+    for terminal in [false, true] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.key("f2", false);
+        ui.dialogs[0].set("name", "bound.zip");
+        fs::write(root.path().join("说明.txt"), b"replacement").unwrap();
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert!(!root.path().join("bound.zip").exists());
+        assert!(ui.dialogs[0].lines.iter().any(|s| s.contains("说明.txt")));
+    }
+}
+
+#[test]
+fn settings_failure_keeps_initial_preferences_and_retryable_preview() {
+    let root = sandbox();
+    let file = Preferences::write_path();
+    fs::write(&file, b"broken").unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(root.path(), terminal);
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set(
+            "rar",
+            std::path::absolute(root.path().join("new-engine"))
+                .unwrap()
+                .display()
+                .to_string(),
+        );
+        keys(&mut ui, "f11 f12");
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert_eq!(ui.prefs.language, Language::Chinese);
+        assert_eq!(ui.prefs.theme_for(terminal), ThemeChoice::System);
+        assert!(ui.prefs.rar_engine.is_none());
+        assert_eq!(ui.language(), Language::English);
+        assert_eq!(ui.theme(), ThemeChoice::Light);
+        assert!(!ui.dialogs[0].error.is_empty());
+        assert!(ui.dialogs[0].get("rar").ends_with("new-engine"));
+        ui.key("escape", false);
+        assert_eq!(ui.language(), Language::Chinese);
+        assert_eq!(ui.theme(), ThemeChoice::System);
+        assert_eq!(fs::read(&file).unwrap(), b"broken");
+    }
+}
+
+#[test]
+fn changing_a_preset_and_appearance_is_one_settings_edit() {
+    let root = sandbox();
+    let mut ui = run(root.path(), false);
+    ui.prefs
+        .add_preset(Preset {
+            name: "before".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let file = Preferences::write_path();
+    fs::write(&file, serde_json::to_vec(&ui.prefs).unwrap()).unwrap();
+    ui.execute(Cmd::Settings);
+    let d = ui.dialogs.last_mut().unwrap();
+    if let Value::Option(_, n) = &mut d.fields[3].value {
+        *n = 1;
+    }
+    d.set("preset_name", "after");
+    keys(&mut ui, "f11 f12");
+    ui.press(Button::Ok);
+    settle(&mut ui);
+    let p = Preferences::read(&file).unwrap().0;
+    assert_eq!(p.presets[0].name, "after");
+    assert_eq!(p.theme, ThemeChoice::Light);
+    assert_eq!(p.language, Language::English);
+    assert!(ui.dialogs.is_empty());
+}
+
+#[test]
+fn opaque_names_diagnostics_and_live_fields_are_never_translated() {
+    let dir = sandbox();
+    let names = [
+        "刷新",
+        "取消",
+        "{name} · 目标空间不足 (条目 #41)",
+        "cmd.Add",
+        "未知的压缩格式：{path}",
+    ];
+    for name in &names[..4] {
+        fs::write(dir.path().join(name), b"raw").unwrap();
+    }
+    for terminal in [true, false] {
+        let mut ui = run(dir.path(), terminal);
+        ui.prefs.language = Language::English;
+        let snapshot = frame(&mut ui);
+        for name in &names[..4] {
+            assert!(
+                snapshot.tiles.iter().any(|t| t.text.contains(name)),
+                "{name}"
+            );
+        }
+        let mut d = Dialog::named(Sheet::Message, "form.info", &[Button::Ok]);
+        for name in names {
+            d.lines.push(name.into());
+            d.message(Message::error(Error::new(Code::Io, name)));
+            d.message(Message::pair("task.created", name));
+        }
+        for lang in [Language::English, Language::Chinese, Language::English] {
+            for (i, line) in d.lines.iter().enumerate() {
+                let shown = localized_line(lang, &d, i, line);
+                if i % 3 == 2 {
+                    assert!(shown.ends_with(names[i / 3]));
+                } else {
+                    assert_eq!(shown, names[i / 3]);
+                }
+            }
+        }
+        let raw_preset = Field::choice(
+            "preset",
+            "settings.preset_title",
+            ["form.custom", "cmd.Add"],
+            1,
+        );
+        assert_eq!(
+            raw_preset.choice_label(Language::English, 1, "cmd.Add"),
+            "cmd.Add"
+        );
+        let raw_member = Field::choice("member", "kind.archive", ["cmd.Refresh"], 0);
+        assert_eq!(
+            raw_member.choice_label(Language::English, 0, "cmd.Refresh"),
+            "cmd.Refresh"
+        );
+        ui.execute(Cmd::Settings);
+        ui.dialogs.last_mut().unwrap().set("rar", names[2]);
+        for _ in 0..3 {
+            ui.key("f12", false);
+            frame(&mut ui);
+            assert_eq!(ui.dialogs.last().unwrap().get("rar"), names[2]);
+        }
+        ui.close_dialog();
+    }
+}
+
+#[test]
+fn nested_navigation_tracks_full_names_and_restores_every_parent() {
+    use Cmd::*;
+    let root = sandbox();
+    let path = root.path().join("outer.zip");
+    let pack = root.path().join("素材/inner.bin");
+    let inner = root.path().join("素材/inner.zip");
+    fs::copy(root.path().join("打印机驱动.zip"), &pack).unwrap();
+    fs::copy(&pack, &inner).unwrap();
+    fs::write(root.path().join("素材/damaged.zip"), b"PK").unwrap();
+    for n in 0..32 {
+        fs::write(root.path().join(format!("素材/{n}.txt")), b"example").unwrap();
+    }
+    create(
+        &path,
+        &[root.path().join("素材")],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(&path, terminal);
+        focus(&mut ui, "素材");
+        ui.execute(Enter);
+        settle(&mut ui);
+        focus(&mut ui, "素材/inner.zip");
+        ui.execute(Select);
+        ui.page = 5;
+        ui.browser.ensure_visible(ui.page);
+        let top = ui.browser.pos.top;
+        let sort = ui.browser.view.sort;
+        ui.execute(Enter);
+        settle(&mut ui);
+        let nested = ui.browser.archive().unwrap().clone();
+        assert_eq!(nested.chain[0].path, "素材/inner.zip");
+        assert_eq!(nested.path, normal(&path).unwrap());
+        assert!(ui.browser.address().ends_with(" » \\素材\\inner.zip » \\"));
+        assert_eq!(
+            &Place::parse(&ui.browser.address(), root.path()).unwrap(),
+            ui.browser.place()
+        );
+        assert!(ui.reason(Delete).is_some());
+        ui.execute(Extract);
+        assert_eq!(ui.dialogs.last().unwrap().lines[0], nested.logical_name());
+        assert!(
+            !ui.dialogs
+                .last()
+                .unwrap()
+                .fields
+                .iter()
+                .any(|f| f.id == "background")
+        );
+        ui.press(Button::Close);
+        ui.prefs.sort.reverse = !sort.reverse;
+        ui.navigate(ui.browser.view.location.clone(), Travel::Refresh, None);
+        settle(&mut ui);
+        ui.execute(Up);
+        settle(&mut ui);
+        assert_eq!(ui.browser.view.sort, sort);
+        assert_eq!(ui.browser.row().unwrap().id, "素材/inner.zip");
+        assert_eq!(ui.browser.pos.top, top);
+        assert!(ui.browser.pos.marked.contains("素材/inner.zip"));
+        ui.execute(Back);
+        settle(&mut ui);
+        assert_eq!(ui.browser.archive().unwrap().chain, nested.chain);
+        assert_ne!(ui.browser.view.sort, sort);
+        ui.execute(Refresh);
+        settle(&mut ui);
+        assert_eq!(ui.browser.archive().unwrap().chain, nested.chain);
+        ui.execute(Next);
+        settle(&mut ui);
+        focus(&mut ui, "素材/inner.bin");
+        ui.execute(OpenArchive);
+        settle(&mut ui);
+        assert_eq!(
+            ui.browser.archive().unwrap().chain[0].path,
+            "素材/inner.bin"
+        );
+        ui.execute(Up);
+        settle(&mut ui);
+        focus(&mut ui, "素材/damaged.zip");
+        ui.execute(Enter);
+        settle(&mut ui);
+        assert!(ui.browser.place().chain.is_empty());
+        assert_eq!(ui.browser.row().unwrap().id, "素材/damaged.zip");
+        // An outstanding reader still owns its stage after navigating out.
+        test(&nested, None, &Control::default()).unwrap();
+    }
+}
+
+#[test]
+fn clipboard_send_failure_keeps_the_offer_and_ignores_late_results() {
+    let sandbox = sandbox();
+    let mut ui = x64(sandbox.path(), false);
+    let archive = ui.browser.archive().unwrap().clone();
+    let offer = |serial| transfers::Event::Ready {
+        archive: archive.clone(),
+        scope: Arc::new(Selection {
+            base: "Drivers/x64".into(),
+            entries: vec!["说明.txt".into()],
+        }),
+        host: None,
+        kind: SendKind::Clipboard,
+        serial,
+        data: None,
+    };
+    let (first, second) = (41, 42);
+    ui.transfer_event(offer(first));
+    assert!(ui.has_session_files());
+    ui.transfer_event(offer(second));
+    let status = ui.message.clone();
+    ui.offer_send_failed(first, Error::option("transfer.pipe"));
+    assert_eq!(ui.message, status);
+    ui.offer_send_failed(second, Error::option("transfer.pipe"));
+    assert_eq!(ui.message, Language::Chinese.text("transfer.pipe"));
+    assert!(ui.has_session_files());
+    ui.offer_ended(second, false);
+    let released = ui.message.clone();
+    ui.offer_send_failed(second, Error::option("transfer.pipe"));
+    assert_eq!(ui.message, released);
+    assert!(!ui.has_session_files());
+}
+
+#[test]
+fn file_commands_preserve_text_input_and_reject_late_or_replaced_sources() {
+    for terminal in [true, false] {
+        let sandbox = sandbox();
+        let mut ui = x64(sandbox.path(), terminal);
+        focus(&mut ui, "Drivers/x64/说明.txt");
+        keys(&mut ui, "ctrl-l ctrl-a ctrl-c ctrl-v");
+        assert_eq!(ui.focus, Focus::Address);
+        assert!(!ui.has_session_files() && !ui.busy());
+        keys(&mut ui, "end ctrl-c");
+        assert!(!ui.exit && ui.dialogs.is_empty() && !ui.has_session_files());
+        keys(&mut ui, "escape ctrl-c");
+        settle(&mut ui);
+        assert!(ui.has_session_files());
+        assert!(!ui.exit);
+        ui.navigate(
+            Place::disk(sandbox.path().join("输出")).into(),
+            Travel::Visit,
+            None,
+        );
+        settle(&mut ui);
+        keys(&mut ui, "ctrl-v");
+        settle(&mut ui);
+        assert!(matches!(ui.review().unwrap(),Review::Extract{request,..}
+            if request.selection.base=="Drivers/x64" && request.selection.entries==["说明.txt"]));
+        keys(&mut ui, "escape");
+        if terminal {
+            continue;
+        }
+        ui.enable_file_transfers();
+        keys(&mut ui, "ctrl-v");
+        let Some(FileRequest::Read(id)) = ui.take_file_request() else {
+            panic!("missing read")
+        };
+        keys(&mut ui, "escape");
+        ui.files_read(id, Ok(vec![sandbox.path().join("说明.txt")]));
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+        let path = sandbox.path().join("说明.txt").canonicalize().unwrap();
+        ui.receive_files(
+            DropZone::Create,
+            ui.browser.generation,
+            Ok(vec![path.clone()]),
+        );
+        settle(&mut ui);
+        let Review::Add {
+            sources, output, ..
+        } = ui.review().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sources.as_slice(), std::slice::from_ref(&path));
+        assert_eq!(output.parent().unwrap(), ui.current_dir());
+        fs::write(path, b"different version").unwrap();
+        keys(&mut ui, "enter");
+        settle(&mut ui);
+        assert!(!output.exists());
+        assert!(!ui.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn inline_and_full_diagnostics_retranslate_without_touching_the_draft_or_path() {
+    for terminal in [true, false] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        ui.execute(Cmd::Settings);
+        let path = "刷新/取消/{error} 目标空间不足.txt";
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("rar", path);
+        let problem = Error::msg(Code::Conflict, "settings.changed").at(path);
+        ui.fail(problem);
+        assert!(
+            ui.dialogs
+                .last()
+                .unwrap()
+                .error
+                .starts_with("其他窗口已修改")
+        );
+        ui.key("f12", false);
+        let _ = frame(&mut ui);
+        let d = ui.dialogs.last().unwrap();
+        assert!(d.error.starts_with("Another window changed"));
+        assert!(d.error.ends_with(path));
+        assert_eq!(d.get("rar"), path);
+        ui.key("f1", false);
+        assert_eq!(ui.dialogs.len(), 2);
+        for (lang, label) in [
+            (Language::Chinese, "其他窗口已修改"),
+            (Language::English, "Another window changed"),
+        ] {
+            let detail = ui.dialogs.last().unwrap().translated(0, lang).unwrap();
+            assert!(detail.starts_with(label) && detail.ends_with(path));
+        }
+        keys(&mut ui, "escape escape");
+        assert_eq!(ui.language(), Language::Chinese);
+    }
+}
+
+#[test]
+fn large_dialog_keeps_every_path_and_only_wraps_the_viewport() {
+    let dir = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(dir.path(), terminal);
+        let mut d = Dialog::named(Sheet::Message, "cmd.Append", &[Button::Close]);
+        d.message(Message::text("edit.retain"));
+        d.lines
+            .extend((1..100_000).map(|i| format!("{i} · {{刷新}}/取消.txt")));
+        ui.push(d);
+        let start = Instant::now();
+        let first = frame(&mut ui);
+        assert_eq!(ui.dialogs[0].display_lines, 100_000);
+        assert!(
+            first
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("1 · {刷新}/取消.txt"))
+        );
+        keys(&mut ui, "end");
+        let last = frame(&mut ui);
+        assert!(
+            last.tiles
+                .iter()
+                .any(|t| t.text.contains("99999 · {刷新}/取消.txt"))
+        );
+        let anchor = ui.dialogs[0].top;
+        keys(&mut ui, "pageup");
+        frame(&mut ui);
+        assert!(ui.dialogs[0].top < anchor);
+        keys(&mut ui, "home");
+        ui.prefs.language = Language::English;
+        let first = frame(&mut ui);
+        assert!(first.tiles.iter().any(|t| t.text.contains("Plaintext")));
+        assert!(
+            first
+                .tiles
+                .iter()
+                .any(|t| t.text.contains("1 · {刷新}/取消.txt"))
+        );
+        println!(
+            "100000 rows terminal={terminal} four frames {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn append_preview_uses_the_immutable_plan_and_can_reach_its_final_target() {
+    let root = sandbox();
+    let dir = root.path().join("素材");
+    for i in 0..35 {
+        fs::write(dir.join(format!("{i:03} {{刷新}}.txt")), b"entry").unwrap();
+    }
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        let a = ui.browser.archive().unwrap().clone();
+        let base = ui.browser.place().base.clone();
+        ui.plan_append(a, base, vec![dir.canonicalize().unwrap()]);
+        settle(&mut ui);
+        let d = ui.dialogs.last().unwrap();
+        let Sheet::Document(DocumentDialog::Confirm(_, plan)) = &d.sheet else {
+            panic!("expected plan")
+        };
+        let last = plan.targets().last().unwrap().path.clone();
+        let count = plan.targets().len();
+        assert!(count >= 36 && d.lines.len() == 3 && d.windowed());
+        let first = frame(&mut ui);
+        assert_eq!(ui.dialogs.last().unwrap().display_lines, count + 3);
+        assert!(first.tiles.iter().any(|t| t.text.contains("写入")));
+        keys(&mut ui, "end");
+        ui.prefs.language = Language::English;
+        let s = frame(&mut ui);
+        let text = s
+            .tiles
+            .iter()
+            .filter(|t| t.role == Role::Text)
+            .map(|t| t.text.as_str())
+            .collect::<String>();
+        assert!(text.contains(&last), "{last} in {text}");
+        keys(&mut ui, "escape");
+        assert!(ui.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn task_records_keep_ids_and_do_not_interpret_literals_after_language_switch() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(dir.path(), terminal);
+        let query = "刷新 · 取消 {count} 目标空间不足 (条目 #41)";
+        ui.execute(Cmd::Find);
+        ui.editor().unwrap().insert(query);
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        ui.execute(Cmd::Tasks);
+        ui.press(Button::Details);
+        let record = ui.dialogs.last().unwrap();
+        let render = |lang| {
+            record
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, text)| localized_line(lang, record, i, text))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let en = render(Language::English);
+        assert!(
+            en.contains("Find · Completed") && en.contains("0 folders") && en.contains("0 files"),
+            "{en}"
+        );
+        assert!(en.contains(query) && en.contains("Find “") && !en.contains("文件夹"));
+        let zh = render(Language::Chinese);
+        assert!(zh.contains("查找 · 完成") && zh.contains(query));
+        ui.prefs.language = Language::English;
+        ui.press(Button::Copy);
+        assert_eq!(ui.clipboard.as_deref(), Some(en.as_str()));
+    }
+}
+
+#[test]
+fn desktop_resume_is_cancellable_and_never_opens_a_replaced_last_directory_as_an_archive() {
+    let dir = sandbox();
+    let root = std::path::absolute(dir.path()).unwrap();
+    let home = root.join("输出");
+    let last = root.join("素材");
+    let make = |path: &Path| {
+        Ui::initial_view(
+            path,
+            false,
+            Preferences {
+                last: Some(path.to_path_buf()),
+                ..Preferences::default()
+            },
+            OpenFrom::Recent { home: home.clone() },
+        )
+    };
+    for target in [root.join("打印机驱动.zip"), root.join("not-here")] {
+        let mut ui = make(&target);
+        settle(&mut ui);
+        assert_eq!(ui.browser.place().source, home);
+        assert!(ui.browser.archive().is_none() && ui.dialogs.is_empty());
+    }
+    let mut ui = make(&last);
+    ui.key("escape", false);
+    settle(&mut ui);
+    assert_eq!(ui.browser.place().source, home);
+    let prefs = Preferences {
+        last: Some(last.clone()),
+        ..Preferences::default()
+    };
+    let mut explicit = Ui::desktop(Some(home.clone()), prefs.clone());
+    settle(&mut explicit);
+    assert_eq!(explicit.browser.place().source, home);
+    let mut restored = Ui::desktop(None, prefs);
+    settle(&mut restored);
+    assert_eq!(restored.browser.place().source, last);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_cancel_after_first_delivery_keeps_the_completed_inventory() {
+    let root = sandbox();
+    let first = root.path().join("打印机驱动.zip");
+    let next = root.path().join("取消{path}.zip");
+    fs::copy(&first, &next).unwrap();
+    let dest = root.path().join("输出");
+    let req = ExtractRequest {
+        selection: Selection::all(),
+        dest: dest.clone(),
+        conflict: Conflict::Ask,
+    };
+    let plan = batch::BatchPlans {
+        plans: vec![
+            queue::Plan::read(first, Some(&req)).unwrap(),
+            queue::Plan::read(next, Some(&req)).unwrap(),
+        ],
+        infos: Vec::new(),
+    };
+    let control = Control::default();
+    let task = control.clone();
+    let run = thread::spawn(move || batch::run_plans(&plan, None, &task));
+    let start = Instant::now();
+    while control.snapshot().collision.is_none() && !run.is_finished() {
+        if start.elapsed() > Duration::from_secs(5) {
+            control.cancel();
+            panic!("did not reach the second conflict");
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let waiting = control.snapshot().collision.is_some();
+    control.cancel();
+    let result = run.join().unwrap();
+    assert!(waiting);
+    assert!(dest.join("Drivers/x64/打印机.inf").is_file());
+    let result = result.expect("the already published file disappeared from the report");
+    assert_eq!(result.phase(), Phase::Cancelled);
+    assert!(
+        result
+            .report
+            .completed
+            .iter()
+            .any(|path| path.ends_with("打印机.inf"))
+    );
+    assert!(result.issues.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_issue_can_be_relocalized_without_translating_user_or_backend_text() {
+    let source = Path::new("取消/刷新{reason}.zip");
+    let entry = batch::issue(
+        source,
+        Error::msg(Code::WrongPassword, "engine.wrong").at(source),
+    );
+    let zh = entry.render(Language::Chinese);
+    let en = entry.render(Language::English);
+    assert!(zh.contains(Language::Chinese.text("batch.next")));
+    assert!(en.contains(Language::English.text("batch.next")));
+    assert!(en.contains(Language::English.text("engine.wrong")));
+    assert!(!en.contains(Language::Chinese.text("engine.wrong")));
+    for text in [en, zh] {
+        assert_eq!(text.matches(source.to_str().unwrap()).count(), 1);
+    }
+    let raw = "刷新 · 需要密码，已让出继续处理其他项 · {source} · 取消";
+    let diagnostic = batch::issue(source, Error::new(Code::Io, raw));
+    assert!(diagnostic.render(Language::English).contains(raw));
+    let conflict = batch::issue(source, Error::conflict("刷新"));
+    let english = conflict.render(Language::English);
+    assert!(english.contains(Language::English.text("batch.waiting")));
+    assert!(english.contains("刷新"));
+}
+
+#[test]
+fn preview_encoding_warning_switches_language_without_changing_the_document() {
+    let root = sandbox();
+    let name = "刷新{encoding}.txt";
+    let path = root.path().join(name);
+    let literal = "取消 {limit} · 存在替换字符";
+    let mut bytes = literal.as_bytes().to_vec();
+    bytes.push(0xff);
+    fs::write(&path, bytes).unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, name);
+        ui.execute(Cmd::Preview);
+        settle(&mut ui);
+        let dialog = ui.dialogs.last().unwrap();
+        assert!(matches!(dialog.sheet, Sheet::Preview));
+        let title = dialog.title_message.as_ref().unwrap();
+        for lang in [Language::English, Language::Chinese] {
+            let label = title.render(lang);
+            assert!(label.contains(name) && label.contains(lang.text("preview.replacement")));
+        }
+        assert!(!title.render(Language::English).contains("存在替换字符"));
+        assert_eq!(
+            dialog.copy_text.as_ref().unwrap(),
+            &format!("{literal}\u{fffd}")
+        );
+    }
+}
+
+#[test]
+fn encrypted_document_defaults_to_cancel_before_checkout() {
+    let dir = sandbox();
+    let encrypted = dir.path().join("protected.zip");
+    create(
+        &encrypted,
+        &[dir.path().join("说明.txt")],
+        &CreateOptions {
+            password: Some(Secret::new("synthetic".into())),
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(&encrypted, terminal);
+        keys(&mut ui, "end");
+        assert!(ui.browser.row().unwrap().encrypted);
+        ui.open_document(false);
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.button(), Some(Button::Close));
+        assert!(
+            d.lines
+                .iter()
+                .any(|l| l.contains("Ctrl+E") && l.contains("明文"))
+        );
+        assert!(d.lines.iter().any(|l| l.contains("edits")));
+        keys(&mut ui, "enter");
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+    }
+}
+
+#[test]
+fn special_member_choices_preview_and_cancel_in_both_shells() {
+    let dir = sandbox();
+    let mut a = list(
+        &dir.path().join("打印机驱动.zip"),
+        None,
+        &Control::default(),
+    )
+    .unwrap();
+    let file = a.entries.iter().find(|e| !e.dir()).unwrap().clone();
+    a.format = Format::Nsis;
+    a.entries = (0..3)
+        .map(|index| Entry {
+            index,
+            path: if index == 2 {
+                "file (2).txt".into()
+            } else {
+                "file.txt".into()
+            },
+            ..file.clone()
+        })
+        .collect();
+    let a = Arc::new(a);
+    for terminal in [true, false] {
+        let mut ui = run(dir.path(), terminal);
+        ui.archive_form(a.clone(), Cmd::Extract, true);
+        assert!(!ui.dialogs.last().unwrap().range_ready());
+        assert!(ui.review().is_err());
+        let field = ui
+            .dialogs
+            .last()
+            .unwrap()
+            .fields
+            .iter()
+            .position(|f| f.id == "scope")
+            .unwrap();
+        click(&mut ui, Target::Field(field));
+        click(&mut ui, Target::Option(1));
+        settle(&mut ui);
+        assert!(
+            ui.dialogs
+                .last()
+                .unwrap()
+                .lines
+                .iter()
+                .any(|l| l.contains("file (3).txt"))
+        );
+        assert!(matches!(
+            ui.review().unwrap(),
+            Review::Extract {
+                policy: Some(MemberPolicy::KeepBoth),
+                ..
+            }
+        ));
+        click(&mut ui, Target::Field(field));
+        keys(&mut ui, "down enter");
+        settle(&mut ui);
+        assert!(matches!(
+            ui.review().unwrap(),
+            Review::Extract {
+                policy: Some(MemberPolicy::SkipDuplicates),
+                ..
+            }
+        ));
+        keys(&mut ui, "escape");
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+        assert!(!a.suggested.exists());
+    }
+}
+
+#[test]
+fn zip_name_preview_has_safe_focus_and_clears_previous_marks() {
+    let dir = sandbox();
+    let source = dir.path().join("simple.zip");
+    create(
+        &source,
+        &[dir.path().join("说明.txt")],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(&source, terminal);
+        ui.browser.mark_all(false);
+        let current = ui.browser.archive().unwrap().clone();
+        ui.archive_action(current.clone(), Cmd::Info);
+        click(&mut ui, Target::Field(0));
+        click(&mut ui, Target::Option(5));
+        // Selecting an encoding must preview without another button press.
+        settle(&mut ui);
+        assert_eq!(ui.dialogs.last().unwrap().button(), Some(Button::Close));
+        assert!(Arc::ptr_eq(ui.browser.archive().unwrap(), &current));
+        assert_eq!(ui.dialogs.last().unwrap().index("encoding"), 5);
+        click(&mut ui, Target::Field(0));
+        click(&mut ui, Target::Option(1));
+        settle(&mut ui);
+        assert_eq!(ui.dialogs.last().unwrap().index("encoding"), 1);
+        assert!(Arc::ptr_eq(ui.browser.archive().unwrap(), &current));
+        click(&mut ui, Target::Field(0));
+        click(&mut ui, Target::Option(5));
+        settle(&mut ui);
+        ui.press(Button::Apply);
+        settle(&mut ui);
+        assert_eq!(ui.browser.archive().unwrap().zip_encoding(), "cp437");
+        assert!(ui.browser.pos.marked.is_empty());
+    }
+}
+
+#[test]
+fn explicit_clipboard_range_is_bound_to_the_marked_view() {
+    let dir = sandbox();
+    let mut ui = x64(dir.path(), false);
+    ui.browser.mark_all(false);
+    let total = ui.browser.pos.marked.len();
+    assert!(total > 1);
+    let wanted = ui.browser.view.at(2).unwrap().id.clone();
+    ui.key("alt-c", false);
+    let d = ui.dialogs.last_mut().unwrap();
+    d.set("first", "2");
+    d.set("last", "2");
+    ui.transfer_button(Button::Ok).unwrap();
+    let confirm = ui.dialogs.last().unwrap();
+    assert_eq!(confirm.button(), Some(Button::Close));
+    let Sheet::CopyConfirm(_, _, names) = &confirm.sheet else {
+        panic!()
+    };
+    assert_eq!(names.as_ref(), &HashSet::from([wanted]));
+    ui.browser.clear_marks();
+    assert!(ui.transfer_button(Button::Apply).is_err());
+    assert!(!ui.busy());
+    assert!(ui.take_file_request().is_none());
+}
+
+#[test]
+fn context_levels_restore_focus_and_keep_disabled_commands_bound() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        ui.select_menu(Menu::Context, 0, 0);
+        let i = ui
+            .menu_snapshot
+            .iter()
+            .position(|c| *c == Cmd::Actions)
+            .unwrap();
+        ui.menu_item = i;
+        ui.key("right", false);
+        assert!(ui.menu_snapshot.contains(&Cmd::Select));
+        assert!(ui.menu_snapshot.contains(&Cmd::Locate));
+        ui.key("escape", false);
+        assert_eq!(ui.menu, Some(Menu::Context));
+        assert_eq!(ui.menu_item, i);
+        click(&mut ui, Target::MenuItem(i));
+        let disabled = ui.menu_reasons.iter().position(Option::is_some).unwrap();
+        ui.menu_item = disabled;
+        let reason = ui.menu_reasons[disabled].clone().unwrap();
+        ui.key("enter", false);
+        assert_eq!(ui.message, reason);
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+    }
+}
+
+#[test]
+fn manager_rechecks_each_confirmed_copy_and_keeps_later_saves() {
+    for terminal in [true, false] {
+        let dir = sandbox();
+        let c = Control::default();
+        let source = dir.path().join("documents.zip");
+        let inputs = ["a.txt", "b.txt", "c.txt"].map(|name| dir.path().join(name));
+        for input in &inputs {
+            fs::write(input, b"original").unwrap();
+        }
+        create(&source, &inputs, &CreateOptions::default(), &c).unwrap();
+        let original = fs::read(&source).unwrap();
+        let archive = list(&source, None, &c).unwrap();
+        let store = edit::Store::open(&dir.path().join("copies")).unwrap();
+        let copies = ["a.txt", "b.txt", "c.txt"]
+            .map(|name| Arc::new(store.checkout(&archive, name, None, &c).unwrap()));
+        fs::write(copies[2].path(), b"pending").unwrap();
+        let mut ui = run(&source, terminal);
+        ui.push(Dialog::named(
+            Sheet::Document(DocumentDialog::Pending(copies.to_vec())),
+            "edit.inspect",
+            &[Button::Inspect],
+        ));
+        ui.press(Button::Inspect);
+        ui.dialogs.last_mut().unwrap().set("query", ".TXT");
+        ui.press(Button::Inspect);
+        settle(&mut ui);
+        let d = ui.dialogs.last_mut().unwrap();
+        assert!(
+            matches!(&d.sheet, Sheet::Document(DocumentDialog::Batch(items)) if items.len() == 2)
+        );
+        assert_eq!(d.button(), Some(Button::Close));
+        d.set("numbers", "1，2");
+        ui.press(Button::Clean);
+        assert!(ui.document_button(Button::Clean).is_err());
+        fs::write(copies[0].path(), b"later").unwrap();
+        ui.dialogs.last_mut().unwrap().fields[0].value = Value::Check(true);
+        ui.press(Button::Clean);
+        settle(&mut ui);
+        assert_eq!(fs::read(copies[0].path()).unwrap(), b"later");
+        assert!(!copies[1].path().exists());
+        assert_eq!(fs::read(copies[2].path()).unwrap(), b"pending");
+        assert_eq!(fs::read(&source).unwrap(), original);
     }
 }

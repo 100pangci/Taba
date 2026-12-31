@@ -19,27 +19,18 @@ try {
   [void](New-Item -ItemType Directory -Path $log -Force)
   $portable="$root/完整 Taba"
   [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $zip).Path,(Join-Path $TabaRoot $portable))
-  foreach($p in 'taba.exe','taba-desktop.exe','engine/7z.dll'){
+  foreach($p in 'taba.exe','engine/7z.dll'){
     if ((Get-FileHash -LiteralPath "$portable/$p").Hash -ne (Get-FileHash -LiteralPath "target/release/$p").Hash){throw "二进制不一致 $p"}
   }
-  Invoke-TabaLogged "$log/pe.log" python @('scripts/pe_audit.py',$portable)
+  Invoke-TabaLogged "$log/pe.log" python @('scripts/pe_audit.py',$portable,'--variant','full')
   $exe="$portable/taba.exe"
-  $gui="$portable/taba-desktop.exe"
-  $standalone=[ordered]@{'terminal'="$root/仅终端"; 'cli-only'="$root/精简 CLI"}
-  foreach($p in $standalone.GetEnumerator()){
-    $source="target/$($p.Key)/release"
-    $copy=$p.Value
-    [void](New-Item -ItemType Directory -Path "$copy/engine")
-    Copy-Item -LiteralPath "$source/taba.exe" -Destination $copy
-    Copy-Item -LiteralPath "$source/engine/7z.dll" -Destination "$copy/engine"
-    if((Get-FileHash -LiteralPath "$copy/engine/7z.dll").Hash -ne (Get-FileHash -LiteralPath 'engine/7z.dll').Hash){throw '独立构建后端错误'}
-  }
-  $term="$($standalone['terminal'])/taba.exe"
-  $cli="$($standalone['cli-only'])/taba.exe"
+  # 统一入口：桌面与命令行共用同一个可执行文件，桌面用 --gui 启动。
+  $gui=$exe
+  Invoke-TabaLogged "$log/gate-full.log" python @('scripts/feature_gate.py',$exe,'--variant','full')
   # Exercise the packaged processes from a separate working directory. Each harness
   # constrains only its own test child, never PATH for the shell or the system.
   $machine=[ordered]@{run=$id;sha256=$hash;bytes=(Get-Item -LiteralPath $zip).Length;os=[Environment]::OSVersion.VersionString;ps=$PSVersionTable.PSVersion.ToString();probe_skipped=$SkipDesktopProbe.IsPresent;files=@()}
-  foreach($p in @($gui,$exe,"$portable/engine/7z.dll","$portable/engine/7z2606-src.tar.xz",$term,$cli)){
+  foreach($p in @($exe,"$portable/engine/7z.dll","$portable/engine/7z2606-src.tar.xz")){
     $machine.files+=@([ordered]@{path=$p.Substring($root.Length+1);bytes=(Get-Item -LiteralPath $p).Length;sha256=(Get-FileHash -LiteralPath $p).Hash.ToLowerInvariant()})
   }
   $machine|ConvertTo-Json -Depth 8|Set-Content -LiteralPath "$log/package.json" -Encoding utf8NoBOM
@@ -51,13 +42,9 @@ try {
   Invoke-TabaLogged "$log/tui.log" python @('-u','scripts/interactive.py',"tui-$id",'--exe',$exe,'--record')
   $ps=(Get-Process -Id $PID).Path
   $baseParams=@('-NoProfile','-NonInteractive','-File','scripts/verify.ps1')
-  foreach($command in 'full','terminal','cli-only'){
-    $bin=switch($command){'full' {$exe} 'terminal' {$term} 'cli-only' {$cli}}
-    $parameters=$baseParams+@('-Exe',$bin,'-Run',"$command-$id")
-    if ($command -eq 'cli-only'){$parameters+='-CliOnly'}
-    Invoke-TabaLogged "$log/cli-$command.log" $ps $parameters
-    Copy-Item -LiteralPath "qa/$command-$id/cli-results.json" -Destination "$log/cli-$command.json" -Force
-  }
+  $parameters=$baseParams+@('-Exe',$exe,'-Run',"full-$id")
+  Invoke-TabaLogged "$log/cli-full.log" $ps $parameters
+  Copy-Item -LiteralPath "qa/full-$id/cli-results.json" -Destination "$log/cli-full.json" -Force
   Invoke-TabaLogged "$log/cross-prepare.log" python @('scripts/cross.py',"cross-$id",'--prepare',"full-$id","tui-$id")
   $env:TABA_CROSS_RUN="cross-$id"
   Invoke-TabaLogged "$log/gpui-cross.log" cargo @('test','--release','--locked','-p','taba-desktop','--','--test-threads=1','--nocapture')
@@ -77,9 +64,9 @@ try {
   Invoke-TabaLogged "$log/extra-routes.log" python @('-u','scripts/extra_routes.py',$exe,'--record')
   Invoke-TabaLogged "$log/task-routes.log" python @('-u','scripts/task_routes.py',$exe,'--record')
   Invoke-TabaLogged "$log/partial.log" python @('-u','scripts/check_partial.py',$exe,'--record')
-  Invoke-TabaLogged "$log/independent.log" python @('-u','scripts/interactive.py',"ind-$id",'--exe',$term)
+  Invoke-TabaLogged "$log/independent.log" python @('-u','scripts/interactive.py',"ind-$id",'--exe',$exe)
   Copy-Item -LiteralPath "qa/ind-$id/casts/routes.json" -Destination "$log/independent.json" -Force
-  Invoke-TabaLogged "$log/independent-crypto.log" python @('scripts/check_crypto.py',$cli)
+  Invoke-TabaLogged "$log/independent-crypto.log" python @('scripts/check_crypto.py',$exe)
   Invoke-TabaLogged "$log/evidence.log" python @('scripts/evidence.py','record')
   Invoke-TabaLogged "$log/replay.log" python @('scripts/replay.py')
   Invoke-TabaLogged "$log/replay-check.log" python @('scripts/replay.py','--check')

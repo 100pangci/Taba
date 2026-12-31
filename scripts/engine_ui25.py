@@ -56,8 +56,33 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             if level is not None or advanced_rar:(cwd/'b.txt').write_bytes(b'taba'*65536)
     env=ui.base_env(root);env.pop('TABA_RAR',None)
     scenario=sys.argv[4] if len(sys.argv)>4 else ''
+    live=scenario=='appearance-job'
+    if live:
+        scenario='141'
+        if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
+        cfg=root/'cfg/taba/settings.json'
+        cfg.parent.mkdir(parents=True,exist_ok=True)
+        cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
     secret=secrets.token_hex(12)
-    if scenario=='102':
+    if scenario == '301':
+        import runpy
+        routes30=runpy.run_path(str(Path(__file__).with_name('routes30.py')))
+        routes30['prepare'](cwd)
+    elif scenario in ('recovery-multiple','salvage'):
+        import runpy
+        multi=scenario=='recovery-multiple'
+        entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](cwd,ui.output,multi)
+    elif scenario=='recovery':
+        import runpy
+        verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](cwd, ui.output)
+    elif scenario=='202':
+        import runpy
+        verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](cwd, ui.output)
+    elif scenario=='102':
+        cfg=root/'cfg/taba/settings.json'
+        cfg.parent.mkdir(parents=True,exist_ok=True)
+        cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
+        env.pop('NO_COLOR',None)
         (cwd/'inside').mkdir()
         (cwd/'inside'/'needle.txt').write_bytes(b'found')
         (cwd/'inside'/'other.txt').write_bytes(b'other')
@@ -73,10 +98,11 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
     elif scenario in ('141','142'):
         import zipfile
         jobs=root/'state/taba/jobs-v1'
+        blocks=1024 if live else 256
         if scenario=='141':
             with (cwd/'payload.bin').open('wb') as stream:
                 block=bytes(range(256))*4096
-                for _ in range(256):stream.write(block)
+                for _ in range(blocks):stream.write(block)
         else:
             for stem in ('first','second'):
                 with zipfile.ZipFile(cwd/(stem+'.zip'),'w') as archive:archive.writestr('note.txt',stem.encode())
@@ -92,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 time.sleep(.05)
             raise RuntimeError('未观察到原任务暂停',observe_job()[1])
         def verify_background(job):
-            for _ in range(180):
+            for _ in range(600 if live else 180):
                 current,states=observe_job()
                 if current!=job:raise RuntimeError('任务 ID 变化')
                 if all(status=='completed' for status in states):break
@@ -102,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 with zipfile.ZipFile(cwd/'payload.zip') as archive:
                     assert archive.namelist()==['payload.bin']
                     with archive.open('payload.bin') as stream:
-                        for _ in range(256):assert stream.read(len(block))==block
+                        for _ in range(blocks):assert stream.read(len(block))==block
                         assert not stream.read(1)
             else:
                 assert {str(f.relative_to(cwd)):f.read_bytes() for f in cwd.rglob('note.txt')}=={'first/note.txt':b'first','second/note.txt':b'second'}
@@ -223,6 +249,17 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 if mouse:a.click_text('后台提交');a.click_button('确定')
                 else:a.key(*['tab']*4,'space','tab','tab','enter')
             a.wait_for('后台任务 · F8');job,_=observe_job();a.capture('submitted',job)
+            if live:
+                for _ in range(100):
+                    if observe_job()==(job,['running']):break
+                    time.sleep(.03)
+                assert observe_job()==(job,['running'])
+                a.key('f11','f12');a.capture('running-en',job)
+                a.wait_for('F8 Manager')
+                prefs=json.loads(cfg.read_bytes())
+                assert (prefs['terminal_theme'],prefs['language'])==('dark','en')
+                a.key('f12','f12');a.wait_for('后台任务 · F8')
+                assert observe_job()==(job,['running'])
             if scenario=='141':
                 if mouse:a.click_button('暂停')
                 else:a.key('tab','tab','enter')
@@ -234,15 +271,22 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             else:a.key('f8')
             a.wait_for(job);a.capture('reconnected',job)
             if scenario=='141':
-                verify_pause(job);a.wait_for('已暂停');a.capture('reconnected',job)
-                if mouse:a.click_button('继续')
-                else:a.key('tab','tab','tab','enter')
+                verify_pause(job)
+                try:
+                    a.wait_for('[1] 已暂停')
+                    assert a.capture('reconnected',job).count('已暂停') == 2
+                finally:
+                    if mouse:a.click_button('继续')
+                    else:a.key('down','tab','tab','enter')
                 a.capture('resumed',job)
             verify_background(job)
             a.wait_for('已完成');a.capture('completed',job)
             if mouse:a.click_button('关闭')
             else:a.key('esc')
             checks=['create_reconnected','resume_after_exit'] if scenario=='141' else ['batch_reconnected']
+            if live:
+                assert observe_job()==(job,['completed'])
+                checks=dict(job=job,switched_while_running=True,reconnected=True,completed_bytes=blocks*len(block))
         elif scenario=='111':
             if mouse:a.open_row('pair.zip')
             else:a.key('down','enter')
@@ -269,6 +313,53 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 else:a.key('esc')
                 a.wait_absent('关闭');a.settle()
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='301':
+            checks=routes30['terminal'](a,mouse,cwd,ui.output)
+        elif scenario in ('recovery-multiple','salvage'):
+            a.wait_for(entry)
+            if mouse:a.click_mark(entry)
+            else:a.mark_by_name(entry)
+            for cancel in (True,False):
+                if multi:
+                    if mouse:a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
+                    else:a.key('m','right','right','enter')
+                elif mouse:a.click_text('工具',max_y=2);a.click_text('抢救可读文件')
+                else:a.key('\x1bs')
+                a.wait_for(output.name);a.capture('scope-'+str(cancel),output.name)
+                if mouse:a.click_button('取消' if cancel else '确定')
+                else:a.key('esc' if cancel else 'enter')
+                if cancel:verify(True)
+            a.wait_for('修复 RAR · 完成' if multi else '抢救可读文件 · 部分完成',timeout=25)
+            a.capture('result');checks=verify(False)
+            if mouse:a.click_button('关闭')
+            else:a.key('enter')
+        elif scenario=='recovery':
+            a.wait_for('Archive.part1.rev')
+            if mouse:a.click_mark('Archive.part1.rev')
+            else:a.mark_by_name('Archive.part1.rev')
+            for cancel in (True,False):
+                if mouse:a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
+                else:a.key('m','right','right','enter')
+                a.wait_for('Archive.part2.rar')
+                a.capture('suggestion-'+str(cancel),'Archive.part2.rar')
+                if mouse:a.click_button('取消' if cancel else '确定')
+                else:a.key('esc' if cancel else 'enter')
+                if cancel:verify_recovery(True)
+            a.wait_for('修复 RAR · 完成',timeout=20);a.capture('recovered')
+            checks=verify_recovery(False)
+            if mouse:a.click_button('关闭')
+            else:a.key('enter')
+        elif scenario=='202':
+            a.wait_for('broken.rar')
+            if mouse:a.click_mark('broken.rar');a.click_text('工具',max_y=2);a.click_text('修复 RAR…')
+            else:a.mark_by_name('broken.rar');a.key('m','right','right','enter')
+            a.wait_for('另存为');a.capture('repair')
+            if mouse:a.click_button('确定')
+            else:a.key('enter')
+            a.wait_for('修复 RAR · 完成',timeout=20);a.capture('result')
+            checks=verify_repaired()
+            if mouse:a.click_button('关闭')
+            else:a.key('enter')
         elif scenario=='201':
             cfg=root/'cfg/taba/settings.json'
             a.wait_for('item3.txt');a.capture('start')
@@ -277,9 +368,12 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             a.wait_for('已选 1 项');a.capture('one')
             if mouse:a.click_text('操作',max_y=2)
             else:a.key('\x1b[21;2~')
-            a.wait_for('切换标记');a.capture('context')
+            a.wait_for('选择与高级操作');a.capture('context')
+            if mouse:a.click_text('选择与高级操作')
+            else:a.key('up','right')
+            a.wait_for('切换标记');a.capture('selection-submenu')
             if mouse:a.click_text('切换标记')
-            else:a.key(*['down']*9,'enter')
+            else:a.key('down','enter')
             a.wait_for('已选 0 项');a.capture('toggled')
             if mouse:a.click_text('item0.txt')
             else:a.move_to('item0.txt')
@@ -556,10 +650,33 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             a.menu(mouse,4,1,'关于 Taba');a.wait_for('随包 7-Zip');a.capture('about','Linux x64')
             if mouse:a.click_button('关闭')
             else:a.key('esc')
+            a.wait_for('needle.txt',absent='随包 7-Zip')
+            before=a.screen.buffer[20][20].bg
+            if mouse:a.menu(True,3,4,'切换主题')
+            else:a.key('f11')
+            a.capture('theme','other.txt')
+            after=a.screen.buffer[20][20].bg
+            assert before!=after and json.loads(cfg.read_bytes())['terminal_theme']=='dark'
+            if mouse:a.menu(True,3,5,'切换语言')
+            else:a.key('f12')
+            english=a.capture('language','Commands')
+            assert 'needle.txt' in english and 'other.txt' in english
+            prefs=json.loads(cfg.read_bytes())
+            assert (prefs['terminal_theme'],prefs['language'])==('dark','en')
+            (ui.output/'appearance.json').write_text(json.dumps(dict(
+                before=before,after=after,theme='dark',language='en',directory='inside')))
+            if mouse:
+                a.click_text('Options',max_y=2)
+                a.click_text('Switch language',max_x=45)
+                a.wait_for('选项')
+                a.menu(True,3,5,'切换语言')
+            else:a.key('f12','f12')
+            a.wait_for('文件')
+            assert json.loads(cfg.read_bytes())['language']=='zh-CN'
             a.menu(mouse,3,3,'捕获鼠标');a.wait_for('鼠标已关闭');a.capture('mouse-off','鼠标已关闭')
             if not mouse:
                 a.key('ctrl-g');a.wait_for('鼠标已开启');a.capture('mouse-on','鼠标已开启')
-            checks=['navigation_commands','mouse_capture']
+            checks=['navigation_commands','mouse_capture','theme','language']
         elif scenario=='131':
             for stage in ('cancel','resume'):
                 a.wait_for('payload.bin')

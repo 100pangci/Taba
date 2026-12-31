@@ -33,13 +33,16 @@ commands=re.findall(r'^\| `([A-Za-z0-9_]+)` \|', (repo/'docs/parity.md').read_te
 assert commands and len(commands)==len(set(commands))
 if strict:
     import tarfile,subprocess,math
-    shared=re.findall(r'^    (\w+),"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
-    if len(shared)!=33 or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
+    shared=re.findall(r'^    (\w+),\d,"',(repo/'crates/taba-classic/src/command.rs').read_text(),re.M)
+    import runpy
+    phase30=runpy.run_path(str(repo/'scripts/routes30.py'))
+    if len(phase30['BASELINE'])!=36 or len(shared)!=43 or set(shared)!=phase30['REQUIRED'] or set(shared)!=set(commands):sys.exit('命令定义不同 '+str(set(shared)^set(commands)))
     requirements[8]+=' 重复来源去重 输出目录不重扫'
-    flows.update({1:[1,101,102],2:[3,201],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8],10:[10],11:[4,11,111],12:[4,12],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
+    flows.update({1:[1,101,102],2:[3,201,202],5:[2,4,51,52,53,54],7:[7,*range(70,80)],8:[8,302,303],10:[10],11:[4,11,111],12:[4,12,301],13:[4,13,131],14:[14,141,142],15:[15,151],16:[6,161]})
 rows=[]
 summary={}
 links={}
+supplement={}
 def mixed_evidence(package,gui,elf,digest,root):
     folder=root/'mixed'/package/('gui' if gui else 'tui')
     record=folder/'run.json'
@@ -94,7 +97,10 @@ def evidence_ok(folder,gui,route,flow):
     return bool(screens) and all(q.read_text().strip() for q in screens)
 
 read=lambda p:json.loads(p.read_text())
-for package in ['full','terminal']:
+kind=sys.argv[sys.argv.index('--package')+1] if '--package' in sys.argv else 'full'
+if kind not in ('full','terminal'):sys.exit('未知验收包')
+routes=('gui-mouse','gui-keys','tui-mouse','tui-keys') if kind=='full' else ('tui-mouse','tui-keys')
+for package in [kind]:
     manifest=root/f'{package}-files.json'
     if not manifest.exists():
         if strict:print(package,'01-16 缺少发行清单',file=sys.stderr)
@@ -104,15 +110,17 @@ for package in ['full','terminal']:
         name=subprocess.check_output([sys.executable,'-I',repo/'scripts/distribution.py','--stem',package],text=True).strip()
         if release['package']!=name+'.tar.gz':sys.exit(package+'/01-16 错误包')
         with tarfile.open(Path(os.environ.get('TABA_DIST_DIR',repo/'dist'))/release['package']) as tf:
-            for entry in ['taba']+(['taba-desktop'] if package=='full' else []):
+            for entry in ['taba']:
                 if hashlib.file_digest(tf.extractfile(name+'/'+entry),'sha256').hexdigest()!=release['files'].get(entry):sys.exit(package+'/01-16 程序摘要不符')
     with (Path(os.environ.get('TABA_DIST_DIR',repo/'dist'))/release['package']).open('rb') as archive:
         if hashlib.file_digest(archive,'sha256').hexdigest()!=release['sha256']:sys.exit(package+'/01-16 归档摘要不符')
-    for route in (['gui-mouse','gui-keys'] if package=='full' else [])+['tui-mouse','tui-keys']:
+    for route in routes:
         gui=route.startswith('gui')
-        elf=release['files']['taba-desktop' if gui else 'taba']
+        elf=release['files']['taba']
+        launch='gui' if gui else 'tui'
         column=f'{package}/{route}'
         counts=Counter()
+        if strict:supplement[column]={str(f):False for f in phase30['SUPPLEMENT']}
         for n,description in enumerate(requirements,1):
             expected=description.split()
             assertions=dict.fromkeys(expected,'未测试')
@@ -149,6 +157,8 @@ for package in ['full','terminal']:
                 except (ValueError,OSError):sys.exit(f'{column}/{n:02} 记录损坏')
                 if not isinstance(run,dict):sys.exit(f'{column}/{n:02} 记录类型错误')
                 if (run.get('elf'),run.get('route'),run.get('flow'))!=(elf,route,f):sys.exit(f'{column}/{n:02} 程序或路线不符')
+                # 桌面与终端共用同一个 taba，用启动方式区分两路证据。
+                if run.get('launch',launch)!=launch:sys.exit(f'{column}/{n:02} 启动方式不符')
                 result=run.get('result',{})
                 checks=result.get('checks',{})
                 if isinstance(checks,list):checks=dict.fromkeys(checks,True)
@@ -160,6 +170,13 @@ for package in ['full','terminal']:
                 if strict:
                     failed |= type(run.get('returncode')) is not int or type(run.get('seconds')) not in (float,int) or not math.isfinite(run['seconds']) or run['seconds']<=0
                     failed |= run.get('package_sha256')!=release['sha256'] or not checks or not evidence_ok(p.parent,gui,route,f)
+                    if not failed and f in phase30['SUPPLEMENT']:
+                        ok=phase30['audit'](p.parent,gui,route.endswith('mouse'),f,checks)
+                        supplement[column][str(f)]=ok
+                        failed |= not ok
+                        if ok:
+                            for cmd in (phase30['COMMANDS'] if f==301 else ['Salvage'] if f==302 else []):
+                                links.setdefault(cmd,{})[column]=dict(check=cmd,evidence=str(p.relative_to(root)),scenario=n)
                     if failed:print(f'{column}/{n:02} 子流程 {f} 失败或缺少证据',file=sys.stderr)
                 runs.append(dict(evidence=str(p.relative_to(root)),seconds=run['seconds'],actions={k:result.get(k) for k in ('keys','mouse','text')},actual=result,error=run.get('error'),failed=failed))
                 if failed and (strict or not checks):continue
@@ -225,6 +242,16 @@ for package in ['full','terminal']:
                     if checks.get('front_delivery') and set(files)=={'payload.bin','payload.zip','payload/payload.bin'} and all(
                             re.fullmatch('[0-9a-f]{64}',v) for v in files.values()) and files['payload.bin']==files['payload/payload.bin']!=files['payload.zip']:mark(8)
                 if not strict and n==13 and checks.get('foreground_test'):mark(1)
+                if strict and n==2 and f==202:
+                    hashes=read(p.parent/'repair.json')
+                    prefix=('mouse' if route.endswith('mouse') else 'keyboard')
+                    if not gui:prefix='engine-'+prefix
+                    if (checks.get('repair_verified') and checks.get('source_unchanged')
+                            and hashes['repaired']==hashes['original']!=hashes['source']
+                            and all(re.fullmatch('[0-9a-f]{64}',h) for h in hashes.values())
+                            and all((p.parent/(prefix+'-'+stage+('.png' if gui else '.txt'))).is_file() for stage in ('repair','result'))
+                            and (not gui or 'TABA_UI command Repair' in (p.parent/'events.txt').read_text().splitlines())):
+                        links.setdefault('Repair',{})[column]=dict(check='repair_verified',evidence=str(p.relative_to(root)),scenario=n)
                 if strict and n==2 and f==201:
                     mode='mouse' if route.endswith('mouse') else 'keyboard'
                     def selection_stage(stage):
@@ -232,13 +259,19 @@ for package in ['full','terminal']:
                         return (p.parent/name).is_file() and not (p.parent/name).is_symlink()
                     def selection_commands(*cmds):
                         for cmd in cmds:links.setdefault(cmd,{})[column]=dict(check='selection_counts' if cmd in ('Range','All','Clear','Invert','Anchor') else 'context_toggle' if cmd in ('Actions','Select') else 'column_width',evidence=str(p.relative_to(root)),scenario=n)
-                    if checks.get('context_toggle') and all(selection_stage(k) for k in ('one','context','toggled')):
+                    if checks.get('context_toggle') and all(selection_stage(k) for k in ('one','context','selection-submenu','toggled')):
                         mark(0,8);selection_commands('Actions','Select')
                     if checks.get('column_width') and checks.get('layout_reset') and all(selection_stage(k) for k in ('layout','width','resized','reset')):
                         mark(6);selection_commands('Layout','Reset')
                     expected_selection={'one':1,'toggled':0,'range':3,'inverted':1,'all':4,'clear':0}
-                    if checks.get('selection_counts') and all(selection_stage(k) for k in expected_selection) and (gui or all(
-                            f'已选 {count} 项' in (p.parent/f'engine-{mode}-{stage}.txt').read_text() for stage,count in expected_selection.items())):
+                    if gui:
+                        proof=p.parent/'selection.json'
+                        observed_selection=json.loads(proof.read_bytes()) if proof.is_file() and not proof.is_symlink() else {}
+                        verified=all(observed_selection.get(stage)==count for stage,count in expected_selection.items())
+                    else:
+                        verified=all(selection_stage(stage) and f'已选 {count} 项' in
+                            (p.parent/f'engine-{mode}-{stage}.txt').read_text() for stage,count in expected_selection.items())
+                    if checks.get('selection_counts') and all(selection_stage(k) for k in expected_selection) and verified:
                         mark(1,2,3,4);selection_commands('Anchor','Range','Invert','All','Clear')
                 if n==2:
                     if strict and mixed_evidence(package,gui,elf,release['sha256'],batch):mark(9)
@@ -303,7 +336,7 @@ for package in ['full','terminal']:
                             path=p.parent/f'{mode}-{stage}.png'
                             pixels=subprocess.check_output(['magick',path,'-crop',crop,'+repage','-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%','png:-'],timeout=8)
                             return ''.join(subprocess.check_output(['tesseract','stdin','stdout','-l','chi_sim+eng','--psm','7'],input=pixels,timeout=10).decode().split())
-                        entered=r'Drivers\x64' in visible('folder','480x22+105+104')
+                        entered=r'Drivers\x64' in visible('folder','285x22+300+104')
                         returned=visible('return','100x22+583+207')==str((repo/'crates/taba-core/tests/data/打印机驱动.zip').stat().st_size)+'B'
                     else:
                         stage='marked' if mode=='mouse' else 'folder'
@@ -336,6 +369,17 @@ for package in ['full','terminal']:
                         if cmd=='Unfilter' and not nav_screen('filtered'):continue
                         if cmd=='Mouse' and (not checks.get('mouse_capture') or (mode=='keyboard' and '鼠标已开启' not in nav_screen('mouse-on'))):continue
                         links.setdefault(cmd,{})[column]=dict(check=stage,evidence=str(p.relative_to(root)),scenario=n)
+                    proof=p.parent/'appearance.json'
+                    if proof.is_file() and not proof.is_symlink():
+                        prefs=read(proof)
+                        assert prefs['before']!=prefs['after'] and prefs['theme']=='dark'
+                        assert prefs['language']=='en' and prefs['directory']=='inside'
+                        for cmd,stage,token in [('CycleTheme','theme','other.txt'),('CycleLanguage','language','Commands')]:
+                            screen=nav_screen(stage)
+                            if not checks.get(stage) or not screen:continue
+                            if gui and f'TABA_UI command {cmd}' not in events:continue
+                            if not gui and token not in screen:continue
+                            links.setdefault(cmd,{})[column]=dict(check=stage,evidence=str(p.relative_to(root)),appearance=str(proof.relative_to(root)),scenario=n)
                 if strict and n==1 and f==101:
                     mode='mouse' if route.endswith('mouse') else 'keyboard'
                     def picker_stage(stage):
@@ -502,7 +546,7 @@ for package in ['full','terminal']:
                 history.extend(str(q.relative_to(root)) for f in flows[n] if (q:=root/package/f'{route}-{f}'/'run.json').exists())
             host='Linux PTY'
             if gui:host='Xwayland/XTest（虚拟 KWin）' if (batch/'virtual-kwin').exists() else 'Xwayland/XTest'
-            rows.append(dict(previous=history,column=column,id=n,host=host,package_sha256=release['sha256'],elf_sha256=elf,status=status,assertions=assertions,missing=missing,runs=runs))
+            rows.append(dict(previous=history,column=column,id=n,host=host,launch=launch,package_sha256=release['sha256'],elf_sha256=elf,status=status,assertions=assertions,missing=missing,runs=runs))
         summary[column]=dict(counts)
 assert rows and len(rows)==16*len(summary)
 assert len({(r['column'],r['id']) for r in rows})==len(rows)
@@ -519,7 +563,7 @@ if strict:
         if '/gui-' in col:appendix['Mouse'][col]='确实不适用'
     for row in rows:
         if row['missing']:print(f"{row['column']}/{row['id']:02} 缺少 {'、'.join(row['missing'])}",file=sys.stderr)
-(root/'matrix.json').write_text(json.dumps(dict(summary=summary,cells=rows,command_audit=appendix,command_evidence=links),ensure_ascii=False,indent=2)+'\n')
+(root/'matrix.json').write_text(json.dumps(dict(summary=summary,cells=rows,command_audit=appendix,command_evidence=links,supplement=supplement),ensure_ascii=False,indent=2)+'\n')
 lines=['# 发行包交互复验','', '各列独立计数。复合流程的动作数与耗时见 [JSON](matrix.json)，共用流程不重复相加。失败表示该流程中断，无法据此判定每个关联功能都存在缺陷。未单独核验的命令保留未测试。','']
 def table(name,entries):
     lines.extend(['|'+name+'|'+'|'.join(summary)+'|','|---|'+'---|'*len(summary)])
@@ -528,7 +572,10 @@ def table(name,entries):
 states=['通过','部分通过','失败','未测试','确实不适用']
 table('统计',[(status,[str(summary[col].get(status,0)) for col in summary]) for status in states])
 table('验收项',[(f'{i:02} {label}',[r['status'] for r in rows if r['id']==i]) for i,label in enumerate(requirements,1)])
+if strict:
+    table('3.0-C 新增专项',[(title,['通过' if supplement[col][str(flow)] else '缺证' for col in summary]) for flow,title in phase30['SUPPLEMENT'].items()])
 table('共享命令独立复验',[(k,v.values()) for k,v in appendix.items()])
 (root/'matrix.md').write_text('\n'.join(lines))
 print(summary)
-if len(rows)!=96 or any(r['status']!='通过' for r in rows) or any('未测试' in v.values() for v in appendix.values()):sys.exit(1)
+if strict and any(not all(group.values()) for group in supplement.values()):sys.exit(1)
+if len(requirements)!=16 or len(rows)!=16*len(routes) or any(r['status']!='通过' for r in rows) or any('未测试' in v.values() for v in appendix.values()):sys.exit(1)

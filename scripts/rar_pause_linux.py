@@ -39,13 +39,24 @@ with tempfile.TemporaryDirectory(prefix='taba-pause-') as tmp:
     def child():
         for path in Path(f'/proc/{pid}/task').glob('*/children'):
             try:
-                for n in path.read_text().split():
-                    proc=Path('/proc')/n
-                    # 短命探测进程退出时 cmdline 可能已经为空。只接受真正建包的子进程。
-                    if not (proc/'exe').samefile(rar):continue
+                children=path.read_text().split()
+            except FileNotFoundError:
+                continue
+            for n in children:
+                proc=Path('/proc')/n
+                try:
+                    # poll() can catch a just-forked probe in execve, when
+                    # /proc/PID/exe temporarily rejects readlink. The real
+                    # compressor must still match *both* argv and the inode.
                     argv=(proc/'cmdline').read_bytes().split(b'\0')
-                    if argv[1:2]==[b'a'] and b'-v2097152b' in argv:return proc
-            except FileNotFoundError:pass
+                    if argv[1:2]!=[b'a'] or b'-v2097152b' not in argv:
+                        continue
+                    if (proc/'exe').samefile(rar):
+                        return proc
+                except (FileNotFoundError, PermissionError):
+                    # Re-enumerate direct children under the original 30s
+                    # deadline. A persistent denial remains a test failure.
+                    continue
     def state():
         v=cli('jobs','show',job)
         assert v['job_id']==job and v['attempt']==1

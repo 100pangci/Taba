@@ -5,8 +5,14 @@ use std::{
     time::Instant,
 };
 pub use taba_core::*;
+mod appearance;
+mod palette;
+pub use appearance::ThemeChoice;
+pub use palette::Palette;
 mod batch;
 mod command;
+mod edits;
+pub use edits::DocumentDialog;
 mod queue_ui;
 mod request;
 pub use request::Review;
@@ -15,9 +21,17 @@ mod form;
 mod interaction;
 mod jobs;
 mod picker;
+mod preflight;
+mod transfers;
+use preflight::Binding;
+pub use transfers::{DropZone, FileRequest, SendKind};
 mod range;
+mod readers;
+use readers::{ReadKind, Readers};
 mod scene;
+mod settings;
 mod stats;
+use settings::SaveGroup;
 #[cfg(test)]
 mod tests;
 pub use command::*;
@@ -55,6 +69,9 @@ pub struct Preset {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub theme: ThemeChoice,
+    pub terminal_theme: ThemeChoice,
+    pub language: Language,
     pub version: u32,
     pub format: Format,
     pub level: Level,
@@ -77,6 +94,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            theme: ThemeChoice::System,
+            terminal_theme: ThemeChoice::System,
+            language: Language::System,
             format: Format::Zip,
             level: Level::Normal,
             conflict: Conflict::Ask,
@@ -96,13 +116,6 @@ impl Default for Preferences {
         }
     }
 }
-#[derive(Copy, Clone)]
-enum SaveGroup {
-    Presets,
-    Business,
-    Layout,
-    Recent,
-}
 impl Preferences {
     pub fn path() -> PathBuf {
         #[cfg(target_os = "linux")]
@@ -120,16 +133,20 @@ impl Preferences {
         let Some(meta) = existing(path)? else {
             return Ok((Self::default(), None));
         };
-        let invalid = || Error::invalid("设置文件无法识别。请先备份并改名，再保存设置").at(path);
+        let invalid = || Error::option("error.settings_invalid").at(path);
         const MAX: u64 = 256 * 1024;
         if !meta.is_file() || meta.len() > MAX {
             return Err(invalid());
         }
         let before = stamp(path)?;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes))
+        open_snapshot(path, &before)?
+            .take(MAX + 1)
+            .read_to_end(&mut bytes)
             .map_err(|e| Error::io(e, path))?;
+        if before != stamp(path)? {
+            return Err(Error::conflict(path));
+        }
         if bytes.len() > MAX as usize {
             return Err(invalid());
         }
@@ -151,49 +168,16 @@ impl Preferences {
             .map(|(v, _)| v)
             .unwrap_or_default()
     }
-    fn save(&self, group: SaveGroup) -> Result<()> {
-        self.save_at(&Self::path(), group)
-    }
-    fn save_at(&self, path: &Path, group: SaveGroup) -> Result<()> {
-        // A still-open desktop or terminal may have a stale copy of the other
-        // preferences. Re-read them, merge only this form, and compare on commit.
-        let (mut v, before) = Self::read(path)?;
-        if before.as_ref().is_some_and(|s| s.readonly) {
-            return Err(Error::new(Code::ReadOnly, "设置文件为只读，未替换原件").at(path));
-        }
-        match group {
-            SaveGroup::Presets => v.presets.clone_from(&self.presets),
-            SaveGroup::Business => {
-                v.format = self.format;
-                v.level = self.level;
-                v.conflict = self.conflict;
-                v.dictionary = self.dictionary;
-                v.volume = self.volume;
-                v.encrypt_names = self.encrypt_names;
-                v.solid = self.solid;
-                v.recovery_percent = self.recovery_percent;
-                v.cache_dir.clone_from(&self.cache_dir);
-                v.rar_engine.clone_from(&self.rar_engine);
+    fn write_path() -> PathBuf {
+        #[cfg(test)]
+        {
+            thread_local! {
+                static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
             }
-            SaveGroup::Layout => {
-                v.widths = self.widths;
-                v.resized = self.resized;
-                v.visible = self.visible;
-                v.sort = self.sort;
-            }
-            SaveGroup::Recent => v.last.clone_from(&self.last),
+            DIR.with(|dir| dir.path().join("settings.json"))
         }
-        let data = serde_json::to_vec_pretty(&v).map_err(|_| Error::invalid("设置无法编码"))?;
-        #[cfg(target_os = "linux")]
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .recursive(true)
-                .create(parent)
-                .map_err(|e| Error::io(e, parent))?;
-        }
-        save_sidecar(path, before.as_ref(), &data)
+        #[cfg(not(test))]
+        Self::path()
     }
 }
 pub fn home_dir() -> Option<PathBuf> {
@@ -258,6 +242,12 @@ pub fn resolve_input(base: &Path, text: &str) -> PathBuf {
 /// Extra places offered by the directory picker's Roots/位置 button.
 /// Linux includes the XDG user directories and common mount points.
 pub fn navigation_roots() -> Vec<(String, PathBuf)> {
+    root_ids()
+        .into_iter()
+        .map(|(id, p)| (Language::Chinese.text(&id).to_owned(), p))
+        .collect()
+}
+fn root_ids() -> Vec<(String, PathBuf)> {
     #[cfg(target_os = "linux")]
     {
         let mut roots = Vec::new();
@@ -267,7 +257,7 @@ pub fn navigation_roots() -> Vec<(String, PathBuf)> {
             }
         };
         if let Some(home) = home_dir() {
-            push("主目录", home.clone());
+            push("picker.home", home.clone());
             let mut user_dirs = Vec::new();
             let dirs_file = xdg_config_home()
                 .map(|d| d.join("user-dirs.dirs"))
@@ -292,28 +282,35 @@ pub fn navigation_roots() -> Vec<(String, PathBuf)> {
                         continue;
                     };
                     let label = match key {
-                        "XDG_DESKTOP_DIR" => "桌面",
-                        "XDG_DOWNLOAD_DIR" => "下载",
-                        "XDG_DOCUMENTS_DIR" => "文档",
-                        "XDG_PICTURES_DIR" => "图片",
-                        "XDG_MUSIC_DIR" => "音乐",
-                        "XDG_VIDEOS_DIR" => "视频",
-                        "XDG_TEMPLATES_DIR" => "模板",
-                        "XDG_PUBLICSHARE_DIR" => "公共",
+                        "XDG_DESKTOP_DIR" => "picker.desktop",
+                        "XDG_DOWNLOAD_DIR" => "picker.download",
+                        "XDG_DOCUMENTS_DIR" => "picker.documents",
+                        "XDG_PICTURES_DIR" => "picker.pictures",
+                        "XDG_MUSIC_DIR" => "picker.music",
+                        "XDG_VIDEOS_DIR" => "picker.video",
+                        "XDG_TEMPLATES_DIR" => "picker.templates",
+                        "XDG_PUBLICSHARE_DIR" => "picker.public",
                         _ => continue,
                     };
                     user_dirs.push((label, path));
                 }
             }
-            for label in ["桌面", "下载", "文档", "图片", "音乐", "视频"] {
+            for label in [
+                "picker.desktop",
+                "picker.download",
+                "picker.documents",
+                "picker.pictures",
+                "picker.music",
+                "picker.video",
+            ] {
                 if !user_dirs.iter().any(|(l, _)| *l == label)
                     && let Some(found) = [
-                        ("Desktop", "桌面"),
-                        ("Downloads", "下载"),
-                        ("Documents", "文档"),
-                        ("Pictures", "图片"),
-                        ("Music", "音乐"),
-                        ("Videos", "视频"),
+                        ("Desktop", "picker.desktop"),
+                        ("Downloads", "picker.download"),
+                        ("Documents", "picker.documents"),
+                        ("Pictures", "picker.pictures"),
+                        ("Music", "picker.music"),
+                        ("Videos", "picker.video"),
                     ]
                     .into_iter()
                     .find(|(en, zh)| *zh == label && home.join(en).is_dir())
@@ -325,8 +322,8 @@ pub fn navigation_roots() -> Vec<(String, PathBuf)> {
                 push(label, path);
             }
         }
-        push("根目录", PathBuf::from("/"));
-        for (label, path) in [("挂载", "/mnt"), ("媒体", "/media")] {
+        push("picker.root", PathBuf::from("/"));
+        for (label, path) in [("picker.mounted", "/mnt"), ("picker.media", "/media")] {
             push(label, PathBuf::from(path));
         }
         roots
@@ -359,10 +356,10 @@ struct InputCounts {
 }
 impl InputCounts {
     /// Built from each current surface so help can stay open across resizes.
-    fn header(&self, terminal: bool, mouse: bool) -> [String; 4] {
+    fn header(&self, terminal: bool, mouse: bool, lang: Language) -> [String; 4] {
         let size = match self.surface {
             Some((w, h)) if w > 0 && h > 0 => format!("{w} × {h}"),
-            _ => "尺寸更新中".to_owned(),
+            _ => lang.text("help.size").to_owned(),
         };
         [
             format!(
@@ -378,24 +375,46 @@ impl InputCounts {
                 }
             ),
             if terminal {
-                format!(
-                    "终端 {size}    鼠标捕获 {}    Ctrl+G 切换",
-                    if mouse { "开启" } else { "关闭" }
+                lang.format(
+                    "help.terminal",
+                    &[
+                        ("size", &size),
+                        (
+                            "state",
+                            lang.text(if mouse {
+                                "form.enabled"
+                            } else {
+                                "button.close"
+                            }),
+                        ),
+                    ],
                 )
             } else {
-                format!("窗口 {size} 逻辑像素")
+                lang.format("help.window", &[("size", &size)])
             },
-            format!(
-                "本次按下/松开    左键 {}/{}    右键 {}/{}",
-                self.left, self.left_up, self.right, self.right_up
+            lang.format(
+                "help.clicks",
+                &[
+                    ("left", &self.left.to_string()),
+                    ("up", &self.left_up.to_string()),
+                    ("right", &self.right.to_string()),
+                    ("release", &self.right_up.to_string()),
+                ],
             ),
-            format!(
-                "双击行 {}    拖动 {}    滚轮 {}    尺寸变化 {}",
-                self.doubles, self.drags, self.wheels, self.resizes
+            lang.format(
+                "help.counts",
+                &[
+                    ("double", &self.doubles.to_string()),
+                    ("drag", &self.drags.to_string()),
+                    ("wheel", &self.wheels.to_string()),
+                    ("resize", &self.resizes.to_string()),
+                ],
             ),
         ]
     }
 }
+type RarReply = rar::ProbeInfo;
+
 pub struct Ui {
     pub browser: Browser,
     pub focus: Focus,
@@ -407,12 +426,25 @@ pub struct Ui {
     pub menu_at: (i32, i32),
     pub active: usize,
     pub menu_item: usize,
+    visible_tools: usize,
+    menu_parent: Option<interaction::ParentMenu>,
+    menu_snapshot: Vec<Cmd>,
+    menu_reasons: Vec<Option<String>>,
+    menu_context: (u64, u64, usize),
+    menu_engine: Option<rar::ProbeIdentity>,
+    preflight: Option<preflight::Pending>,
+    source_readers: Vec<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    source_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     pub dialogs: Vec<Dialog>,
     pub message: String,
     pub page: usize,
     pub dialog_page: usize,
     pub horizontal: usize,
     pub prefs: Preferences,
+    saves: settings::Saves,
+    edits: edits::Session,
+    transfers: transfers::Session,
     pub native: Option<PlatformRequest>,
     pub clipboard: Option<String>,
     pub capture: Option<Capture>,
@@ -423,23 +455,44 @@ pub struct Ui {
     nav: Option<Navigation>,
     picker_job: Option<picker::Picker>,
     stats: stats::SelectionStats,
-    readers: Vec<std::thread::JoinHandle<()>>,
+    readers: Readers,
     job: Option<Job>,
-    history: Vec<Vec<String>>,
+    history: Vec<Vec<Message>>,
     pending_exit: bool,
     return_focus: Focus,
     last_open: Option<PathBuf>,
+    rar_pending: Option<(Control, mpsc::Receiver<RarReply>)>,
+    rar_identity: Option<rar::ProbeIdentity>,
+    rar_checked: Option<Instant>,
     pub(crate) rar_probe: Option<serde_json::Value>,
+    rar_message: Option<Message>,
     pub(crate) queue_jobs: Vec<queue_ui::QueueJob>,
     pub(crate) queue_rows: Vec<queue_ui::QueueRow>,
-    pub(crate) queue_error: Option<String>,
+    pub(crate) queue_error: Option<Error>,
     pub(crate) queue_started: bool,
+    queue_read: Option<queue_ui::QueueRead>,
+    queue_write: Option<queue_ui::QueueRead>,
     pub(crate) queue_manager_open: bool,
     pub(crate) queue_tick: Option<Instant>,
     pub(crate) batch: Option<batch::BatchState>,
 }
 impl Ui {
+    /// Start the previous-directory check on the listing thread. An explicit
+    /// target always wins, even when the saved location is offline.
+    pub fn desktop(target: Option<PathBuf>, prefs: Preferences) -> Self {
+        if let Some(path) = target {
+            return Self::new(&path, false, prefs);
+        }
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        match prefs.last.clone().filter(|p| p.is_absolute() && p != &home) {
+            Some(path) => Self::initial_view(&path, false, prefs, OpenFrom::Recent { home }),
+            None => Self::new(&home, false, prefs),
+        }
+    }
     pub fn new(path: &Path, terminal: bool, prefs: Preferences) -> Self {
+        Self::initial_view(path, terminal, prefs, OpenFrom::Direct)
+    }
+    fn initial_view(path: &Path, terminal: bool, prefs: Preferences, origin: OpenFrom) -> Self {
         let mut s = Self {
             browser: Browser::default(),
             focus: Focus::List,
@@ -451,12 +504,25 @@ impl Ui {
             menu_at: (0, 0),
             active: 0,
             menu_item: 0,
+            visible_tools: TOOLBAR.len(),
+            menu_parent: None,
+            menu_snapshot: Vec::new(),
+            menu_reasons: vec![],
+            menu_context: (0, 0, 0),
+            menu_engine: None,
+            preflight: None,
+            source_readers: vec![],
+            #[cfg(test)]
+            source_gate: None,
             dialogs: vec![],
             message: String::new(),
             page: 12,
             dialog_page: 8,
             horizontal: 0,
             prefs,
+            saves: settings::Saves::default(),
+            edits: edits::Session::default(),
+            transfers: transfers::Session::default(),
             native: None,
             clipboard: None,
             capture: None,
@@ -467,26 +533,41 @@ impl Ui {
             nav: None,
             picker_job: None,
             stats: stats::SelectionStats::default(),
-            readers: vec![],
+            readers: Readers::default(),
             job: None,
             history: vec![],
             pending_exit: false,
             return_focus: Focus::List,
             last_open: None,
+            rar_pending: None,
+            rar_checked: None,
+            rar_identity: None,
             rar_probe: None,
+            rar_message: None,
             queue_jobs: Vec::new(),
             queue_rows: Vec::new(),
             queue_error: None,
             queue_started: false,
+            queue_read: None,
+            queue_write: None,
             queue_manager_open: false,
             queue_tick: None,
             batch: None,
         };
-        s.navigate(Place::disk(path).into(), Travel::Visit, None);
+        s.load_from(
+            Place::disk(path).into(),
+            Travel::Visit,
+            None,
+            None,
+            false,
+            origin,
+        );
         s
     }
     pub fn is_loading(&self) -> bool {
         self.nav.is_some()
+            || self.preflight.is_some()
+            || self.saves.blocked()
             || self.picker_job.is_some()
             || self.batch.as_ref().is_some_and(|b| b.pending)
     }
@@ -498,8 +579,12 @@ impl Ui {
             .as_ref()
             .map(|j| j.control.snapshot())
             .or_else(|| self.nav.as_ref().map(|n| n.control.snapshot()))
+            .or_else(|| self.preflight.as_ref().map(|p| p.control.snapshot()))
     }
     pub fn editor(&mut self) -> Option<&mut Editor> {
+        if self.saves.blocked() {
+            return None;
+        }
         if self.menu.is_some() {
             return None;
         }
@@ -515,6 +600,9 @@ impl Ui {
     pub fn focus_lost(&mut self) {
         self.capture = None;
         self.last_click = None;
+        // An open menu belongs to the window that lost the focus. Keeping it
+        // on screen would leave a stale overlay above the next window.
+        self.close_menu();
         self.conceal();
     }
     pub(crate) fn conceal(&mut self) {
@@ -531,16 +619,6 @@ impl Ui {
     }
     pub fn push(&mut self, mut d: Dialog) {
         self.conceal();
-        if !matches!(
-            d.sheet,
-            Sheet::Directory { .. }
-                | Sheet::Preview
-                | Sheet::Delete { .. }
-                | Sheet::Tasks
-                | Sheet::History
-        ) {
-            d.wrap_lines(self.terminal);
-        }
         self.capture = None;
         self.last_click = None;
         self.serial += 1;
@@ -574,12 +652,20 @@ impl Ui {
         self.push(d)
     }
     pub fn fail(&mut self, e: Error) {
-        self.message = e.to_string();
+        let lang = self.language();
+        self.message = lang.diagnostic(&e);
         if let Some(d) = self.dialogs.last_mut() {
-            d.error = self.message.clone();
+            d.set_problem(lang, Message::error(e));
+            if matches!(d.sheet, Sheet::Extract { .. } | Sheet::Open) && d.get("path").is_empty() {
+                d.invalid_field = Some("path");
+            } else if matches!(d.sheet, Sheet::Repair(_)) && d.get("output").trim().is_empty() {
+                d.invalid_field = Some("output");
+            }
             self.dirty = true
         } else {
-            self.tell("操作未完成", vec![self.message.clone()])
+            let mut d = Dialog::named(Sheet::Message, "task.failed_action", &[Button::Ok]);
+            d.message(Message::error(e));
+            self.push(d);
         }
     }
     pub fn current_dir(&self) -> PathBuf {
@@ -608,6 +694,8 @@ impl Ui {
 }
 impl Drop for Ui {
     fn drop(&mut self) {
+        self.stop_preflight();
+        self.reset_rar();
         self.stats.stop();
         self.stop_picker();
         self.stop_batch();
@@ -628,7 +716,7 @@ impl Drop for Ui {
                 c.finish(Phase::Cancelled);
             }
         }
-        for handle in self.readers.drain(..) {
+        for handle in self.readers.drain() {
             let _ = handle.join();
         }
         if let Some(j) = self.job.take() {

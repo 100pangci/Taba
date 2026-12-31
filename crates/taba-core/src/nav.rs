@@ -10,18 +10,25 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize)]
 pub struct Place {
     pub source: PathBuf,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
     pub base: String,
 }
 impl Place {
     pub fn disk(path: impl Into<PathBuf>) -> Self {
         Self {
             source: path.into(),
+            chain: Vec::new(),
             base: String::new(),
         }
     }
     pub fn address(&self, archive: bool) -> String {
         let mut s = self.source.display().to_string();
         if archive {
+            for part in &self.chain {
+                s.push_str(" » \\");
+                s.push_str(&part.replace('/', "\\"));
+            }
             s.push_str(" » \\");
             s.push_str(&self.base.replace('/', "\\"));
         }
@@ -30,17 +37,28 @@ impl Place {
     pub fn parse(s: &str, dir: &Path) -> Result<Self> {
         let s = s.trim_matches('"');
         if s.is_empty() {
-            return Err(Error::invalid("请填写目录或压缩包位置"));
+            return Err(Error::option("nav.location"));
         }
         // The visible separator is followed by a slash. A plain » inside a
         // valid disk name is not an instruction to change archive roots.
-        let (path, internal) = s
-            .split_once(" » \\")
-            .or_else(|| s.split_once(" » /"))
-            .unwrap_or((s, ""));
-        let internal = internal.trim_matches(['\\', '/']);
+        let separators = s.replace(" » /", " » \\");
+        let mut components = separators.split(" » \\");
+        let path = components.next().unwrap_or_default();
+        if path.is_empty() {
+            return Err(Error::option("nav.location"));
+        }
+        let mut parts = components.take(MAX_LAYERS + 1).collect::<Vec<_>>();
+        if parts.len() > MAX_LAYERS {
+            return Err(Error::msg(Code::Limit, "nested.depth"));
+        }
+        let internal = parts.pop().unwrap_or_default().trim_matches(['\\', '/']);
+        let chain = parts
+            .into_iter()
+            .map(relative)
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             source: normal(&dir.join(path))?,
+            chain,
             base: if internal.is_empty() {
                 String::new()
             } else {
@@ -69,12 +87,15 @@ pub const COLUMNS: [Column; 6] = [
 ];
 impl Column {
     pub fn name(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Name => "名称",
-            Self::Size => "大小",
-            Self::Type => "类型",
-            Self::Modified => "修改时间",
-            Self::Packed => "压缩后",
+            Self::Name => "column.name",
+            Self::Size => "column.size",
+            Self::Type => "column.type",
+            Self::Modified => "column.modified",
+            Self::Packed => "column.packed",
             Self::Crc => "CRC",
         }
     }
@@ -122,19 +143,27 @@ impl Row {
     pub fn name(&self) -> &str {
         leaf(&self.id)
     }
+    pub fn archive_candidate(&self) -> bool {
+        !self.dir
+            && !self.link
+            && (self.archive.is_some() || Format::executable_hint(Path::new(&self.id)))
+    }
     pub fn kind(&self) -> String {
+        self.kind_in(Language::Chinese)
+    }
+    pub fn kind_in(&self, lang: Language) -> String {
         if self.staging {
-            "暂存待核对".into()
+            lang.text("nav.staging").into()
         } else if self.link {
-            "链接".into()
+            lang.text("kind.link").into()
         } else if self.dir {
-            "文件夹".into()
+            lang.text("kind.folder").into()
         } else if let Some(f) = self.archive {
-            format!("{} 压缩包", f.name())
+            lang.format("kind.package", &[("ext", f.name())])
         } else if let Some((_, ext)) = self.name().rsplit_once('.') {
-            format!("{} 文件", ext.to_uppercase())
+            lang.format("kind.extension", &[("ext", &ext.to_uppercase())])
         } else {
-            "文件".into()
+            lang.text("menu.file").into()
         }
     }
     pub fn value(&self, col: Column) -> String {
@@ -148,29 +177,64 @@ impl Row {
         }
     }
 }
+// Only disk catalogs have these. Reuse the directory enumeration's metadata,
+// so opening a menu needn't touch each marked file or allocate any paths.
+#[derive(PartialEq, Eq)]
+struct DiskIdentity {
+    readonly: bool,
+    created: Option<std::time::SystemTime>,
+    #[cfg(target_os = "linux")]
+    unix: (u64, u64, i64, i64),
+}
+impl From<&fs::Metadata> for DiskIdentity {
+    fn from(m: &fs::Metadata) -> Self {
+        Self {
+            readonly: m.permissions().readonly(),
+            created: m.created().ok(),
+            #[cfg(target_os = "linux")]
+            unix: {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+            },
+        }
+    }
+}
 #[derive(Default)]
 pub struct Catalog {
     pub source: PathBuf,
     pub archive: Option<Arc<Archive>>,
     pub rows: Vec<Row>,
-    pub unsafe_reason: Option<String>,
-    pub staging_notice: Option<String>,
+    pub unsafe_reason: Option<Error>,
+    /// Recovered staging trees are inspected internally. Never hand their
+    /// recovery instructions or unidentified payloads to the desktop on Enter.
+    pub private_stage: bool,
+    pub staging_notice: Option<Error>,
     children: HashMap<String, Vec<usize>>,
+    disk_identities: Vec<Option<DiskIdentity>>,
     pub delete_block: Option<&'static str>,
+    pub update_block: Option<&'static str>,
 }
 impl Catalog {
     pub fn read(path: &Path, password: Option<&str>, c: &Control) -> Result<Arc<Self>> {
+        // Linux 目录枚举只使用系统原始路径；不经有损字符串重建路径。
+        // 写入、归档条目及协议仍分别执行原有的路径检查。
+        #[cfg(target_os = "linux")]
+        let path = if path.is_dir() && path.to_str().is_none() {
+            std::path::absolute(path).map_err(|e| Error::io(e, path))?
+        } else {
+            normal(path)?
+        };
+        #[cfg(not(target_os = "linux"))]
         let path = normal(path)?;
         let mut cat = Self {
             source: path.clone(),
             ..Self::default()
         };
         if path.is_dir() {
-            c.stage("读取目录", None)?;
+            c.begin("stage.dir", None)?;
             if Stage::marked(&path) {
-                cat.staging_notice = Some(
-                    "暂存区可能仍在使用。请先查看 Taba 暂存说明.txt，勿直接执行或分享文件。".into(),
-                );
+                cat.private_stage = true;
+                cat.staging_notice = Some(Error::msg(Code::Changed, "nav.notice"));
             }
             for f in fs::read_dir(&path).map_err(|e| Error::io(e, &path))? {
                 c.check()?;
@@ -185,13 +249,26 @@ impl Catalog {
                             .take(64)
                             .map(|b| format!("{b:02x}"))
                             .collect::<String>();
-                        cat.staging_notice = Some(format!(
-                            "已拒绝无法无损表示的文件名（非 UTF-8）：{description}"
+                        cat.staging_notice = Some(Error::localized(
+                            Code::UnsafePath,
+                            "error.invalid_name",
+                            [("name", description)],
                         ));
                         continue;
                     }
                 };
                 let m = f.metadata().ok();
+                // On Windows, directory enumeration can retain an older
+                // last-write time after creating a subdirectory. Compare like
+                // with like at activation. Read only directory attributes here,
+                // on the listing worker, never while opening or painting menus.
+                #[cfg(windows)]
+                let m = if m.as_ref().is_some_and(fs::Metadata::is_dir) {
+                    fs::symlink_metadata(f.path()).ok()
+                } else {
+                    m
+                };
+                cat.disk_identities.push(m.as_ref().map(DiskIdentity::from));
                 let mut r = Row::new(id, m.as_ref().is_some_and(|m| m.is_dir()));
                 if let Some(m) = m {
                     r.modified = modified(&m);
@@ -200,53 +277,119 @@ impl Catalog {
                     if r.dir && !r.link && Stage::marked(&f.path()) {
                         r.staging = true;
                         cat.staging_notice.get_or_insert_with(|| {
-                            format!("暂存待核对  {} · 可能有任务正在使用", r.id)
+                            Error::localized(
+                                Code::Changed,
+                                "error.pending",
+                                [("path", r.id.clone())],
+                            )
                         });
                     }
                 }
                 cat.rows.push(r);
             }
         } else {
-            let a = Arc::new(list(&path, password, c)?);
-            cat.source = a.path.clone();
-            if let Err(e) = check_index(&a, Some(c)) {
-                if matches!(e.code, Code::Limit | Code::Cancelled) {
-                    return Err(e);
-                }
-                cat.unsafe_reason = Some(e.to_string());
-            }
-            let mut budget = IndexBudget::default();
-            let mut known = HashMap::<String, usize>::new();
-            for (n, e) in a.entries.iter().enumerate() {
-                if n % 512 == 0 {
-                    c.check()?
-                }
-                IndexBudget::path_depth(&e.path)?;
-                let mut dir = parent_entry(&e.path);
-                while !dir.is_empty() && !known.contains_key(dir) {
-                    budget.charge(dir.len())?;
-                    known.insert(dir.into(), cat.rows.len());
-                    cat.rows.push(Row::new(dir.into(), true));
-                    dir = parent_entry(dir);
-                }
-                let mut r = Row::new(e.path.clone(), e.dir());
-                r.size = if r.dir { None } else { e.size };
-                r.packed = e.packed_size;
-                r.modified = e.modified;
-                r.crc = e.crc.clone();
-                r.encrypted = e.encrypted;
-                r.link = e.link;
-                if let Some(id) = known.get(&e.path) {
-                    cat.rows[*id] = r
-                } else {
-                    budget.charge(e.path.len())?;
-                    known.insert(e.path.clone(), cat.rows.len());
-                    cat.rows.push(r)
-                }
-            }
-            cat.delete_block = a.delete_reason();
-            cat.archive = Some(a);
+            return Self::from_archive(Arc::new(list(&path, password, c)?), c);
         }
+        cat.finish(c)
+    }
+    pub fn navigate(
+        place: &Place,
+        cached: Option<Arc<Self>>,
+        password: Option<&str>,
+        c: &Control,
+    ) -> Result<Arc<Self>> {
+        if place.chain.len() >= MAX_LAYERS {
+            return Err(Error::msg(Code::Limit, "nested.depth"));
+        }
+        if let Some(cat) = cached.filter(|cat| cat.source == place.source) {
+            if let Some(current) = &cat.archive {
+                current.check_source_with(c)?;
+                let mut common = current.clone();
+                while common.chain.len() > place.chain.len()
+                    || !common
+                        .chain
+                        .iter()
+                        .zip(&place.chain)
+                        .all(|(m, name)| &m.path == name)
+                {
+                    common = common
+                        .parent
+                        .clone()
+                        .ok_or_else(|| Error::option("nav.location"))?;
+                }
+                for name in &place.chain[common.chain.len()..] {
+                    common = Arc::new(common.enter(name, password, c)?);
+                }
+                if Arc::ptr_eq(&common, current) {
+                    return Ok(cat);
+                }
+                return Self::from_archive(common, c);
+            } else if place.chain.is_empty() {
+                return Ok(cat);
+            }
+        }
+        if place.chain.is_empty() {
+            return Self::read(&place.source, password, c);
+        }
+        Self::from_archive(
+            Arc::new(list_chain(&place.source, &place.chain, password, c)?),
+            c,
+        )
+    }
+    pub fn from_archive(a: Arc<Archive>, c: &Control) -> Result<Arc<Self>> {
+        let mut cat = Self {
+            source: a.path.clone(),
+            ..Self::default()
+        };
+        if let Err(e) = check_index(&a, Some(c)) {
+            if matches!(e.code, Code::Limit | Code::Cancelled) {
+                return Err(e);
+            }
+            cat.unsafe_reason = Some(e);
+        }
+        let mut budget = IndexBudget::default();
+        let mut known = HashMap::<String, usize>::new();
+        for (n, e) in a.entries.iter().enumerate() {
+            if n % 512 == 0 {
+                c.check()?
+            }
+            IndexBudget::path_depth(&e.path)?;
+            let mut dir = parent_entry(&e.path);
+            while !dir.is_empty() && !known.contains_key(dir) {
+                budget.charge(dir.len())?;
+                known.insert(dir.into(), cat.rows.len());
+                cat.rows.push(Row::new(dir.into(), true));
+                dir = parent_entry(dir);
+            }
+            let mut r = Row::new(e.path.clone(), e.dir());
+            r.size = if r.dir { None } else { e.size };
+            r.packed = e.packed_size;
+            r.modified = e.modified;
+            r.crc = e.crc.clone();
+            r.encrypted = e.encrypted;
+            r.link = e.link;
+            if let Some(id) = known.get(&e.path) {
+                cat.rows[*id] = r
+            } else {
+                budget.charge(e.path.len())?;
+                known.insert(e.path.clone(), cat.rows.len());
+                cat.rows.push(r)
+            }
+        }
+        cat.delete_block = a.delete_block();
+        cat.update_block = a.update_block();
+        if cat.unsafe_reason.is_none()
+            && (cat.update_block.is_none() || cat.delete_block.is_none())
+            && let Some(reason) = a.catalog_restriction(c)?
+        {
+            cat.update_block.get_or_insert(reason);
+            cat.delete_block.get_or_insert(reason);
+        }
+        cat.archive = Some(a);
+        cat.finish(c)
+    }
+    fn finish(mut self, c: &Control) -> Result<Arc<Self>> {
+        let cat = &mut self;
         for (idx, r) in cat.rows.iter().enumerate() {
             if idx.is_multiple_of(512) {
                 c.check()?;
@@ -260,7 +403,7 @@ impl Catalog {
             }
         }
         cat.children.entry(String::new()).or_default();
-        Ok(Arc::new(cat))
+        Ok(Arc::new(self))
     }
     /// Only refresh and history may fall back. A freshly typed path must
     /// still report a missing component instead of silently changing scope.
@@ -304,11 +447,96 @@ impl From<Place> for Location {
         }
     }
 }
+/// A cheap immutable reference to the listing and the exact set of rows
+/// selected at dispatch. No filesystem operation or per-row copy on capture.
+#[derive(Clone)]
+pub struct SourceSnapshot {
+    catalog: Arc<Catalog>,
+    selection: SourceRows,
+}
+
+#[derive(Clone)]
+enum SourceRows {
+    Archive,
+    Row(usize),
+    Marked(Arc<Vec<usize>>, Arc<HashSet<String>>),
+}
+
+impl SourceSnapshot {
+    pub fn verify(&self, control: &Control) -> Result<()> {
+        self.visit(control, |_, _| {})
+    }
+
+    pub fn paths(&self, control: &Control) -> Result<(Vec<PathBuf>, bool)> {
+        let mut paths = vec![];
+        let mut directories = false;
+        self.visit(control, |path, dir| {
+            directories |= dir;
+            paths.push(path);
+        })?;
+        Ok((paths, directories))
+    }
+
+    fn visit(&self, c: &Control, mut found: impl FnMut(PathBuf, bool)) -> Result<()> {
+        let cat = &self.catalog;
+        c.check()?;
+        if let Some(a) = &cat.archive {
+            return a.check_source_with(c);
+        }
+        let total = match &self.selection {
+            SourceRows::Marked(_, set) => set.len(),
+            SourceRows::Row(_) => 1,
+            SourceRows::Archive => return Err(Error::option("error.source")),
+        };
+        c.begin("source.stage", Some(total as u64))?;
+        let mut done = 0;
+        let mut check = |index: usize| -> Result<()> {
+            c.check()?;
+            let row = &cat.rows[index];
+            let path = cat.source.join(&row.id);
+            let changed = || Error::msg(Code::Changed, "error.menu_source").at(&path);
+            let now = fs::symlink_metadata(&path).map_err(|_| changed())?;
+            if reparse(&now)
+                || !(now.is_dir() && row.dir || now.is_file() && row.size == Some(now.len()))
+                || modified(&now) != row.modified
+                || cat.disk_identities.get(index).and_then(Option::as_ref)
+                    != Some(&DiskIdentity::from(&now))
+            {
+                return Err(changed());
+            }
+            found(path, row.dir);
+            done += 1;
+            if done % 128 == 0 || done == total {
+                c.update(|p| p.done = done as u64)?;
+            }
+            Ok(())
+        };
+        match &self.selection {
+            SourceRows::Row(index) => check(*index)?,
+            SourceRows::Marked(order, set) => {
+                for (i, &index) in order.iter().enumerate() {
+                    if i % 256 == 0 {
+                        c.check()?;
+                    }
+                    if set.contains(&cat.rows[index].id) {
+                        check(index)?;
+                    }
+                }
+            }
+            SourceRows::Archive => unreachable!(),
+        }
+        if done != total {
+            return Err(Error::msg(Code::Changed, "error.menu_source"));
+        }
+        c.check()
+    }
+}
+
 #[derive(Default)]
 pub struct View {
     pub location: Location,
     pub catalog: Arc<Catalog>,
-    pub order: Vec<usize>,
+    pub order: Arc<Vec<usize>>,
     pub sort: Sort,
     pub files: usize,
     pub dirs: usize,
@@ -319,15 +547,20 @@ pub struct View {
 impl View {
     pub fn read(cat: Arc<Catalog>, mut loc: Location, sort: Sort, c: &Control) -> Result<Self> {
         loc.place.source = cat.source.clone();
+        loc.place.chain = cat
+            .archive
+            .as_ref()
+            .map(|a| a.chain.iter().map(|m| m.path.clone()).collect())
+            .unwrap_or_default();
         let dir = &loc.place.base;
         let children = cat
             .children
             .get(dir)
-            .ok_or_else(|| Error::new(Code::MissingEntry, "包内目录不存在").at(dir))?;
+            .ok_or_else(|| Error::msg(Code::MissingEntry, "nav.absent").at(dir))?;
         let mut order = Vec::new();
         if let Some(f) = &loc.filter {
             let q = f.query.to_lowercase();
-            c.stage("查找名称", Some(cat.rows.len() as u64))?;
+            c.begin("form.find", Some(cat.rows.len() as u64))?;
             for (i, r) in cat.rows.iter().enumerate() {
                 if i % 256 == 0 {
                     c.update(|p| p.done = i as u64)?
@@ -344,7 +577,7 @@ impl View {
         } else {
             order.clone_from(children);
         }
-        c.stage("排列列表", None)?;
+        c.begin("stage.sort", None)?;
         order.sort_unstable_by(|&i, &j| {
             let a = &cat.rows[i];
             let b = &cat.rows[j];
@@ -387,7 +620,7 @@ impl View {
             catalog: cat,
             sort,
             files: order.len() - dirs,
-            order,
+            order: Arc::new(order),
             dirs,
             bytes,
             unknown_sizes,
@@ -417,11 +650,12 @@ impl View {
 #[derive(Default, Clone)]
 pub struct Position {
     pub cursor: usize,
-    pub marked: HashSet<String>,
+    pub marked: Arc<HashSet<String>>,
     pub anchor: Option<String>,
     pub top: usize,
     current: Option<String>,
     marked_bytes: Option<u64>,
+    batch_eligible: bool,
     anchor_pinned: bool,
 }
 #[derive(Default)]
@@ -429,6 +663,7 @@ pub struct Browser {
     pub view: View,
     pub pos: Position,
     memory: HashMap<Location, Position>,
+    sorts: HashMap<(PathBuf, Vec<String>), Sort>,
     pub back: Vec<Location>,
     recent: Vec<(Place, bool)>,
     pub forward: Vec<Location>,
@@ -443,6 +678,24 @@ pub enum Travel {
     Refresh,
 }
 impl Browser {
+    pub fn snapshot(&self, cursor_only: bool) -> Option<SourceSnapshot> {
+        let selection = if self.archive().is_some() {
+            SourceRows::Archive
+        } else if cursor_only || self.pos.marked.len() <= 1 {
+            let pos = if !cursor_only && let Some(id) = self.pos.marked.iter().next() {
+                self.view.pos(id)?
+            } else {
+                self.pos.cursor
+            };
+            SourceRows::Row(*self.view.order.get(pos.checked_sub(1)?)?)
+        } else {
+            SourceRows::Marked(self.view.order.clone(), self.pos.marked.clone())
+        };
+        Some(SourceSnapshot {
+            catalog: self.view.catalog.clone(),
+            selection,
+        })
+    }
     pub fn place(&self) -> &Place {
         &self.view.location.place
     }
@@ -477,7 +730,7 @@ impl Browser {
                 .at(self.view.pos(self.pos.marked.iter().next()?)?)?,
             _ => return None,
         };
-        (row.archive.is_some() && !row.link).then_some(row)
+        row.archive_candidate().then_some(row)
     }
     pub fn count(&self) -> usize {
         self.view.order.len()
@@ -491,17 +744,16 @@ impl Browser {
         if self.view.location.filter.is_some() {
             return Some((self.place().clone().into(), None));
         }
-        let Place { source, base } = self.place();
-        if !base.is_empty() {
-            Some((
-                Place {
-                    source: source.clone(),
-                    base: parent_entry(base).into(),
-                }
-                .into(),
-                Some(base.clone()),
-            ))
+        let mut destination = self.place().clone();
+        if !destination.base.is_empty() {
+            let base = std::mem::take(&mut destination.base);
+            destination.base = parent_entry(&base).into();
+            Some((destination.into(), Some(base)))
+        } else if let Some(inner) = destination.chain.pop() {
+            destination.base = parent_entry(&inner).into();
+            Some((destination.into(), Some(inner)))
         } else {
+            let source = &destination.source;
             Some((
                 Place::disk(source.parent()?).into(),
                 source
@@ -511,11 +763,36 @@ impl Browser {
             ))
         }
     }
+    pub fn sort_for(&self, place: &Place, fallback: Sort) -> Sort {
+        if place.source == self.place().source && place.chain == self.place().chain {
+            return fallback;
+        }
+        self.sorts
+            .get(&(place.source.clone(), place.chain.clone()))
+            .copied()
+            .unwrap_or(fallback)
+    }
+    pub fn install_decoded(&mut self, view: View) {
+        self.install(view, Travel::Refresh, None);
+        self.pos = Position {
+            cursor: usize::from(self.count() > 0),
+            ..Default::default()
+        };
+        self.memory
+            .retain(|loc, _| loc.place.source != self.view.location.place.source);
+        self.selection_revision += 1;
+    }
     pub fn install(&mut self, view: View, travel: Travel, locate: Option<String>) {
         let old = self.view.location.clone();
         let changed = view.location != old;
         self.pos.current = self.row().map(|r| r.id.clone());
         if !old.place.source.as_os_str().is_empty() {
+            if self.archive().is_some() {
+                self.sorts.insert(
+                    (old.place.source.clone(), old.place.chain.clone()),
+                    self.view.sort,
+                );
+            }
             if old.place != view.location.place {
                 let in_archive = self.archive().is_some();
                 self.recent.retain(|(p, _)| p != &old.place);
@@ -546,7 +823,9 @@ impl Browser {
             // The new catalog decides which locations still exist. A single
             // deleted item may remove any number of synthesized parents.
             let valid = |p: &Place| {
-                p.source != view.catalog.source || view.catalog.children.contains_key(&p.base)
+                p.source != view.catalog.source
+                    || p.chain != view.location.place.chain
+                    || view.catalog.children.contains_key(&p.base)
             };
             self.memory.retain(|loc, _| valid(&loc.place));
             self.recent.retain(|(p, _)| valid(p));
@@ -571,9 +850,7 @@ impl Browser {
             .unwrap_or(self.pos.cursor.min(self.count()));
         self.pos.top = self.pos.top.min(self.count());
         if !self.pos.marked.is_empty() {
-            self.pos
-                .marked
-                .retain(|k| self.view.positions.contains_key(k));
+            Arc::make_mut(&mut self.pos.marked).retain(|k| self.view.positions.contains_key(k));
             self.recount();
         }
         if self
@@ -589,6 +866,17 @@ impl Browser {
     }
     fn recount(&mut self) {
         self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.pos.batch_eligible = self.archive().is_none()
+            && self.pos.marked.iter().all(|id| {
+                self.view
+                    .pos(id)
+                    .and_then(|pos| self.view.at(pos))
+                    .is_some_and(|row| {
+                        !row.link
+                            && !row.staging
+                            && (row.dir || (row.archive_candidate() && self.pos.marked.len() > 1))
+                    })
+            });
         self.pos.marked_bytes = self.pos.marked.iter().try_fold(0u64, |total, id| {
             let row = self.view.at(self.view.pos(id)?)?;
             if row.link {
@@ -596,6 +884,17 @@ impl Browser {
             }
             total.checked_add(row.size?)
         });
+    }
+    /// Eligibility is a property of the selection, not of individual paints.
+    pub fn disk_batch_count(&self) -> Option<usize> {
+        if self.archive().is_some() {
+            return None;
+        }
+        if self.pos.marked.is_empty() {
+            let row = self.row()?;
+            return (row.dir && !row.link && !row.staging).then_some(1);
+        }
+        self.pos.batch_eligible.then_some(self.pos.marked.len())
     }
     pub fn marked_bytes(&self) -> Option<u64> {
         if self.pos.marked.is_empty() {
@@ -644,7 +943,7 @@ impl Browser {
     }
     pub fn clear_marks(&mut self) {
         self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.pos.marked.clear();
+        self.pos.marked = Arc::default();
         self.pos.anchor = None;
         self.pos.anchor_pinned = false;
         self.pos.marked_bytes = Some(0);
@@ -657,7 +956,7 @@ impl Browser {
         if let Some(start) = self.pos.anchor.as_ref().and_then(|id| self.view.pos(id)) {
             for i in start.min(self.pos.cursor)..=start.max(self.pos.cursor) {
                 if let Some(r) = self.view.at(i) {
-                    self.pos.marked.insert(r.id.clone());
+                    Arc::make_mut(&mut self.pos.marked).insert(r.id.clone());
                 }
             }
             self.recount();
@@ -665,8 +964,8 @@ impl Browser {
     }
     pub fn toggle(&mut self, pos: usize) {
         if let Some(r) = self.view.at(pos) {
-            if !self.pos.marked.remove(&r.id) {
-                self.pos.marked.insert(r.id.clone());
+            if !Arc::make_mut(&mut self.pos.marked).remove(&r.id) {
+                Arc::make_mut(&mut self.pos.marked).insert(r.id.clone());
             }
             if !self.pos.anchor_pinned {
                 self.pos.anchor = Some(r.id.clone())
@@ -682,7 +981,8 @@ impl Browser {
             .map(|&i| &self.view.catalog.rows[i].id)
             .filter(|s| !invert || !self.pos.marked.contains(*s))
             .cloned()
-            .collect();
+            .collect::<HashSet<_>>()
+            .into();
         self.recount();
     }
     pub fn current_ids(&self, fallback: bool) -> Vec<String> {
@@ -731,9 +1031,10 @@ impl Browser {
             }
             Scope::Folder => return Ok(s),
             Scope::Archive => return Ok(Selection::all()),
+            Scope::Resolve(_) => return Err(Error::option("extract.policy_scope")),
         };
         if s.entries.is_empty() {
-            return Err(Error::invalid("此范围没有可操作条目"));
+            return Err(Error::option("hint.range"));
         }
         Ok(s)
     }
@@ -742,11 +1043,18 @@ impl Browser {
     pub fn extraction_scope(&self, scope: Scope) -> Result<ExtractionScope> {
         let archive = self
             .archive()
-            .ok_or_else(|| Error::invalid("请选择压缩包"))?;
-        if let Some(reason) = &self.view.catalog.unsafe_reason {
-            return Err(Error::new(Code::UnsafePath, reason.clone()));
-        }
+            .ok_or_else(|| Error::option("error.archive"))?;
         let selection = self.selection(scope)?;
+        if let Some(reason) = &self.view.catalog.unsafe_reason {
+            if selection.entries.is_empty() {
+                return Err(reason.clone());
+            }
+            return Ok(ExtractionScope {
+                scope,
+                selection: Arc::new(selection),
+                summary: None,
+            });
+        }
         let complete = selection.base.is_empty()
             && (selection.entries.is_empty()
                 || (self.view.location.filter.is_none()
@@ -789,10 +1097,13 @@ impl ExtractionScope {
         }
     }
     pub fn label(&self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(&self) -> &'static str {
         if self.scope == Scope::Folder && !self.selection.entries.is_empty() {
-            "全部可见结果"
+            "form.results"
         } else {
-            self.scope.name()
+            self.scope.label_id()
         }
     }
 }
@@ -802,14 +1113,19 @@ pub enum Scope {
     Current,
     Folder,
     Archive,
+    Resolve(MemberPolicy),
 }
 impl Scope {
     pub fn name(self) -> &'static str {
+        crate::Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::Selected => "已选条目",
-            Self::Current => "仅当前项",
-            Self::Folder => "当前目录全部",
-            Self::Archive => "整包",
+            Self::Selected => "form.selected",
+            Self::Current => "form.current",
+            Self::Folder => "form.folder",
+            Self::Archive => "form.archive",
+            Self::Resolve(policy) => policy.label(),
         }
     }
 }

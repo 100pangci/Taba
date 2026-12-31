@@ -29,7 +29,7 @@ pub fn reparse(m: &Metadata) -> bool {
 /// removes trailing spaces and dots during absolute path resolution.
 pub fn normal(p: &Path) -> Result<PathBuf> {
     if p.as_os_str().is_empty() {
-        return Err(Error::invalid("路径不能为空"));
+        return Err(Error::option("paths.empty"));
     }
     #[cfg(windows)]
     for part in p.components() {
@@ -47,7 +47,7 @@ pub fn normal(p: &Path) -> Result<PathBuf> {
     }
     let p = std::path::absolute(p).map_err(|e| Error::io(e, p))?;
     if p.to_str().is_none() {
-        return Err(Error::new(Code::UnsafePath, "不支持无效 Unicode 路径").at(p));
+        return Err(Error::msg(Code::UnsafePath, "paths.unicode").at(p));
     }
     Ok(p)
 }
@@ -81,13 +81,13 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
     }
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     if !stem.to_lowercase().ends_with(".7z") {
-        return Err(Error::new(Code::Unsupported, "只支持 7z 数字分卷").at(path));
+        return Err(Error::msg(Code::Unsupported, "paths.numeric").at(path));
     }
     let mut max = 0;
     let mut indexed = std::collections::BTreeMap::new();
     let parent = path
         .parent()
-        .ok_or_else(|| Error::invalid("请给出完整的分卷位置"))?;
+        .ok_or_else(|| Error::option("paths.location"))?;
     for (n, f) in fs::read_dir(parent)
         .map_err(|e| Error::io(e, parent))?
         .enumerate()
@@ -104,10 +104,10 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         }
         let i = n.parse::<u32>().unwrap_or(u32::MAX);
         if i == 0 || i > 4096 || format!("{i:03}") != n {
-            return Err(Error::new(Code::Ambiguous, "分卷编号无效或超出 4096 卷限制").at(path));
+            return Err(Error::msg(Code::Ambiguous, "paths.number").at(path));
         }
         if indexed.insert(i, parent.join(name)).is_some() {
-            return Err(Error::new(Code::Ambiguous, "数字分卷编号重复").at(path));
+            return Err(Error::msg(Code::Ambiguous, "paths.duplicate").at(path));
         }
         max = max.max(i);
     }
@@ -116,12 +116,12 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
     for i in 1..=max.max(1) {
         c.check()?;
         let name = indexed.remove(&i).ok_or_else(|| {
-            Error::new(Code::MissingVolume, "缺少数字分卷")
+            Error::msg(Code::MissingVolume, "paths.missing")
                 .at(path.with_extension(format!("{i:03}")))
         })?;
         let m = fs::symlink_metadata(&name).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                Error::new(Code::MissingVolume, "缺少分卷，请将整组分卷放在同一目录").at(&name)
+                Error::msg(Code::MissingVolume, "paths.group").at(&name)
             } else {
                 Error::io(e, &name)
             }
@@ -131,7 +131,7 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
         }
         bytes = bytes
             .checked_add(m.len())
-            .ok_or_else(|| Error::new(Code::Limit, "分卷组过大"))?;
+            .ok_or_else(|| Error::msg(Code::Limit, "paths.large"))?;
         files.push(name);
     }
     let mut start = [0u8; 32];
@@ -144,19 +144,17 @@ pub(crate) fn volumes(path: &Path, c: &Control) -> Result<Vec<PathBuf>> {
             .saturating_add(u64::from_le_bytes(start[12..20].try_into().unwrap()))
             .saturating_add(u64::from_le_bytes(start[20..28].try_into().unwrap()));
         if want > bytes {
-            return Err(
-                Error::new(Code::MissingVolume, "分卷数据不完整，请检查末卷或后续卷")
-                    .at(path.with_extension(format!("{:03}", max + 1))),
-            );
+            return Err(Error::msg(Code::MissingVolume, "paths.incomplete")
+                .at(path.with_extension(format!("{:03}", max + 1))));
         }
         if want != bytes {
-            return Err(Error::new(Code::Corrupt, "分卷总大小与包头不符，请检查多余的卷").at(path));
+            return Err(Error::msg(Code::Corrupt, "paths.total").at(path));
         }
     }
     Ok(files)
 }
 fn unsafe_name(p: impl AsRef<Path>) -> Error {
-    Error::new(Code::UnsafePath, "路径不安全，含链接、保留名称或越界分量").at(p)
+    Error::msg(Code::UnsafePath, "paths.unsafe").at(p)
 }
 pub fn validate_component(part: &str) -> Result<()> {
     let upper = part
@@ -216,7 +214,7 @@ pub fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or("")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
     pub size: u64,
     pub modified: Option<u64>,
@@ -253,7 +251,7 @@ pub(crate) fn file_identity(file: &File, path: &Path) -> Result<u128> {
 }
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn file_identity(_file: &File, path: &Path) -> Result<u128> {
-    Err(Error::new(Code::Unsupported, "此系统尚未支持安全提交").at(path))
+    Err(Error::msg(Code::Unsupported, "paths.platform").at(path))
 }
 pub fn stamp(path: &Path) -> Result<Stamp> {
     stamped_metadata(path).map(|(_, s)| s)
@@ -351,7 +349,7 @@ impl DirGuard {
                     fs::create_dir(ancestor).map_err(|e| Error::io(e, ancestor))?;
                     guard.created_leaf = ancestor == dir;
                 }
-                None => return Err(Error::new(Code::NotFound, "目录不存在").at(ancestor)),
+                None => return Err(Error::msg(Code::NotFound, "paths.folder").at(ancestor)),
                 _ => (),
             }
             #[cfg(windows)]
@@ -383,14 +381,15 @@ pub(crate) fn nearest(path: &Path) -> Result<PathBuf> {
             return Ok(p.to_owned());
         }
     }
-    Err(Error::new(Code::NotFound, "找不到目标所在的文件系统").at(path))
+    Err(Error::msg(Code::NotFound, "paths.filesystem").at(path))
 }
 pub(crate) fn check_space(dir: &Path, need: u64) -> Result<()> {
     let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
     if free < need {
-        return Err(Error::new(
+        return Err(Error::localized(
             Code::Space,
-            format!("空间不足，至少需要 {}，可用 {}", size(need), size(free)),
+            "error.space",
+            [("need", size(need)), ("free", size(free))],
         )
         .at(dir));
     }
@@ -444,6 +443,105 @@ pub fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Open a regular file without following links or waiting on a FIFO.
+/// Compare the identity on the actual read handle to the caller's snapshot.
+pub fn open_snapshot(path: &Path, before: &Stamp) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    let file = linux::open(path, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| Error::io(e, path))?
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file()
+        || file_identity(&file, path)? != before.id
+        || stamp(path)? != *before
+    {
+        return Err(Error::msg(Code::Changed, "engine.changed").at(path));
+    }
+    Ok(file)
+}
+
+/// Hash the selected version through a single checked handle. Before
+/// replacement the same digest is checked on the displaced original.
+pub(crate) fn source_digest(path: &Path, expected: &Stamp, c: &Control) -> Result<[u8; 32]> {
+    let file = open_snapshot(path, expected)?;
+    let digest = crate::extract::hash_open(&file, c)?;
+    if stamp(path)? != *expected {
+        return Err(Error::msg(Code::Changed, "engine.changed").at(path));
+    }
+    Ok(digest)
+}
+
+/// Serialize a read/merge/publish cycle between cooperating windows. A
+/// separate inode stays locked across replacement. Do not unlink it at
+/// unlock or another writer could acquire a different lock on the same name.
+pub fn lock_sidecar(path: &Path, c: &Control) -> Result<File> {
+    let path = normal(path)?;
+    let dir = path.parent().ok_or_else(|| unsafe_name(&path))?;
+    let _guard = DirGuard::take(dir, true).or_else(|e| {
+        if e.code == Code::Conflict {
+            DirGuard::take(dir, false)
+        } else {
+            Err(e)
+        }
+    })?;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock = PathBuf::from(name);
+    #[cfg(target_os = "linux")]
+    let file = linux::child(
+        _guard.leaf(),
+        lock.file_name().unwrap(),
+        &lock,
+        libc::O_RDWR | libc::O_CREAT | libc::O_NONBLOCK,
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let file = {
+        let mut o = File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        o.read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .map_err(|e| Error::io(e, &lock))?
+    };
+    if !file.metadata()?.is_file() {
+        return Err(unsafe_name(&lock));
+    }
+    let start = std::time::Instant::now();
+    loop {
+        c.check()?;
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(Error::msg(Code::Conflict, "settings.wait"));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(e, &lock)),
+        }
+    }
+    if stamp(&lock)?.id != file_identity(&file, &lock)? {
+        return Err(Error::conflict(&lock));
+    }
+    Ok(file)
+}
+
 /// Persist a portable sidecar. The caller sampled the previous version before
 /// merging its changes. The same commit rules apply as for extracted files.
 pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result<()> {
@@ -451,7 +549,7 @@ pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result
     let target = normal(path)?;
     let parent = target
         .parent()
-        .ok_or_else(|| Error::invalid("保存位置缺少父目录"))?;
+        .ok_or_else(|| Error::option("paths.parent"))?;
     let _guard = DirGuard::take(parent, false)?;
     Stage::scratch(parent, |tmp| {
         let new = tmp.path().join("new");
@@ -462,12 +560,66 @@ pub fn save_sidecar(path: &Path, before: Option<&Stamp>, bytes: &[u8]) -> Result
         drop(f);
         if let Some(before) = before {
             let saved = tmp.path().join("original");
-            tmp.swap(&new, &target, before, &saved)?;
+            let digest = source_digest(&target, before, &Control::default()).map_err(|e| {
+                if e.code == Code::Changed {
+                    Error::conflict(&target)
+                } else {
+                    e
+                }
+            })?;
+            tmp.swap(&new, &target, before, &saved, Prior::File(digest))?;
         } else {
             tmp.publish(&new, &target)?;
         }
         Ok(())
     })
+}
+
+/// Protect the last link to a file before discarding an edit, transfer or
+/// displaced archive. An advisory flock alone cannot detect an open writer.
+#[cfg(target_os = "linux")]
+pub(crate) struct FileLease(fs::File, i32);
+
+#[cfg(target_os = "linux")]
+impl FileLease {
+    pub(crate) fn idle(path: &Path, expected: &Stamp) -> Result<Self> {
+        Self::take(path, expected, libc::F_WRLCK)
+    }
+    pub(crate) fn readers_only(path: &Path, expected: &Stamp) -> Result<Self> {
+        Self::take(path, expected, libc::F_RDLCK)
+    }
+    fn take(path: &Path, expected: &Stamp, kind: i32) -> Result<Self> {
+        use std::os::fd::AsRawFd;
+        let file = open_snapshot(path, expected)?;
+        let fd = file.as_raw_fd();
+        // Use a normally ignored notification on this single descriptor.
+        // Never modify process-wide signal handlers. Check lease breaks via
+        // F_GETLEASE instead. A writable open descriptor prevents acquisition.
+        // SAFETY: both commands take an integer argument and fd is live.
+        if unsafe {
+            libc::fcntl(fd, linux_raw_sys::general::F_SETSIG as i32, libc::SIGURG) != 0
+                || libc::fcntl(fd, libc::F_SETLEASE, kind) != 0
+        } {
+            return Err(Error::msg(Code::Conflict, "edit.writer"));
+        }
+        Ok(Self(file, kind))
+    }
+    pub(crate) fn check(&self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: F_GETLEASE has no argument and the wrapper owns this fd.
+        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) } != self.1 {
+            return Err(Error::msg(Code::Conflict, "edit.writer"));
+        }
+        Ok(())
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for FileLease {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: remove the lease while we still own its descriptor.
+        unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+    }
 }
 
 // 所有目录逐层以 O_NOFOLLOW 打开。创建、提交与清理只使用目录描述符和单个文件名。
@@ -526,7 +678,7 @@ pub(crate) mod linux {
         pub(crate) fn verify(&self, path: &Path) -> Result<()> {
             let current = guard(path, false)?;
             if file_identity(current.leaf(), path)? != file_identity(self.leaf(), path)? {
-                return Err(Error::new(Code::Changed, "目录身份已发生改变").at(path));
+                return Err(Error::msg(Code::Changed, "paths.identity").at(path));
             }
             Ok(())
         }
@@ -607,20 +759,54 @@ pub(crate) mod linux {
         }
         Ok(())
     }
+    pub(crate) fn publish_tree(
+        from: &Path,
+        to: &Path,
+        tree: &DirGuard,
+        expected: &DirGuard,
+    ) -> Result<()> {
+        let source = parent(from)?;
+        let dest = parent(to)?;
+        let parent_path = to.parent().ok_or_else(|| unsafe_name(to))?;
+        tree.verify(from)?;
+        expected.verify(parent_path)?;
+        if file_identity(dest.leaf(), to)? != file_identity(expected.leaf(), to)? {
+            return Err(Error::msg(Code::Changed, "paths.delivery").at(to));
+        }
+        let durable = child(
+            dest.leaf(),
+            OsStr::new("."),
+            to,
+            libc::O_DIRECTORY | libc::O_RDONLY,
+        )?;
+        let actual = child(
+            source.leaf(),
+            leaf(from)?,
+            from,
+            libc::O_PATH | libc::O_DIRECTORY,
+        )?;
+        if file_identity(&actual, from)? != file_identity(tree.leaf(), from)? {
+            return Err(Error::msg(Code::Changed, "paths.identity").at(from));
+        }
+        move_at(&source, from, &dest, to, libc::RENAME_NOREPLACE)?;
+        durable.sync_all()?;
+        tree.verify(to)?;
+        expected.verify(parent_path)
+    }
     pub(crate) fn publish(
         from: &Path,
         to: &Path,
         verified: &File,
-        before: Option<(&Stamp, &Path)>,
+        before: Option<Swap<'_>>,
         expected: Option<&DirGuard>,
-    ) -> Result<()> {
+    ) -> Result<Option<Stamp>> {
         use std::os::unix::fs::MetadataExt;
         let a = parent(from)?;
         let b = parent(to)?;
         if let Some(guard) = expected
             && file_identity(guard.leaf(), to)? != file_identity(b.leaf(), to)?
         {
-            return Err(Error::new(Code::Changed, "交付目录被替换").at(to));
+            return Err(Error::msg(Code::Changed, "paths.delivery").at(to));
         }
         let origin = child(
             a.leaf(),
@@ -646,33 +832,173 @@ pub(crate) mod linux {
         }
         origin.sync_all()?;
         b.verify(to.parent().ok_or_else(|| unsafe_name(to))?)?;
-        if let Some((expected, saved)) = before {
-            if saved.parent() != from.parent() || stamp(to)? != *expected {
-                return Err(Error::conflict(to));
-            }
-            let old = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
-            if file_identity(&old, to)? != expected.id || old.metadata()?.nlink() != 1 {
-                return Err(Error::conflict(to));
-            }
-            // 原件与新件原子交换，随后核对被移入私有目录的原件。失败时保留两份副本。
-            move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
-            let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
-            if file_identity(&swapped, from)? != expected.id {
-                let now = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
-                if file_identity(&now, to)? == file_identity(&origin, from)? {
-                    move_at(&a, from, &b, to, libc::RENAME_EXCHANGE)?;
-                }
-                return Err(Error::conflict(to));
-            }
-            move_at(&a, from, &a, saved, libc::RENAME_NOREPLACE)?;
-        } else {
-            move_at(&a, from, &b, to, libc::RENAME_NOREPLACE)?;
+        if let Some(old) = before {
+            return old
+                .exchange(&a, from, &b, to, &origin, &target_dir)
+                .map(Some);
         }
+        move_at(&a, from, &b, to, libc::RENAME_NOREPLACE)?;
         target_dir.sync_all()?;
         let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
         if file_identity(&current, to)? != file_identity(&origin, from)? {
             return Err(Error::conflict(to));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub(crate) struct Swap<'a> {
+        pub before: &'a Stamp,
+        pub saved: &'a Path,
+        pub rolled_back: &'a mut Option<Stamp>,
+        pub prior: Prior<'a>,
+        pub lease: &'a File,
+    }
+
+    impl Swap<'_> {
+        // Both renames change ctime. Compare the rest of the version and
+        // inspect the contents using the handle locked before EXCHANGE.
+        fn checked_original(
+            &self,
+            path: &Path,
+            prior: &Metadata,
+            candidate: &File,
+        ) -> Result<Stamp> {
+            use std::os::unix::fs::MetadataExt;
+            let current = stamp(path)?;
+            let mut version = current.clone();
+            version.changed = self.before.changed;
+            let meta = self.lease.metadata()?;
+            if version != *self.before
+                || meta.nlink() != 1
+                || meta.uid() != prior.uid()
+                || meta.gid() != prior.gid()
+                || meta.mode() != prior.mode()
+                || crate::extract::hash_open(self.lease, &Control::default())?
+                    != self.prior.digest()
+                || stamp(path)? != current
+            {
+                return Err(Error::conflict(path));
+            }
+            if matches!(self.prior, Prior::Archive(_)) {
+                update::check_permissions(self.lease, candidate, path)?;
+            }
+            Ok(current)
+        }
+
+        fn exchange(
+            self,
+            a: &DirGuard,
+            from: &Path,
+            b: &DirGuard,
+            to: &Path,
+            origin: &File,
+            target_dir: &File,
+        ) -> Result<Stamp> {
+            use std::os::unix::fs::MetadataExt;
+            let expected = self.before;
+            let prior = self.lease.metadata()?;
+            let staged = stamp(from)?;
+            if self.saved.parent() != from.parent()
+                || stamp(to)? != *expected
+                || file_identity(self.lease, to)? != expected.id
+                || prior.nlink() != 1
+                || file_identity(origin, from)? != staged.id
+            {
+                return Err(Error::conflict(to));
+            }
+            // An existing writer may be idle, with no size, timestamp or
+            // digest change yet. Detect it before making any name visible.
+            // Do not hold a lease on a public name across EXCHANGE: a new
+            // writer should not be stalled by our durability checks.
+            let busy = || Error::msg(Code::Conflict, "paths.writer").at(to);
+            {
+                let probe = FileLease::readers_only(to, expected)
+                    .map_err(|e| if e.code == Code::Conflict { busy() } else { e })?;
+                probe.check().map_err(|_| busy())?;
+            }
+            let destination = to.parent().ok_or_else(|| unsafe_name(to))?;
+            let staging = from.parent().ok_or_else(|| unsafe_name(from))?;
+            let directories = || {
+                b.verify(destination)
+                    .and_then(|_| a.verify(staging))
+                    .map_err(|_| Error::msg(Code::Changed, "paths.delivery").at(destination))
+            };
+            directories()?;
+            move_at(a, from, b, to, libc::RENAME_EXCHANGE)?;
+            let installed = origin.metadata()?;
+            let swapped = child(a.leaf(), leaf(from)?, from, libc::O_PATH)?;
+            let swapped_meta = swapped.metadata()?;
+            let mut displaced = from;
+            let result = (|| {
+                if file_identity(&swapped, from)? != expected.id {
+                    return Err(Error::conflict(to));
+                }
+                move_at(a, from, a, self.saved, libc::RENAME_NOREPLACE)?;
+                displaced = self.saved;
+                target_dir.sync_all()?;
+
+                // Close the race with a writer which opened the original
+                // between the probe and EXCHANGE. This applies to every
+                // displaced file, including extractions and settings.
+                directories()?;
+                let backup = stamp(displaced)?;
+                let readers = FileLease::readers_only(displaced, &backup).map_err(|_| busy())?;
+                let backup = self
+                    .checked_original(displaced, &prior, origin)
+                    .map_err(|e| {
+                        if matches!(e.code, Code::ReadOnly | Code::Conflict) {
+                            Error::conflict(to)
+                        } else {
+                            e.at(to)
+                        }
+                    })?;
+                directories()?;
+                let mut current = stamp(to)?;
+                current.changed = staged.changed;
+                if current != staged {
+                    return Err(Error::conflict(to));
+                }
+                readers.check().map_err(|_| busy())?;
+                Ok(backup)
+            })();
+            if result.is_err() {
+                // Only reverse the exact pair still in the pinned directories.
+                // Do not replace a subsequent writer's file. Leave both copies
+                // for recovery if either name or the candidate has changed.
+                let current = child(b.leaf(), leaf(to)?, to, libc::O_PATH)?;
+                let now = current.metadata()?;
+                let old = child(a.leaf(), leaf(displaced)?, displaced, libc::O_PATH)?.metadata()?;
+                if file_identity(&current, to)? == staged.id
+                    && (now.ctime(), now.ctime_nsec())
+                        == (installed.ctime(), installed.ctime_nsec())
+                    && now.nlink() == 1
+                    && modified(&now) == staged.modified
+                    && now.len() == staged.size
+                    && (old.dev(), old.ino()) == (swapped_meta.dev(), swapped_meta.ino())
+                {
+                    move_at(a, displaced, b, to, libc::RENAME_EXCHANGE)?;
+                    if displaced != from {
+                        move_at(a, displaced, a, from, libc::RENAME_NOREPLACE)?;
+                    }
+                    target_dir.sync_all()?;
+                    // After a parent rename only the descriptors still
+                    // identify our pair. Never rebind retries to a new
+                    // tree installed under the previous absolute name.
+                    directories()?;
+                    if let Ok(returned) = stamp(from)
+                        && returned.id == staged.id
+                    {
+                        *self.rolled_back = Some(returned);
+                        if let Prior::Archive(swap) = self.prior {
+                            // Preserve the original error if proof fails. A
+                            // retry always reopens and rechecks this stamp.
+                            let proof = self.checked_original(to, &prior, origin);
+                            swap.restored.set(proof.ok());
+                        }
+                    }
+                }
+            }
+            result
+        }
     }
 }

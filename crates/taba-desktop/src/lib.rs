@@ -1,20 +1,28 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod dialog;
+mod file_icons;
+mod files;
 mod icons;
 mod paint;
 #[cfg(test)]
 mod tests;
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
-use std::{path::PathBuf, sync::Arc, time::Duration};
-use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, Ui};
+use std::{path::PathBuf, time::Duration};
+use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, ThemeChoice, Ui};
 
 struct Desktop {
     ui: Ui,
     scene: Scene,
     scale: f32,
+    theme: ThemeChoice,
+    hover_row: Option<usize>,
+    ui_font: &'static str,
+    language: taba_classic::Language,
     focus: FocusHandle,
-    icons: Vec<Arc<RenderImage>>,
+    icons: icons::Icons,
+    other_icons: Option<(ThemeChoice, icons::Icons)>,
+    file_icons: file_icons::FileIcons,
+    files: Option<files::Bridge>,
     edit: Option<(u64, usize, Entity<InputState>)>,
     title: String,
     startup: Option<std::time::Instant>,
@@ -22,22 +30,35 @@ struct Desktop {
 }
 impl Desktop {
     fn new(ui: Ui, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        gpui_component::set_locale("zh-CN");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut ui = ui;
         let scene = Scene::build(&mut ui, 1000, 660);
+        let files = files::Bridge::attach(window, &mut ui);
         let mut view = Self {
+            files,
             ui,
             scene,
             scale: window.scale_factor(),
+            theme: ThemeChoice::Light,
+            hover_row: None,
+            ui_font: paint::ui_font(cx),
+            language: taba_classic::Language::System,
             focus,
-            icons: icons::icons(cx),
+            file_icons: file_icons::FileIcons::new(cx),
+            icons: icons::Icons::new(cx, ThemeChoice::Light, window.scale_factor()),
+            other_icons: None,
             edit: None,
             title: String::new(),
             startup: None,
             change: None,
         };
+        view.appearance(window, cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.appearance(window, cx);
+            cx.notify();
+        })
+        .detach();
         view.ui.poll();
         let keys = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -93,7 +114,9 @@ impl Desktop {
                     this.pull(cx);
                 }
                 this.ui.focus_lost();
+                this.hover_row = None;
             }
+            cx.notify();
         })
         .detach();
         let weak = cx.weak_entity();
@@ -113,14 +136,23 @@ impl Desktop {
                     .await;
                 if this
                     .update_in(cx, |this, window, cx| {
-                        delay = if this.ui.busy() {
+                        let events = this
+                            .files
+                            .as_mut()
+                            .is_some_and(|f| f.poll(window, &mut this.ui, &this.scene));
+                        delay = if this.files.as_ref().is_some_and(files::Bridge::fast) {
+                            12
+                        } else if this.ui.busy() {
                             50
                         } else if this.ui.is_loading() || this.ui.mapping_pending() {
                             12
                         } else {
                             85
                         };
-                        if this.ui.poll() {
+                        if this.file_icons.poll(window) {
+                            cx.notify();
+                        }
+                        if this.ui.poll() || events {
                             this.sync(window, cx);
                         }
                     })
@@ -146,10 +178,49 @@ impl Desktop {
             }
         }
     }
+    fn appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_component::{Theme, ThemeMode};
+        let system_dark = ThemeMode::from(window.appearance()).is_dark();
+        let theme = self.ui.theme().resolved(system_dark);
+        let dark = theme.dark(system_dark);
+        let lang = self.ui.language();
+        if self.theme != theme || self.language == taba_classic::Language::System {
+            if self.theme != theme {
+                let next = match self.other_icons.take() {
+                    Some((id, cached)) if id == theme => cached,
+                    other => {
+                        if let Some((_, stale)) = other {
+                            stale.release(window);
+                        }
+                        icons::Icons::new(cx, theme, self.scale)
+                    }
+                };
+                self.other_icons = Some((self.theme, std::mem::replace(&mut self.icons, next)));
+            }
+            self.theme = theme;
+            Theme::change(
+                if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                Some(window),
+                cx,
+            );
+        }
+        if self.language != lang {
+            self.language = lang;
+            gpui_component::set_locale(lang.tag());
+        }
+    }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance(window, cx);
         if self.ui.exit {
             window.remove_window();
             return;
+        }
+        if let Some(files) = self.files.as_mut() {
+            files.send(&mut self.ui);
         }
         if let Some(text) = self.ui.clipboard.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -165,9 +236,10 @@ impl Desktop {
             let start = form.directory.join(form.get(form.browse_key));
             let token = form.token;
             let owner = dialog::parent(window);
+            let lang = self.language;
             let receiver = cx
                 .background_executor()
-                .spawn(async move { dialog::choose(file, start, owner) });
+                .spawn(async move { dialog::choose(file, start, owner, lang) });
             cx.spawn_in(window, async move |this, cx| {
                 let response = receiver.await;
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -176,9 +248,7 @@ impl Desktop {
                     }
                     match response {
                         Ok(path) => this.ui.finish_native(path),
-                        _ => this.ui.fail(taba_core::Error::invalid(
-                            "系统选择器打开失败，可直接填写路径",
-                        )),
+                        _ => this.ui.fail(taba_core::Error::option("picker.failed")),
                     }
                     this.sync(window, cx);
                 });
@@ -268,7 +338,12 @@ impl Desktop {
             let history = self.ui.dialogs.is_empty()
                 && self.ui.focus == taba_classic::Focus::Address
                 && matches!(k.as_str(), "down" | "alt-down");
-            if !history && !matches!(k.as_str(), "enter" | "escape" | "tab" | "shift-tab" | "f1") {
+            if !history
+                && !matches!(
+                    k.as_str(),
+                    "enter" | "escape" | "tab" | "shift-tab" | "f1" | "f11" | "f12"
+                )
+            {
                 return;
             }
         }
@@ -288,10 +363,29 @@ impl Desktop {
         if e != Pointer::Move {
             self.pull(cx);
         }
+        let (x, y) = (f32::from(position.x) as i32, f32::from(position.y) as i32);
+        if self
+            .files
+            .as_mut()
+            .is_some_and(|files| files.drag_start(&mut self.ui, x, y, e))
+        {
+            self.sync(window, cx);
+            return;
+        }
+        let row = match (e, self.scene.hit(x, y)) {
+            (Pointer::Move, taba_classic::Target::Row(i) | taba_classic::Target::Mark(i)) => {
+                Some(i)
+            }
+            _ => None,
+        };
+        if row != self.hover_row {
+            self.hover_row = row;
+            cx.notify();
+        }
         self.ui.pointer(
             &self.scene,
-            f32::from(position.x) as i32,
-            f32::from(position.y) as i32,
+            x,
+            y,
             e,
             Mods {
                 ctrl: m.control,
@@ -303,21 +397,18 @@ impl Desktop {
         }
     }
 }
-fn main() {
+pub fn run(target: Option<PathBuf>) {
+    taba_core::with_archive_cleanup(|| desktop(target))
+}
+fn desktop(target: Option<PathBuf>) {
     // Opt-in timing for the product binary. It emits no filename or contents.
     let start = std::time::Instant::now();
-    let measure = std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1")
-        && std::env::args_os().nth(1).is_some();
-    let prefs = Preferences::load();
-    let path = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .or_else(|| prefs.last.clone().filter(|d| d.is_dir()))
-        .or_else(std::env::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    // Begin the read-only initial listing while GPUI brings up the device.
-    // The reader never touches GPUI and delivers its result through Ui::poll.
-    let ui = Ui::new(&path, false, prefs);
+    let measure =
+        std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1") && target.is_some();
+    // The directory remembered by settings may live on an unavailable share.
+    // Start its probe and listing while GPUI brings up the window.
+    let mut ui = Ui::desktop(target, Preferences::load());
+    ui.resume_edits();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
@@ -328,28 +419,53 @@ fn main() {
                 }
             })
             .detach();
-            let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    focus: !measure,
-                    window_bounds: Some(WindowBounds::Windowed(rect)),
-                    window_min_size: Some(size(px(780.), px(500.))),
-                    ..Default::default()
-                },
-                cx,
-                move |window, cx| {
-                    window.set_window_title("Taba");
-                    cx.new(|cx| {
-                        let mut view = Desktop::new(ui, window, cx);
-                        view.startup = measure.then_some(start);
-                        view
-                    })
-                },
-            )
-            .detach_and_log_err(cx);
-            if !measure {
-                cx.activate(true);
+            let open = move |cx: &mut App| {
+                let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
+                gpui_kit::open_window(
+                    WindowOptions {
+                        focus: !measure,
+                        #[cfg(target_os = "linux")]
+                        app_id: Some("taba".into()),
+                        window_bounds: Some(WindowBounds::Windowed(rect)),
+                        window_min_size: Some(size(px(540.), px(480.))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        window.set_window_title("Taba");
+                        cx.new(|cx| {
+                            let mut view = Desktop::new(ui, window, cx);
+                            view.startup = measure.then_some(start);
+                            view
+                        })
+                    },
+                )
+                .detach_and_log_err(cx);
+                if !measure {
+                    cx.activate(true);
+                }
+            };
+            // GPUI 0.3 starts XIM before the first turn of the event loop.
+            // An immediate FocusIn from KWin otherwise sends CREATE_IC with
+            // an unopened IM and GPUI drops that connection. Give the X11
+            // events a few turns before mapping, without blocking navigation
+            // or waiting on a potentially absent input-method server.
+            #[cfg(target_os = "linux")]
+            if cx.compositor_name() == "X11"
+                && std::env::var("XMODIFIERS").is_ok_and(|m| m.starts_with("@im=") && m.len() > 4)
+            {
+                cx.spawn(async move |cx| {
+                    for _ in 0..4 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(8))
+                            .await;
+                    }
+                    cx.update(open);
+                })
+                .detach();
+                return;
             }
+            open(cx);
         })
 }
 

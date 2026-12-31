@@ -7,7 +7,13 @@ if [[ ${1:-} == --phase26 ]]; then
     if [[ ${1:-} == --virtual-kwin ]]; then
         shift
         # 不切换宿主桌面。隔离显示启动失败时禁止回退到宿主显示。
+        source scripts/kde-cleanup.sh
         session=$(mktemp -d /tmp/taba-kwin.XXXXXXXX)
+        supervisor=
+        trap 'taba_close_display "$supervisor" "$session" "$session/doc"' EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+        trap 'exit 129' HUP
         log=$(mktemp "$PWD/target/p2/kwin.XXXXXXXX")
         setsid env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DBUS_SESSION_BUS_ADDRESS \
             HOME="$session" XDG_RUNTIME_DIR="$session" XDG_CONFIG_HOME="$session/config" \
@@ -15,21 +21,6 @@ if [[ ${1:-} == --phase26 ]]; then
             dbus-run-session -- kwin_wayland --virtual --width 1400 --height 900 \
             --no-lockscreen --socket taba-virtual >"$log" 2>&1 &
         supervisor=$!
-        cleanup_kwin() {
-            kill -TERM -- "-$supervisor" 2>/dev/null || true
-            wait "$supervisor" 2>/dev/null || true
-            # 等待私有门户释放挂载，避免清理时跨入仍在使用的文件系统。
-            for ((i=0;i<50;i++)); do
-                mountpoint -q "$session/doc" || break
-                sleep .1
-            done
-            if mountpoint -q "$session/doc"; then
-                printf '隔离会话仍挂载，保留目录 %s\n' "$session" >&2
-                return 1
-            fi
-            rm -rf --one-file-system -- "$session"
-        }
-        trap cleanup_kwin EXIT
         unset DISPLAY WAYLAND_SOCKET
         export WAYLAND_DISPLAY="$session/taba-virtual" TABA_VIRTUAL_KWIN=1
         for ((i=0;i<100;i++)); do
@@ -66,8 +57,7 @@ if [[ $# == 0 ]]; then
     check tests cargo test --locked --workspace
     check cli-tests cargo test --locked -p taba-console --no-default-features
     full=$(python3 -I scripts/distribution.py --stem full)
-    terminal=$(python3 -I scripts/distribution.py --stem terminal)
-    set -- "dist/$full.tar.gz" "dist/$terminal.tar.gz"
+    set -- "${TABA_DIST_DIR:-dist}/$full.tar.gz"
 fi
 for archive in "$@"; do
     if [[ $archive == *.tar.gz ]]; then
@@ -76,5 +66,6 @@ for archive in "$@"; do
         tar --no-same-owner -xzf "$archive" -C "$dest"
         exe=$dest/$(basename "$archive" .tar.gz)/taba
     else exe=$archive; fi
+    python3 -I scripts/feature_gate.py "$exe" --variant full
     env -u DISPLAY -u WAYLAND_DISPLAY python3 -I scripts/verify_linux.py "$exe" | tee "$log/$(basename "$archive").json"
 done

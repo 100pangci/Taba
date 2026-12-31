@@ -29,8 +29,12 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
+        # Chinese OCR fixtures must not inherit the host language or dark mode.
+        config=root/'cfg/taba/settings.json'
+        config.parent.mkdir(exist_ok=True,parents=True)
+        config.write_text(json.dumps({'language':'zh-CN','theme':'light'}))
         d=display.Display(name);screen=d.screen().root
-        app=sp.Popen([exe,work],cwd=work,stdout=sp.DEVNULL)
+        app=sp.Popen([exe,'--gui','--',work],cwd=work,stdout=sp.DEVNULL)
         for _ in range(150):
             assert app.poll() is None and server.poll() is None
             wins=[i for i in screen.query_tree().children if i.get_attributes().map_state==X.IsViewable and i.get_geometry().width>=780 and i.get_geometry().height>=500]

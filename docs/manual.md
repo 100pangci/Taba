@@ -8,17 +8,17 @@
 
 [CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。使用固定提交的 checkout 核对源码包与 DLL 摘要，不保存凭据。actionlint 在运行前核验 SHA-256。Rust 依赖缓存仅在推送时写入。
 
-Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与精简 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Linux 完整包、终端包、精简 CLI 及 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。官方编码、图形窗口、真实 SSH 与故障注入仍按下文在授权环境复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Windows 和 Linux 完整包及各自的 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。解包后执行 `scripts/verify_transactions.py`，核对嵌套写回、编辑冲突、只读外层、完整内容与 7z 更新。Linux 打包作业在独立 Xvfb 中用完整包操作合成样本，`gpui-evidence` 提供裁去地址栏、遮盖路径并去除元数据的三张截图，保留 30 天。该作业模拟文档替换保存。真实编辑器、KDE、Dolphin、官方编码器、SSH 与故障注入需另行复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
 
 [安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
 # Linux 构建与复验
 
-Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。完整、终端、CLI 分开输出；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
+Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。只输出一个包含 GUI、TUI 和 CLI 的完整包；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
 
-GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。三种构建均使用锁文件，精简版部署时需一同复制 `target/p26-cli/release/engine/7z.so`。
+GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。完整包包含 `taba` 与 `engine/7z.so`，请保留相对路径。
 
-在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，同目录下的 `taba-desktop` 替换 `$gui`。`verify_cases.py` 需要通过兼容性探测的系统 rar 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
+在项目根目录复验时，用解包后 `taba` 的绝对路径替换 `$exe`，桌面驱动脚本会以 `--gui` 启动同一个文件。`verify_cases.py` 需要通过兼容性探测的系统 rar 和与临时目录不同设备号的 `/dev/shm`。桌面驱动需要 python-xlib、Xwayland 与 ImageMagick。终端驱动需要 pyte。脚本只操作新建样本，`verify_worker.py` 会中止自身测试用的独立 worker。
 
 ```bash
 python3 -I scripts/verify_cases.py "$exe"
@@ -28,6 +28,83 @@ python3 -I scripts/gui_linux.py "$gui" target/p2/replay mouse
 ```
 
 额外验证：`python3 -I scripts/verify_worker.py target/release/taba` 在新 XDG 空间测试并发幂等、暂停、取消和只终止本测试 worker 的异常恢复。`scripts/verify-ssh.sh target/release/taba` 仅用回环临时 sshd 和临时密钥，不读取个人 SSH 配置，不修改服务或 linger。`python3 -I scripts/pty_linux.py target/release/taba target/p2/screens screen` 需在隔离 Python 环境安装 pyte，使用真实 PTY 与程序注入，不能等同于人工操作。
+
+在 Linux x86_64 解压终端包和精简包后，分别运行以下无图形库复验。需要本机 OpenSSH、可用的非特权用户命名空间和没有 setuid 的 bubblewrap。
+
+```sh
+python3 -I scripts/ssh_linux.py "$terminal/taba" --minimal-libs
+python3 -I scripts/ssh_linux.py "$cli/taba" --minimal-libs
+```
+
+每次连接都为 Taba 建立新的临时挂载环境。仅提供程序、同包 7z.so、动态加载器、libc、libm、libgcc_s 和 libstdc++，不提供宿主链接器缓存、显示服务、外部 RAR 或图形库。工作目录只含合成样本和任务状态。回环 SSH 在外部运行，测试密钥留在挂载环境外。校验口令请求重接、64 MiB 建包中途断开和冲突重接，再用 pidfd 等待同一程序的后台进程自行退出并确认套接字清理。
+
+### 菜单性能和故障注入
+
+`cargo test --locked --release -p taba-classic --no-run` 会输出测试程序位置。将其作为 `python3 -I scripts/menu_metrics.py 测试程序 --require-responsive` 的参数。在本地磁盘依次创建 1、1000、10000 和 100000 个合成文件。每档 20 轮，按最近秩输出 P50 和 P95。首帧包括等待目录枚举。命令计时从激活「添加」到首次构造场景、校验完成，取消计时包含再次激活与立即 Esc。每档还报告最长事件处理、命令阶段最长处理、驻留和进程峰值 KiB。这里测的是共享控制器和 80×24 布局。另用 strace 跑一轮，按线程统计合成文件的 statx 和 newfstatat，不计入计时样本。
+
+下列桌面复验使用完整包和相互独立的临时 KWin。将 `python` 换为含 python-xlib 的解释器，`$lab` 指向自己创建的私有结果目录。后端可换为 `x11` 测试 Xwayland。需要 strace 以及给自己的子进程设延迟的权限。仅延迟指定合成来源，不接触真实网络共享。测量间隔约 2 毫秒，记录输入到 GPUI 输出帧标志的时间，不包含显示器扫描。比较历史包时去掉 `--require-responsive` 可原样记录迟到事件。
+
+```sh
+python3 -I scripts/test_kde_exit.py
+bash scripts/isolated-kde.sh python -I scripts/measure_desktop_menu.py "$exe" "$lab/desktop" wayland --require-responsive
+bash scripts/isolated-kde.sh python -I scripts/measure_menu_io.py "$exe" "$lab/menu" wayland --require-responsive
+bash scripts/isolated-kde.sh python -I scripts/verify_slow_io.py "$exe" "$lab/concurrent" wayland
+bash scripts/isolated-kde.sh python -I scripts/verify_navigation_io.py "$exe" "$lab/navigation" wayland
+bash scripts/isolated-kde.sh python -I scripts/verify_startup_io.py "$exe" "$lab/startup" wayland
+bash scripts/isolated-kde.sh python -I scripts/verify_stage_io.py "$exe" "$lab/cleanup" wayland
+python3 -I scripts/verify_storage.py "$exe"
+```
+
+`test_kde_exit.py` 验证两个桌面测试入口正常退出、子命令失败及收到终止信号后的退出码，并检查私有目录没有被后台配置写入重新创建。清理前等待本次隔离进程组退出及门户挂载释放。超时会报错并保留目录。
+
+`measure_desktop_menu.py` 在同一磁盘使用上述四档规模和 20 轮最近秩，逐次送入真实键鼠输入，约每毫秒检查新的一对 GPUI 帧与布局标志。分别从父目录 Enter、Ctrl+A、右键释放、菜单项左键释放测到对应布局。首次反馈可以是校验中或已完成，校验完成必须出现已填表单。另一次激活后立即按 Esc，取消时间包含这次激活。报告中的最长输入时间取右键、首次反馈和取消的最大值。共享控制器的最长事件耗时由 `menu_metrics.py` 单独测量。`verify_slow_io.py` 在校验阻塞期间先对比主题切换前后图标列的像素和缓存，再切换应用主题与语言并检查取消、选择及滚动位置。
+
+`verify_navigation_io.py` 在一次 5 秒的目录属性延迟期间连续进入并取消同一目录 8 次，核对只留下 1 次阻塞查询。切换到另一目录和切换语言、主题必须在原调用返回前完成。切换时间包含按键间隔，仅作为上界。导航最多同时读取两个来源，超额请求只保留最新一次。
+
+`verify_storage.py` 需要官方 rar、strace 和 Linux 非特权用户命名空间。先从真实 11 卷组重建两卷，核对所有成员摘要，再分别在组内移动和最终发布时注入 ENOSPC。还在抢救中途发送 SIGINT。空间实测只在独立用户和挂载命名空间中填满 24 MiB 的临时 tmpfs，验证预检失败、写出过程实际耗尽、原包和编辑副本的摘要及腾出空间后的重试。无此能力时单列未测，禁止填满宿主文件系统。
+
+### KDE 中文输入与文件、文字剪贴板
+
+安装 Fcitx 5、Rime 和朙月拼音简化字词库的测试机可复验下列三条路线。每次独立启动 KWin、会话总线和输入法，不继承桌面的输入法服务。原生 Wayland 的 Taba 没有 DISPLAY。仅对测试合成器设置非空的输入法设备排除名单，避免把未具名的虚拟键盘排除在外。参见 [KWin 的输入事件过滤](https://github.com/KDE/kwin/blob/master/src/input.cpp)。`xwayland` 由嵌套 KWin 管理窗口和焦点，`x11` 直接使用独立 Xwayland。这两种都不能代替物理 Xorg。
+
+```sh
+for backend in wayland xwayland x11; do
+    bash scripts/isolated-kde.sh python -I scripts/verify_ime.py "$exe" "$lab/ime-$backend" "$backend"
+done
+```
+
+在宽 650 的窗口里复制地址，在隐藏及临时显示的密码框测试复制和剪切，粘贴原地址回车打开。搜索时由 Rime 以拼音提交「中文」，复制、剪切、粘贴，切换主题及语言再确认。只允许提取唯一匹配项并校验实际内容。截图仅截取合成的查询区域。GPUI 0.3 未提供 XIM 就绪回调，有 XIM 配置的 X11 启动会先异步让出四轮事件处理（每轮 8 毫秒）再映射窗口，极慢或启动后才出现的输入法仍可能需要重开窗口。
+
+### Dolphin 与两种显示协议
+
+下面的脚本在私有桌面里用真实 Dolphin 测试。使用前创建私有结果目录，依赖与上述桌面路线相同，还需要 Dolphin 和系统 7z。原生 Wayland 拖到 Xwayland 时，用 Tesseract 的 eng 词库识别测试会话中 Dolphin 的复制选项。每个用例独立运行，失败后保留退出码。调试用的坐标针对脚本构建的虚拟显示器，不能用当前桌面替代。
+
+```sh
+status=0
+for backend in wayland xwayland; do
+    bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+        "$exe" "$lab/$backend-double-click" "$backend" double-click || status=1
+done
+for backend in wayland xwayland x11 xwayland-native native-xwayland; do
+    for action in drag-open drag-out drag-fast cancel cancel-copy clipboard many incr clipboard-incr create-zip create-7z; do
+        bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+            "$exe" "$lab/$backend-$action" "$backend" "$action" || status=1
+    done
+done
+bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+    "$exe" "$lab/native-xwayland-choice" native-xwayland drag-choice || status=1
+bash scripts/isolated-kde.sh python -I scripts/verify_dolphin.py \
+    "$exe" "$lab/native-xwayland-ack" native-xwayland clipboard-ack || status=1
+test "$status" = 0
+```
+
+带连字符时依次为 Taba 和 Dolphin 的后端，`native` 表示原生 Wayland。混合测试只由 KWin 桥接。原生客户端没有 DISPLAY，X11 客户端没有 WAYLAND_DISPLAY。两个客户端共享本次测试专用的总线和文件。原生程序在后台接管剪贴板时，KWin 可在焦点回到 Xwayland 后才把新选择传给 X 客户端。脚本要求 Taba 在发起粘贴前已经收到所有权转移。
+
+`many` 拖入 160 项，`incr` 拖入 2,240 项。均包含空格、中文、井号、百分号和花括号。`clipboard-incr` 将 1,024 项从包内复制到 Dolphin 再复制回来。三者都按实际清单建包并用系统 7z 独立测试、提取和核对摘要。`cancel-copy` 在按住 Ctrl 时按 Esc，要求目标仍为空，然后重试并核对文件和空目录。X11 和 Xwayland 接收端在 Dolphin 复制完成后使用同一私有显示器，再独立请求剪贴板 50 次，每次核对所有字节和顺序。KWin 有时在 Ctrl 松开后才把拖动交给 Xwayland 的 Dolphin。普通拖出、快速松手、取消后的重试及驱动选提都可能出现接收选单。如果目录仍为空，脚本只点击识别为「复制到此处」的选项。另用 `drag-choice` 不按 Ctrl 实测。所有路径仍核对实际落盘清单、空目录或文件摘要。取消时不执行接收操作。普通取消、剪贴板接管、重复粘贴和快速松手分别检查。原生 Wayland 的批量建包测试在输入目标名前用合成器报告的修饰键变更同步 Ctrl+A。可另跑 `clipboard-large` 检查 8,500 项往返。`clipboard-ack` 让同一私有 Xwayland 中的接收端在 15.6 到 16.8 毫秒间交替延迟属性确认，独立读取同样的 8,500 项 50 次，逐字节比较后再检查回传。文件已落盘时 Dolphin 可能仍在分批列出目录。脚本先刷新再全选，X11 接收端另核对 Dolphin 实际给出的完整 URI 清单后再回到 Taba 粘贴。另用 `exit`、`crash`、`stalled` 检查暂存、异常退出和准备中的剪贴板变化。
+
+KWin 可能把原生来源直接送到 X11 主窗口。GPUI 0.3 只读取属性前 4 KiB。Taba 在 X11 线程核对完整的 URI 数据，包括[分块协议](https://xorg.freedesktop.org/archive/current/doc/xorg-docs/icccm/icccm.html)中的最小字节数与结束标记。拒绝远端 URI、超限、跨次混合或不完整数据。拖出时延后声明 X 到 X 的选择，防止合成器先消费 Esc。原生目标由 [KWin 的 Xwayland 拖放桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/drag_x.cpp)处理。同一次拖动若已进入原生桥接，随后转到普通 X 窗口时会停止，避免误投递。此时请直接拖到目标或使用复制粘贴。
+
+Wayland 读写在工作线程等待管道就绪。[KWin 的 Xwayland 桥接](https://github.com/KDE/kwin/blob/master/src/xwayland/transfer.cpp#L125-L213)使用 63 KiB 数据块。若上一块的属性确认恰好落在下一块的几次短读之间，接收端可能读到不完整的清单。Wayland 来源无法辨别接收端是否经过这个桥接。Taba 发布大清单前先用新管道检查可用容量。若此时无法容纳首块，直接提示失败，保留原剪贴板。发布后还会对接收方的实际管道重新检查，按块等待管道排空，块间留出 16 毫秒。遇到 [Linux 管道额度](https://man7.org/linux/man-pages/man7/pipe.7.html)不足时，最多用 600 毫秒尝试扩大当前管道至 64 KiB，不更改系统限制。若仍不足或管道使用分包模式，本次请求不发送任何条目，并保留剪贴板供重试。也可分批选择，或用 F6 直接提取。已经开始的请求在剪贴板换主后继续发送同一份快照。X11 每次粘贴使用独立请求窗口，拒绝无效 INCR 头和少于所声明下限的内容。Wayland 没有目标端落盘确认。程序退出、接收端中途断开或超时后应检查目标内容。接收清单和实际完成落盘是两个步骤。
 
 ## Windows Phase 1
 
@@ -55,18 +132,15 @@ python scripts/evidence.py verify
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
-cargo build --release --workspace --locked
-cargo build --release --locked -p taba-console --target-dir target/terminal
-cargo build --release --locked -p taba-console --no-default-features --target-dir target/cli-only
+cargo build --release --workspace --locked --features taba-console/gui
 cargo test --locked -p taba-console --no-default-features
-cargo tree --locked -p taba-console -e normal,build
-cargo tree --locked -p taba-console --no-default-features -e normal,build
+cargo tree --locked -p taba-console --features gui -e normal,build
 ```
 
-打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/` 下的 Windows 便携 ZIP 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，另建没有桌面程序和资源的独立终端与精简 CLI 目录。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
+打包脚本检查 x64 PE、子系统、导入表与后端，按清单写 `dist/` 下的 Windows 便携 ZIP 和同名 `.sha256`。验收脚本解到新的 `qa/便携 验收 <ID>/完整 Taba`，使用同一个程序复验三种入口。只在测试子进程中将 PATH 缩至 System32。PowerShell 单独捕获 JSON、诊断和退出码。日志、录屏和跨入口哈希在 `evidence/accept`、`evidence/conpty` 与 `evidence/cross.json`。成功运行的 `package.json` 包含 finished 时间与各文件的 SHA-256。测试失败时以首个非零退出码为准，保留对应运行 ID 的目录。
 
 - `scripts/evidence.py verify` 重新核对源码与锁文件摘要、成功日志、实际 ZIP 和展开的文件、程序与录屏版本、无输入的录屏事件、跨入口结果和 JSON 契约。构建和验收分别生成 `evidence/build/manifest.json` 与 `evidence/verified.json`。记录用于发现混用或过期的证据，不具备数字签名效力。
-- `scripts/verify.ps1 -Exe <路径>` 单独重放 CLI，精简版另加 `-CliOnly`。只有有意迁移输出契约时才用 `-Samples` 重建三份样例。
+- `scripts/verify.ps1 -Exe <路径>` 单独重放 CLI。只有有意迁移输出契约时才用 `-Samples` 重建三份样例。
 - `scripts/interactive.py <新名称> --exe <路径>` 直接启动 Taba 子进程并发送 Windows ConPTY 输入。记录只含输出，遇到口令回显立即失败。`scripts/terminal_edges.py` 覆盖改变尺寸、粘贴、拖动、混合选择和模式恢复。`scripts/console_probes.py` 在子进程发生真实读写后请求 Ctrl+C 取消。`scripts/task_routes.py` 验证解压及完整性测试暂停前后 Windows 进程读入计数。
 - `scripts/check_crypto.py` 在内存中生成一次性口令，检查错误口令、字典、卷尺寸、缺失中间卷、文件名加密及错误参数。`scripts/check_files.py` 覆盖真实 RAR、RAR5、独立 ZIP 读取、冲突竞争、危险名称、空目录、长路径及 SHA-256。
 - `scripts/disconnect.py` 专门启动独立的 ConPTY 测试宿主和样本进程。模拟 TUI 暂停、CLI 建包和 CLI 解压期间宿主退出，核对无半成品。另强制结束一次本脚本创建的 CLI 测试子进程，检查下次打开时的提示、说明文件预览和直接、递归误打包防护。不会操作其他进程。
@@ -82,8 +156,8 @@ cargo tree --locked -p taba-console --no-default-features -e normal,build
 $root = & .\scripts\manual.ps1 -Prepare
 $run = Split-Path -Leaf $root
 $bin = Join-Path $root '中文 便携'
-& "$bin\taba-desktop.exe" "$root\gui-mouse"
-& "$bin\taba-desktop.exe" "$root\gui-keys"
+& "$bin\taba.exe" --gui -- "$root\gui-mouse"
+& "$bin\taba.exe" --gui -- "$root\gui-keys"
 & "$bin\taba.exe" tui "$root\tui-mouse"
 & "$bin\taba.exe" tui "$root\tui-keys"
 ```
@@ -91,6 +165,8 @@ $bin = Join-Path $root '中文 便携'
 后四行分别启动，完成一路后再启动下一路。Windows Terminal 先设置标签页大小到 80 × 24，另用宽屏重试，不改全局配置。启动后鼠标路线只可敲自由文本，键盘路线只用键盘。一次需要快捷键或鼠标补救就将该路线记为未通过，记录版本、宿主、DPI、实际收到的输入、选区、目录与证据。录屏和截图避开口令、隐私路径及其他窗口。
 
 ### 1　只取驱动文件
+
+公开驱动及安装容器的样本来源、压缩方法与四项结果见[特殊格式复验](container-formats.md)。
 
 | 路线 | 完整操作 |
 | --- | --- |
@@ -150,3 +226,122 @@ foreach ($way in 'gui-mouse','gui-keys','tui-mouse','tui-keys') {
 ## 发行包命名
 
 `scripts/distribution.py` 中的 PACKAGES 定义平台、架构和变体。构建和验收使用不带版本的包名，主线推送校验全部包及摘要。推送版本标签时，发布任务将标签插入文件名，并按同一份定义生成下载表。带预发布后缀的标签自动标记为预发布。
+
+## 嵌套归档
+
+双击或按 Enter 进入识别出的内包。未知扩展名可以从文件菜单或右键选择「作为压缩包打开」（Alt+O），F4 保留受限预览。地址栏的每个 `» \` 表示一层。Backspace 先离开搜索和当前目录，再回父包并定位刚才的成员。Alt+方向键恢复历史位置，F5 重新读取整条链。提取范围、查找和测试作用于当前层。
+
+```sh
+taba list bundle.zip --inner docs/chapter.7z --inner attachment.zip --json
+taba test bundle.zip --inner docs/chapter.7z
+taba extract bundle.zip --inner driver.cab --dest output --entry driver.inf
+```
+
+每个 --inner 使用所在层的完整相对路径。最多八层（含最外包），每进一层只提取指定的普通文件。私有暂存合计上限 8 GiB，还受可用空间、活跃暂存数量及并行打开数约束。最后一个读者释放后清理。只读内包与复合流的独立临时根在 Linux 为 `taba-layers-用户编号`，Windows 为 `Taba-Layers`。限同一系统临时目录。异常退出后，界面启动时或进程首次展开时检查至多 1024 个目录。没有完整登记、身份不符、附加文件、改动和活动读者都不会触发自动删除。分卷内包应先提取整组。嵌套测试和提取在当前进程内异步运行，不交给 SSH 持久队列。多层密码相同时 CLI 可用 --password-stdin。层间密码不同且需要同时解密时请逐层提取。
+
+用 python3 -I scripts/verify_nested.py target/release/taba 复验，依赖官方 rar 和 7z。可追加[格式样本](container-formats.md)目录，核验真实 CAB 子包和用 ZIP 封装原始 CAB 后的 CAT、INF 选提。
+
+## 向已有包写入
+
+普通单卷 ZIP 和非固实 7z 可追加或替换。运行下列第一条命令只列计划。默认遇到任何同名普通文件就停止。明确指定 --replace 才允许替换。目录合并保留已有属性和未选中的后代。每次执行重新读取源文件及目标包，计划输出本身不能授权后续进程写入。
+
+```sh
+taba update work.zip --at docs text.txt images --plan --json
+taba update work.zip --at docs text.txt images --replace
+taba update outer.zip --inner folder/work.7z --at docs text.txt --replace
+```
+
+每层都要通过能力和路径检查。加密、固实、分卷、签名、安装包、RAR、链接、重名歧义、未知附加数据、ZIP64 或无法保真的属性需要另存。ZIP 只处理单磁盘标准布局，中央目录不超过 64 MiB，目录与本地头合计不超过 128 MiB。保留原有名称编码、注释、时间和属性。替换内容由 SDK 重新压缩，未修改的本地记录原样复制。非固实 7z 通过 SDK 按原索引复制和替换。新建普通 7z 关闭固实模式。Linux 还检查原文件所有者、硬链接、权限和安全标签。不丢弃额外 ACL 或不识别的扩展属性。
+
+在最外层包所在目录生成私有候选，按从内到外的顺序比对清单、保留元数据、所有文件的 SHA-256，并独立整包测试。最终复核输入、原件摘要、版本及父目录，只有最外层进行一次提交。Linux 预检在只读句柄上检查有效写权限。只有获得排他锁的提交者才用读写方式打开原件确认权限，随后关闭写句柄再检查是否有其他写入者。交换后通过原文件描述符再次计算摘要，并核对权限与版本。若发现写入竞争，只在两个文件仍匹配时撤回交换。新件也被修改时保留两份并报冲突，按提示核对备份。清理前对被替换的旧文件再次检查写入占用，即使此时文件大小和时间都没变。有写入者时保留备份和交付清单。Windows 用禁止原位写入的句柄复核后调用 ReplaceFileW。对支持 [POSIX 删除语义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex) 的文件系统，已核对的私有暂存文件可以在旧版本仍有共享读者时移除，已有读者可继续读取旧内容。若清理失败，按提示检查已发布的路径和保留的备份。提交前取消不会发布候选。提交过程中系统中断应先保留原件和暂存说明，在副本上校验后恢复。请勿把暂存目录加入其他包。
+
+Linux 上运行 `python3 -I scripts/verify_update.py target/release/taba --faults`，依赖官方 rar、系统 7z 和 strace。仅对测试进程注入 ENOSPC 与两处 renameat2 失败。延迟交换，分别测试保留原时间和长度的改写、路径替换、撤销写权限、旧描述符写入及新旧文件同时被改动。还会在检查后和交换后分别打开写入句柄或移动整个父目录。移动目录时核对已回滚的原包、原路径下无关的新文件和错误提示中实际保留的恢复目录。另检查 Ctrl+C、意外中断和重试。独立用 Python zipfile 与系统 7z 校验内容、注释、附加字段和未改成员的压缩记录。
+
+## 编辑副本与恢复
+
+可编辑的成员先单独取到用户私有目录。Linux 使用 XDG_STATE_HOME 下的 taba/edits，未指定时用 ~/.local/state/taba/edits。Windows 使用 LOCALAPPDATA 下的 taba/edits。副本是明文，记录包含源包位置、归档链、索引和校验信息，绝不存口令。最多 64 份，单份取出上限 512 MiB，取出时合计上限 8 GiB。外部编辑器自己写入的备份和后续增长不由 Taba 控制。
+
+退出、退回父目录、启动器退出、成功写回或写回失败均保留副本。可以再次修改并确认更新。停止编辑，核对成功写回或另存后，明确放弃才会删除。目录还有编辑器备份时拒绝删除。Linux 放弃时会先整体移走私有目录，再检查编辑器是否还在写入并重新核对内容。在此期间中断，若文档仍在，可按 Ctrl+E 或用 `edit list` 找到新编号。文件系统不支持文件租约时会拒绝自动删除，请先另存。异常记录保留供核对。删除不保证物理介质、文件系统快照或编辑器历史中的数据被擦除。
+
+```sh
+taba edit checkout bundle.zip --inner docs.zip --entry chapter/notes.txt --json
+taba edit list --json
+taba edit check ID --json
+taba edit apply ID --sha256 HASH
+taba edit save ID --output new-file.txt
+taba edit discard ID --sha256 HASH
+```
+
+ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换刚完成、旧件已改名两个时间点分别中断合成任务。加 --concurrent 75 可对 ZIP 和非固实 7z 各执行 75 轮四进程同步写回，需系统 7z。每轮仅允许一份副本提交，独立读回后另存并核对其余三份。
+
+若进程在外包交换后中断，新件可能已在正式路径，旧件可能位于同级私有暂存区内的 updated-0.zip、updated-0.7z 或 restore.archive。先确认任务已停止，复制并测试各版本，检查实际内容与摘要。不要凭文件名判断新旧。Ctrl+E 或 edit list、edit check 可找回仍在的编辑记录，先用 edit save 导出最后的编辑内容。若记录未更新，原来的确认无法再次授权覆盖已变化的包。
+
+桌面在文件列表按 Enter 或双击可用默认程序打开已识别的文档。Alt+W 选择处理程序，F4 仍为内置预览。Linux 当前支持 KWrite、Kate、GNOME Text Editor 等受支持的系统程序，执行参数不解释关联里的命令行。TUI 在 VISUAL 或 EDITOR 已设置时要求确认终端编辑器。无此设置时 Enter 预览，Alt+W 可填 vim、nvim、vi 或 nano。不要填写 shell 命令。Taba 会交还终端并在编辑器退出后恢复。
+
+保存稳定后可选择写回、另存、稍后或放弃。若编辑器又把文件改回原文，当前提示会撤下写回按钮。内容相同的替换保存会更新文件身份，不会再次打扰选择了「稍后」的用户。多份同名副本在恢复列表里带序号、简短编号、大小和修改时间。核对和放弃前可用同一编号辨认。Ctrl+E 手动检查、重新打开或定位未决编辑，重启后仍可用。写回使用相同的逐层验证。磁盘源或编辑副本再次改变时先保留两边内容，重新检查，必要时另存。只有明确二次确认才清理副本。要导入已有磁盘文件或目录，在目标层使用 Alt+I，确认前核对清单和替换数。
+
+用带 pyte 和 python-xlib 的 Python 运行 `scripts/verify_edit_ui.py 程序 输出目录 keyboard`（或 mouse）验证 Vim 和重启。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_editor_gui.py 程序 输出目录 wayland`（或 x11）验证 KWrite。Wayland 路线使用独立 KWin，只有合成器的虚拟显示器使用隔离 Xwayland 输入设备，两个被测应用均没有 DISPLAY。
+
+在独立 KWin 会话中启动 `scripts/verify_handler.py 程序 输出目录 wayland`（或 `x11`）。脚本只在一次性配置中设置不可用的文本关联。默认打开与手动指定不支持的程序均不得调用该关联、改变源包或留下明文编辑副本。如果在副本建立后启动失败，按 Ctrl+E 可另存或明确放弃。
+
+使用同一套隔离桌面执行 `scripts/verify_editor_recovery.py 程序 输出目录 wayland conflict` 和 `rar-export`，另一后端为 `x11`。前者在 KWrite 保存后只终止本次 Taba，在编辑器中再次保存，重启后核对同名同时间外部替换、拒绝覆盖、另存和只读层清理。后者以真实 RAR 包含 ZIP，核对不提供写回、可另存且输入未变。两者均另开 CLI 验证活动浏览层保持有效。
+
+### 恢复列表和读取重试复验
+
+在 Linux 运行 `python3 -I scripts/verify_edit_quota.py target/debug/taba`。脚本使用临时状态目录，在 63 份时让两个进程争最后一个名额，再加入一条损坏记录。此时 `edit list --json` 返回 partial 和非零退出码，仍可按编号导出正常副本。64 份限制用于取出，已有记录超过上限时仍可检查。
+
+外部保存稳定后最多同时核验三份副本。连续读取失败时，每份分别等待 1、2、4、8、16 秒，之后每次等待 30 秒，第三次失败提示一次。可按 Ctrl+E 选择副本直接检查。`persistent_snapshot_failure_is_bounded_under_noise` 模拟十分钟的调度，不测实际磁盘吞吐量。
+
+### 同包文档连续写回
+
+执行 `cargo test --locked -p taba-core --test transactions sibling_edits` 验证 ZIP、非固实 7z、两个内包、重启、来源替换和缺少版本记录。Linux 可运行 `python3 -I scripts/verify_edits.py "$exe" --concurrent 2`，用 Vim 保存并通过系统 7z 独立测试和提取。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_sibling_editor.py "$exe" "$lab"` 在私有 Xwayland 同时打开两个 KWrite 窗口，通过 CLI 依次写回 A、B、A。
+
+私有编辑目录下的 history 文件按副本清单摘要和版本记录已核验的外包身份与摘要。仅在写回事务验证每层未修改成员、发布后重新核对归档后推进其他独立文档的版本。另一份副本的文件和清单保持原样。写回时重新解析路径和索引，复核原文摘要。如果版本证据丢失、同一成员已被写回或外部替换归档，请先另存，再重新打开归档。不能通过删除历史文件来解决冲突。
+
+Ctrl+E 会显示已知明文大小、剩余额度和异常数。存在无法核验的记录时，剩余容量显示为问号。接近上限的提醒从九成开始。外部编辑器扩大文件后，下次取出按实际逻辑长度重新计算。加密文档的打开窗口显示明文位置和保留规则，默认焦点为关闭。旧清单可能没有加密来源标记，应将所有恢复副本视为明文。
+
+### 编辑副本故障复验
+
+若写回已通过归档校验，只有恢复记录未能保存，可在保留副本后重试。程序核对写入者的旧记录、提交凭据、逐层来源和文档摘要。一致时只更新记录。缺少凭据、来源又变动或编辑器再次保存时，先另存并人工比较。不要删除或自行改写恢复记录。
+
+以下 Linux 脚本的“程序”参数使用同一解包目录中的可执行文件。用独立测试目录并保留脚本退出码。
+
+- 用 `python3 -I scripts/verify_edit_restart.py 程序` 注入中断和空间不足，需要 strace。覆盖交换原件、保留备份、写入归档历史和写入副本清单。每个场景重启两次。缺少已发布版本证明时拒绝再次写回，核对另存结果。
+- 用 `python3 -I scripts/verify_edit_capacity.py 程序 临时目录` 实写边界数据。所在卷至少留出 24 GiB 可用空间。常规回归用 verify_edit_quota.py，稀疏文件不代表实际分配量。
+- 在装有 pyte 的环境运行 `python3 -I scripts/verify_edit_soak.py 程序 --seconds 3600`。记录终端进程资源、临时占用、明文和退出恢复。短时冒烟使用 12 秒，不计作一小时验收。
+- 右键或按菜单键后，进入“选择与高级操作”再执行“切换标记”。用方向键进入子菜单，Esc 逐级返回。第 2 格验收同时检查两层菜单画面、标记数、列宽和混合输入。
+
+
+### Linux 补充回归
+
+以下命令使用已有的测试 Python 环境。真实满盘用例需要允许无特权用户和挂载命名空间，只写入私有的 16 MiB tmpfs。桌面脚本沿用前述隔离 KDE 环境。长测的输出目录与日志路径应为本次测试专用。
+
+```sh
+unshare -Urnm python -I scripts/verify_edit_storage.py "$exe"
+python -I scripts/verify_zip_records.py "$exe"
+bash scripts/isolated-kde.sh python -I scripts/verify_editor_gui.py "$exe" "$lab/watch" wayland --no-watch --unavailable-at-start
+for style in light dark; do
+    bash scripts/isolated-kde.sh python -I scripts/verify_zip_preview.py "$exe" "$lab/preview" "$style"
+done
+bash scripts/isolated-kde.sh python -I scripts/verify_gpui_soak.py "$exe" "$lab/soak" wayland 3600 > "$lab/soak.log"
+```
+
+- `verify_edit_storage.py` 用旧版清单、同一份文件的替换保存、过期摘要、写满磁盘后的写回与另存、并发提交不同成员测试重启恢复。不会填满宿主文件系统。
+- `verify_zip_records.py` 交叉测试三种数据描述符布局、三种原始名字节、两种压缩方式和两种归档注释长度。每格拒绝一次未确认覆盖，执行四次写回，并用系统 7z 独立测试。
+- `--no-watch` 通过 strace 对测试进程的 inotify_add_watch 注入 ENOSPC，确认实际副本目录的注册失败后仍能在 KWrite 保存、撤销和再次替换。
+- `clipboard-ack` 每轮用 50 个独立请求窗口逐块延迟确认，检查所有权及完整字节。另在独立测试用户的新管道为 8192 字节且扩容返回 EPERM 时，运行 `clipboard-constrained` 验证发布前拒绝和空目标目录。拒绝不计入正常传输成功数。
+- `verify_gpui_soak.py` 循环进入 128 项 ZIP、预览编码、打开菜单、返回列表和切换主题与语言。时长含输入间隔和渲染等待，不能当作单帧耗时。每轮记录进程 RSS、内存高水位、线程、文件描述符、子进程、CPU 时间和临时目录字节。结束时要求正常退出且临时目录为空。
+
+交互矩阵通过后仍须核对共享命令。第 3 格只在文件夹地址包含大小写完全匹配的 `Drivers\x64` 且返回画面显示样本压缩包的实际大小时，才给 Enter 和 Up 记分。GUI 识别区域排除随机的临时目录前缀。用 `python -I scripts/test_matrix26.py 完整包证据目录` 检查识别和反例，`TABA_DIST_DIR` 指向同一份下载包目录。把文件夹截图替换为主页时，两条命令都必须保持未测试。
+
+Linux 文件回收测试在独立进程内验证最后一个句柄关闭后的行为，避免并行测试在 fork 与 exec 之间暂时持有同一把锁。损坏清单用例还会复制锁句柄，核对持锁时跳过且文件保留，释放后明确拒绝回收。可运行 `cargo test --locked -p taba-core --lib`。
+
+跨协议拖入时，如果桥接端在写入任何字节之前关闭了管道，Taba 只会在原拖放仍处于悬停状态时向同一个来源再请求一次相同格式。不会拼接两个流。松开鼠标后不再请求，读取失败或清单无效时不导入。可用 `cargo test --locked -p taba-desktop only_an_empty_live_drag` 检查空管道、坏清单、松手和完整交付。
+
+运行整套交互测试前，在 Linux 上用 `quota -s` 和 `df -h /tmp` 分别检查用户配额和磁盘余量。多个并行任务会同时生成 128 MiB 的输入、归档和输出，另有后台建包样本。请使用有足够余量的短路径临时目录。前台暂停用例将 GPUI 事件写入匿名内存文件，避免诊断日志自身跨磁盘块改变进程写入计数。用磁盘目录运行以下回归，两种输入都应在暂停期间保持五次采样的进程写入量和暂存字节数不变。
+
+```sh
+for mode in mouse keyboard; do
+    TMPDIR=/var/tmp bash scripts/isolated-kde.sh python -I scripts/gui_engine25.py "$exe" "$lab/pause-$mode" "$mode" 131
+done
+```

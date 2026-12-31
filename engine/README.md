@@ -2,6 +2,8 @@
 
 Taba 动态加载 `engine/7z.dll`，Windows x64，版本 26.06。7-Zip © 1999–2026 Igor Pavlov。发行包保留从官方发布包原样提取的完整 DLL 和对应源码。用户可以在退出程序后替换为自行构建的兼容 DLL。请先在隔离目录验证版本和数据，再用于真实文件。
 
+Linux x86_64 构建 `engine/7z.so`。Taba 在解包到构建目录后，用 [linux-time.inc](linux-time.inc) 替换 `CPP/Common/MyWindows.cpp` 的整个 `TIME_GetBias()` 函数。并发打开 ZIP 时，`localtime_r` 和 `gmtime_r` 各用自己的缓冲区。应用于 Format7zF 动态库和本地 SDK 桥接层，原始源码包、Windows DLL 及其固定摘要不变。重建步骤见 [Linux 手册](../docs/linux.md)。Linux 发行包包含这份修改源码和原包。
+
 - [官方发布与源码](https://github.com/ip7z/7zip/releases/tag/26.06) · [官方下载入口](https://www.7-zip.org/download.html) · [许可说明](https://www.7-zip.org/license.txt)
 - `7z.dll` 与 `License.txt` 来自 `7z2606-x64.exe`。开发脚本用系统 tar 解包，未运行安装程序。
 - `7z2606-src.tar.xz` 是同一版本的完整原始源码，包含构建说明、接口头文件与源文件的具体许可。`COPYING.txt` 与 `unRarLicense.txt` 来自源码包的 DOC 目录。

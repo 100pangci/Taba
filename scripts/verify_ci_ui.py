@@ -1,0 +1,157 @@
+"""Capture actual GPUI package interactions on a private, authenticated Xvfb."""
+import hashlib
+import importlib.util
+import io
+import json
+import shutil
+from pathlib import Path
+import sys
+import tempfile
+import zipfile
+
+spec = importlib.util.spec_from_file_location('desktop_linux', Path(__file__).with_name('desktop_linux.py'))
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+
+
+def view(rows, *keys):
+    boundary = app.trace.stat().st_size
+    app.key(*keys)
+    app.frame(f'rows={rows} ', kind='layout', offset=boundary)
+    app.frame('loading=false', 'busy=false', 'depth=0', offset=boundary)
+
+
+def button(name):
+    layout = app.frame(name+'@', kind='layout')
+    rect = layout.split('buttons=')[1].split()[0].split(name + '@')[1].split('|')[0]
+    return tuple(map(int, rect.split(',')))
+
+
+def control(name):
+    x, y, w, h = button(name)
+    app.click(x + w // 2, y + h // 2)
+
+
+def contents():
+    with zipfile.ZipFile(outer) as archive:
+        assert archive.testzip() is None and archive.read('other.txt') == b'keep'
+        with zipfile.ZipFile(io.BytesIO(archive.read('drivers.zip'))) as inner:
+            assert inner.testzip() is None and len(inner.infolist()) == len(set(inner.namelist()))
+            return {i: inner.read(i) for i in inner.namelist()}
+
+
+def shoot(name, action=None, button_top=None, row=None):
+    # Crop away the address bar. Do not copy raw frames from the private
+    # profile. Refuse to export if the dialog geometry changes.
+    app.frame('viewport=1000x660', 'scale=1 ', kind='layout')
+    assert app.win.get_geometry().x == app.win.get_geometry().y == 0
+    if not action:
+        app.capture(name, '1000x525+0+135')
+        return
+    assert button(action)[1] == button_top, (action, button(action)[1], button_top)
+    frame = app.capture(name, '1000x525+0+135', private=True)
+    y = row - 135
+    # Keep the full private path and the synthetic copy reference out
+    # of public artifacts, including continuation lines of a wrapped label.
+    bottom = y + (68 if action == 'WriteBack' else 22)
+    cover = f'rectangle 162,{y} 836,{bottom}'
+    app.run('magick' if shutil.which('magick') else 'convert', frame, '-strip',
+            '-fill', '#323943', '-draw', cover, app.out / (name + '.png'))
+
+
+with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, lab.Desktop(
+        sys.argv[1], sys.argv[2], 'x11', xvfb_root=temp) as app:
+    # Only this synthetic directory and this application's own window exist
+    # on the new display. No paths from a user configuration are loaded.
+    assert not any(app.out.iterdir())
+    app.env['TMPDIR'] = str(app.home)
+    app.env['GDK_SCALE'] = '1'
+    app.env.pop('GDK_DPI_SCALE', None)
+    outer = app.work / 'demo.zip'
+    files = {'device.cat': b'cat', 'device.inf': b'inf', 'notes.txt': b'first', 'skip.txt': b'keep'}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as inner:
+        for name, data in files.items():
+            inner.writestr(name, data)
+    with zipfile.ZipFile(outer, 'w') as archive:
+        archive.writestr('drivers.zip', buf.getvalue())
+        archive.writestr('other.txt', b'keep')
+    checkout = json.loads(app.run(app.exe,'edit','checkout',outer,'--inner','drivers.zip',
+                                  '--entry','notes.txt','--json'))['data']
+    doc = Path(checkout['file'])
+    assert doc.is_relative_to(app.home) and doc.read_bytes() == files['notes.txt']
+    app.launch()
+    app.win.configure(x=0,y=0,width=1000,height=660)
+    app.d.sync()
+    app.frame('viewport=1000x660','scale=1 ',kind='layout')
+    view(2,'Home','Down','Return')
+    view(4,'Home','Down','Return')
+    app.key('F3')
+    app.frame('field=query')
+    view(2,*'device','Return')
+    app.key('Home','Down','space','Down','space')
+    app.frame('marked=2')
+    app.click(265,194,button=3)
+    app.frame('Extract@',kind='layout')
+    shoot('01-selection')
+    app.key('Up', 'Right')
+    app.frame('Locate@', kind='layout')
+    shoot('01-selection-tools')
+    app.key('Escape')
+    app.frame('Extract@', kind='layout')
+    app.key('Escape','F6')
+    app.frame('field=path')
+    app.key('Control_L+a',*'selected','Return')
+    dest = app.work / 'selected'
+    lab.wait(lambda: (dest/'device.inf').is_file() and (dest/'device.cat').is_file(), 'selected outputs')
+    app.frame('busy=false','field=-','depth=1')
+    assert {p.name:p.read_bytes() for p in dest.iterdir()} == {'device.inf':b'inf','device.cat':b'cat'}
+    view(2,'Escape')
+    view(4,'BackSpace')
+    app.key('F11','F12')
+    app.frame('dark=true','language=English')
+    # Simulate an atomic save by an external document handler.
+    replacement = doc.with_suffix('.next')
+    replacement.write_bytes(b'other')
+    replacement.replace(doc)
+    app.frame('WriteBack@',kind='layout')
+    shoot('02-write-back', 'WriteBack', 396, 270)
+    control('WriteBack')
+    files['notes.txt'] = b'other'
+    lab.wait(lambda: contents() == files, 'ZIP-in-ZIP write-back',20)
+    app.frame('busy=false','depth=0','loading=false')
+    (app.work/'notes.txt').write_bytes(b'new')
+    app.key('Alt_L+i')
+    app.frame('field=path')
+    app.key('Control_L+a', *'notes','period',*'txt','Return')
+    app.frame('Apply@',kind='layout')
+    shoot('03-replace', 'Apply', 407, 259)
+    app.key('Escape')
+    app.frame('depth=0','busy=false')
+    assert contents() == files
+    app.key('Control_L+e')
+    app.frame('Inspect@', kind='layout')
+    shoot('04-edit-manager')
+    app.key('Escape','Alt_L+Return')
+    app.frame('Decode@', kind='layout')
+    control('Decode')
+    app.frame('Apply@', kind='layout')
+    shoot('05-name-preview')
+    app.key('Escape')
+    app.frame('depth=0','busy=false')
+    # The replacement has identical bytes, but a different identity.
+    stale = outer.with_suffix('.replacement')
+    stale.write_bytes(outer.read_bytes())
+    stale.replace(outer)
+    doc.write_bytes(b'pending after external replacement')
+    app.frame('WriteBack@', kind='layout')
+    control('WriteBack')
+    app.frame('depth=1','busy=false')
+    app.frame('Ok@', kind='layout')
+    assert contents() == files and doc.read_bytes() == b'pending after external replacement'
+    shoot('06-write-conflict')
+    app.key('Escape')
+    app.frame('depth=0','busy=false')
+    app.quit()
+    print('Isolated Xvfb GPUI, exact selection, nested write-back and cancel OK')
+    print('SHA-256',hashlib.sha256(app.exe.read_bytes()).hexdigest())

@@ -58,11 +58,69 @@ pub enum Pointer {
     Wheel(i32),
     Pan(isize),
 }
+pub(super) struct ParentMenu {
+    commands: Vec<Cmd>,
+    reasons: Vec<Option<String>>,
+    cursor: usize,
+}
+
+const SECONDARY: &[Cmd] = &[
+    Cmd::Locate,
+    Cmd::Select,
+    Cmd::Anchor,
+    Cmd::Range,
+    Cmd::All,
+    Cmd::Clear,
+    Cmd::Invert,
+    Cmd::OpenArchive,
+    Cmd::OpenWith,
+    Cmd::Salvage,
+];
+
 impl Ui {
     pub fn select_menu(&mut self, menu: Menu, x: i32, y: i32) {
+        self.stop_preflight();
         self.invalidate_input();
         if self.menu.is_none() {
             self.return_focus = self.focus
+        }
+        if matches!(menu, Menu::Context | Menu::Main(2)) && self.repair_source().is_some() {
+            self.request_rar();
+        }
+        self.menu_parent = None;
+        self.menu_snapshot = self.commands(menu);
+        if menu == Menu::Context {
+            self.menu_snapshot.retain(|c| !SECONDARY.contains(c));
+            for cmd in [
+                Cmd::Enter,
+                Cmd::Extract,
+                Cmd::Add,
+                Cmd::Test,
+                Cmd::Preview,
+                Cmd::Delete,
+                Cmd::Find,
+                Cmd::Info,
+                Cmd::Append,
+                Cmd::CopyFiles,
+                Cmd::PasteFiles,
+                Cmd::Actions,
+            ] {
+                if !self.menu_snapshot.contains(&cmd) {
+                    self.menu_snapshot.push(cmd)
+                }
+            }
+        }
+        let b = &self.browser;
+        self.menu_context = (b.generation, b.selection_revision, b.pos.cursor);
+        self.menu_reasons = self
+            .menu_snapshot
+            .iter()
+            .map(|cmd| self.reason(*cmd))
+            .collect();
+        self.menu_engine = self.rar_identity.clone();
+        if self.menu_snapshot.is_empty() {
+            self.close_menu();
+            return;
         }
         self.menu = Some(menu);
         self.menu_item = 0;
@@ -71,7 +129,93 @@ impl Ui {
             self.active = i;
         }
     }
+    // Capability replies are not navigation. Keep the hit map until dismissal.
+    pub(crate) fn menu_changed(&mut self) -> bool {
+        let b = &self.browser;
+        if self.menu.is_some()
+            && self.menu_context != (b.generation, b.selection_revision, b.pos.cursor)
+        {
+            self.close_menu();
+            self.message = self.language().text("error.context").into();
+            return true;
+        }
+        false
+    }
+    fn return_context(&mut self) {
+        if let Some(menu) = self.menu_parent.take() {
+            self.invalidate_input();
+            self.menu_snapshot = menu.commands;
+            self.menu_reasons = menu.reasons;
+            self.menu_item = menu.cursor;
+        } else {
+            self.close_menu()
+        }
+    }
+
+    fn activate_menu(&mut self, i: usize) {
+        if self.menu_changed() {
+            return;
+        }
+        let Some(&cmd) = self.menu_snapshot.get(i) else {
+            return;
+        };
+        if self.menu == Some(Menu::Context) && cmd == Cmd::Actions {
+            if self.menu_parent.is_some() {
+                self.return_context();
+                return;
+            }
+            self.invalidate_input();
+            let mut children = SECONDARY.to_vec();
+            if !self.menu_snapshot.contains(&Cmd::Repair) {
+                children.push(Cmd::Repair)
+            }
+            children.push(Cmd::Actions);
+            let reasons = children.iter().map(|&cmd| self.reason(cmd)).collect();
+            self.menu_parent = Some(ParentMenu {
+                commands: std::mem::replace(&mut self.menu_snapshot, children),
+                reasons: std::mem::replace(&mut self.menu_reasons, reasons),
+                cursor: i,
+            });
+            self.menu_item = 0;
+            return;
+        }
+        if let Some(reason) = self.menu_reasons[i].clone() {
+            self.close_menu();
+            self.message = reason;
+            self.dirty = true;
+        } else if cmd == Cmd::Repair && self.menu_engine != self.rar_identity {
+            self.close_menu();
+            self.message = self.language().text("error.stale").into();
+        } else if matches!(
+            cmd,
+            Cmd::Add
+                | Cmd::Extract
+                | Cmd::Test
+                | Cmd::Delete
+                | Cmd::Info
+                | Cmd::Enter
+                | Cmd::OpenWith
+                | Cmd::OpenArchive
+                | Cmd::Preview
+                | Cmd::Locate
+                | Cmd::Repair
+                | Cmd::Salvage
+        ) {
+            self.prepare(
+                cmd,
+                (cmd == Cmd::Repair)
+                    .then(|| self.menu_engine.clone())
+                    .flatten(),
+            );
+        } else {
+            self.execute(cmd);
+        }
+    }
     pub fn close_menu(&mut self) {
+        self.menu_parent = None;
+        self.menu_reasons.clear();
+        self.menu_engine = None;
+        self.menu_snapshot.clear();
         if self.menu.take().is_some() {
             self.focus = self.return_focus;
             self.invalidate_input();
@@ -88,35 +232,57 @@ impl Ui {
     fn travel(&mut self, loc: Location, locate: Option<String>) {
         self.navigate(loc, Travel::Visit, locate)
     }
-    fn open_row(&mut self) {
+    fn open_row(&mut self, explicit: bool) {
         let b = &self.browser;
         let Some(r) = b.row() else {
             self.execute(Cmd::Up);
             return;
         };
         if r.link {
-            self.fail(Error::new(
-                Code::UnsafePath,
-                "不自动跟随链接，请在地址栏填写实际目录",
-            ));
+            self.fail(Error::msg(Code::UnsafePath, "nav.link_error"));
             return;
         }
-        if b.archive().is_some() && r.dir {
-            self.travel(
-                Place {
-                    source: b.place().source.clone(),
-                    base: r.id.clone(),
-                }
-                .into(),
-                None,
-            );
-        } else if b.archive().is_none() && (r.dir || r.archive.is_some()) {
+        if b.archive().is_some() && (r.dir || explicit || r.archive_candidate()) {
+            let mut place = b.place().clone();
+            if r.dir {
+                place.base.clone_from(&r.id);
+            } else {
+                place.chain.push(r.id.clone());
+                place.base.clear();
+            }
+            self.travel(place.into(), None);
+        } else if b.archive().is_none() && (r.dir || explicit || r.archive_candidate()) {
             self.travel(Place::disk(self.current_dir().join(&r.id)).into(), None);
+        } else if self.can_launch()
+            && edit::candidate(&r.id)
+            && (!self.terminal
+                || ["EDITOR", "VISUAL"]
+                    .iter()
+                    .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())))
+        {
+            self.open_document(false);
         } else {
             self.execute(Cmd::Preview);
         }
     }
     pub fn execute(&mut self, cmd: Cmd) {
+        if !matches!(cmd, Cmd::CycleTheme | Cmd::CycleLanguage) {
+            self.stop_preflight();
+        }
+        // Small forms are built entirely from memory. Resolve large path lists
+        // on the same worker as menu activation, even for toolbar/keyboard input.
+        if self.browser.pos.marked.len() >= 128
+            && self.reason(cmd).is_none()
+            && (cmd == Cmd::Add
+                || matches!(cmd, Cmd::Extract | Cmd::Test) && self.batch_count().is_some())
+        {
+            self.prepare(cmd, None);
+        } else {
+            self.dispatch(cmd, None);
+        }
+    }
+
+    pub(super) fn dispatch(&mut self, cmd: Cmd, mut prepared: Option<(Vec<PathBuf>, bool)>) {
         self.close_menu();
         self.dirty = true;
         if let Some(reason) = self.reason(cmd) {
@@ -136,29 +302,31 @@ impl Ui {
         // A disk level batch selection is resolved before the view is
         // borrowed mutably by the command match below.
         let batch_paths = if matches!(cmd, Cmd::Extract | Cmd::Test) {
-            self.batch_targets()
+            prepared.take().or_else(|| self.batch_targets())
         } else {
             None
         };
         let b = &mut self.browser;
         match cmd {
             Open => {
-                let mut d = Dialog::new(
-                    Sheet::Open,
-                    "打开目录或压缩包",
-                    &[Button::Ok, Button::Close],
-                );
+                let mut d =
+                    Dialog::named(Sheet::Open, "nav.open_title", &[Button::Ok, Button::Close]);
                 d.fields = vec![
-                    Field::text("path", "路径", self.current_dir().display().to_string()),
+                    Field::text("path", "nav.path", self.current_dir().display().to_string()),
                     Field::link("browse", Button::Browse),
                 ];
                 if !self.terminal {
                     d.fields.push(Field::link("file", Button::ChooseFile))
                 }
-                d.lines = vec!["输入路径，或浏览选择可用位置".into()];
+                d.message(Message::text("nav.open_hint"));
                 self.push(d);
             }
-            Enter => self.open_row(),
+            Enter | OpenArchive => self.open_row(cmd == OpenArchive),
+            OpenWith => self.open_document(true),
+            Edits => self.show_edits(),
+            Append => self.append_prompt(),
+            CopyFiles => self.copy_files(SendKind::Clipboard),
+            PasteFiles => self.paste_files(),
             Up | Unfilter => {
                 if let Some((loc, at)) = b.up() {
                     self.travel(loc, at)
@@ -188,9 +356,9 @@ impl Ui {
                 self.load(loc, Travel::Refresh, None, None, true)
             }
             History => {
-                let mut d = Dialog::new(
+                let mut d = Dialog::named(
                     Sheet::History,
-                    "地址历史 · 仅本次会话",
+                    "nav.history_title",
                     &[Button::Close, Button::Ok],
                 );
                 d.lines = b.address_history();
@@ -230,36 +398,95 @@ impl Ui {
             Clear => b.clear_marks(),
             Anchor => {
                 b.pin_start();
-                self.message = "范围起点已设置".into();
+                self.message = self.language().text("nav.mark_anchor").into();
             }
             Range => {
                 b.finish_range();
                 self.message.clear();
             }
+            CycleTheme | CycleLanguage => self.cycle_appearance(cmd == CycleTheme),
             Mouse => {
                 self.mouse = !self.mouse;
                 self.invalidate_input();
-                self.message = if self.mouse {
-                    "鼠标已开启"
-                } else {
-                    "鼠标已关闭 · Ctrl+G 或 m → 选项恢复"
-                }
-                .into();
+                self.message = self
+                    .language()
+                    .text(if self.mouse {
+                        "nav.mouse_on"
+                    } else {
+                        "nav.mouse_off"
+                    })
+                    .into();
             }
             Exit => self.request_exit(),
             Find | Filter => {
-                let mut d = Dialog::new(Sheet::Find, "查找名称", &[Button::Ok, Button::Close]);
+                let mut d = Dialog::named(Sheet::Find, "form.find", &[Button::Ok, Button::Close]);
                 d.lines = vec![b.address()];
-                d.fields = vec![Field::text("query", "名称包含", "")];
+                d.fields = vec![Field::text("query", "form.query", "")];
                 if b.archive().is_some() {
                     d.fields
-                        .push(Field::check("recursive", "在包内递归查找", cmd == Find))
+                        .push(Field::check("recursive", "form.recursive", cmd == Find))
                 }
                 self.push(d)
             }
+            Salvage => {
+                if let Some(source) = self.repair_source() {
+                    self.push(Dialog::salvage(
+                        source,
+                        Binding {
+                            external: None,
+                            source: self.browser.snapshot(false),
+                            engine: None,
+                        },
+                    ));
+                }
+            }
+            Repair => {
+                if let Some(source) = self.repair_source() {
+                    let rev = source
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("rev"));
+                    let mut d = Dialog::named(
+                        Sheet::Repair(source.clone()),
+                        "form.repair",
+                        &[Button::Ok, Button::Close],
+                    );
+                    d.message(Message::new(
+                        "display.source",
+                        [("path", Argument::Raw(source.display().to_string()))],
+                    ));
+                    d.message(Message::text("recovery.wait"));
+                    d.binding = Binding {
+                        external: None,
+                        source: self.browser.snapshot(false),
+                        engine: self.rar_identity.clone(),
+                    };
+                    let control = Control::default();
+                    let worker = control.clone();
+                    let (tx, rx) = mpsc::channel();
+                    d.suggestion = Some(Suggestion(control, rx));
+                    self.readers.latest(ReadKind::Recovery, move || {
+                        if worker.check().is_err() {
+                            return;
+                        }
+                        let _ = tx.send(rar::recovery_plan(&source, &worker).map(|plan| {
+                            let target = match &plan {
+                                Some(plan) => Some(plan.output.clone()),
+                                None if !rev => Some(source.with_extension("repaired.rar")),
+                                _ => None,
+                            };
+                            RecoveryHint {
+                                target,
+                                plan: plan.map(Arc::new),
+                            }
+                        }));
+                    });
+                    d.fields = vec![Field::text("output", "form.saveas", "")];
+                    self.push(d);
+                }
+            }
             Extract | Test | Info => {
                 #[cfg(target_os = "linux")]
-                if cmd == Cmd::Test && batch_paths.is_none() {
+                if cmd == Cmd::Test && batch_paths.is_none() && b.place().chain.is_empty() {
                     let source = if let Some(a) = b.archive() {
                         a.path.clone()
                     } else if let Some(r) = b.package_row() {
@@ -267,27 +494,26 @@ impl Ui {
                     } else {
                         return;
                     };
-                    let mut d = Dialog::new(
+                    let mut d = Dialog::named(
                         Sheet::Test {
                             source: source.clone(),
                         },
-                        "完整性测试",
+                        "form.integrity",
                         &[Button::Ok, Button::Close],
                     );
-                    d.lines = vec![
-                        source.display().to_string(),
-                        "只校验，不解压到磁盘。后台任务需要密码时可在 F8 补充。".into(),
-                    ];
-                    d.fields = vec![Field::check("background", "后台提交（F8 管理）", false)];
+                    d.lines.push(source.display().to_string());
+                    d.message(Message::text("task.test"));
+                    d.fields = vec![Field::check("background", "form.bg", false)];
                     d.focus_button(Button::Ok);
+                    d.binding.source = b.snapshot(false);
                     self.push(d);
                     return;
                 }
                 if let Some(a) = b.archive() {
                     let a = a.clone();
                     self.archive_action(a, cmd);
-                } else if let Some(paths) = batch_paths {
-                    self.batch_form(paths, cmd == Cmd::Test);
+                } else if let Some((paths, directories)) = batch_paths {
+                    self.batch_form(paths, cmd == Cmd::Test, directories);
                 } else if let Some(r) = b.package_row() {
                     let p = b.place().source.join(&r.id);
                     self.run(Operation::Read(p, cmd));
@@ -303,47 +529,55 @@ impl Ui {
                 }
             }
             Help | About => {
-                let mut lines = Vec::from(self.events.header(self.terminal, self.mouse));
-                lines.extend([
-                    "右键没反应时点“操作”，快捷键受限时在列表按 m。".into(),
-                    format!(
-                        "随包 7-Zip 26.06  {}  {}",
-                        if backend_path().is_file() {
-                            "已找到"
-                        } else {
-                            "缺失"
-                        },
-                        backend_path().display()
-                    ),
-                    "双击或 Enter 进入目录。勾选列或 Space 标记，移动光标保留标记。".into(),
-                    "Tab 轮转区域，F9 或 m 打开菜单，方向键选择，Esc 返回。".into(),
-                    "F6 按选区解压。无标记时先确认范围。删除仅作用于明确勾选的包内条目。".into(),
-                ]);
-                if cmd == Help {
-                    lines.extend(
-                        COMMANDS
-                            .iter()
-                            .filter(|c| {
-                                !c.displayed_keys(self.terminal).is_empty()
-                                    && (self.terminal || **c != Mouse)
-                            })
-                            .map(|c| {
-                                format!(
-                                    "{}   {}  /  {}",
-                                    c.displayed_keys(self.terminal),
-                                    MENUS[c.menu()],
-                                    c.label()
-                                )
-                            }),
-                    )
-                }
                 let title = if cmd == Help {
-                    "操作与快捷键"
+                    "form.help"
                 } else {
-                    "关于 Taba"
+                    "cmd.About"
                 };
-                let mut d = Dialog::new(Sheet::Help, title, &[Button::Ok]);
-                d.lines = lines;
+                let mut d = Dialog::named(Sheet::Help, title, &[Button::Ok]);
+                d.lines = Vec::from(
+                    self.events
+                        .header(self.terminal, self.mouse, self.language()),
+                );
+                d.message(Message::new("help.appearance", []));
+                d.message(Message::new("help.right", []));
+                let (tx, rx) = mpsc::channel();
+                d.backend_lookup = Some((d.lines.len(), rx));
+                d.message(Message::new("help.lookup", []));
+                self.readers.latest(ReadKind::Help, move || {
+                    let path = backend_path();
+                    let _ = tx.send((path.is_file(), path));
+                });
+                for id in ["help.open", "help.keys", "help.extract"] {
+                    d.message(Message::new(id, []));
+                }
+                if cmd == Help && !self.terminal {
+                    d.message(Message::text("transfer.batch_hint"));
+                }
+                if cmd == Help {
+                    for &command in COMMANDS {
+                        if command.displayed_keys(self.terminal).is_empty()
+                            || !self.terminal && command == Mouse
+                        {
+                            continue;
+                        }
+                        let key = if self.terminal && command == Cmd::Exit {
+                            "F10 / q".to_owned()
+                        } else if command.hint().is_empty() {
+                            command.displayed_keys(self.terminal)
+                        } else {
+                            command.hint().to_owned()
+                        };
+                        d.message(Message::new(
+                            "help.shortcut",
+                            [
+                                ("key", Argument::Raw(key)),
+                                ("menu", Argument::Text(MENUS[command.menu()])),
+                                ("action", Argument::Text(command.message_id())),
+                            ],
+                        ));
+                    }
+                }
                 self.push(d)
             }
             Reset => {
@@ -352,35 +586,45 @@ impl Ui {
                 p.resized = [false; 6];
                 p.visible = [true; 6];
                 p.sort = Sort::default();
-                if let Err(e) = p.save(SaveGroup::Layout) {
-                    self.fail(e);
-                    return;
+                if let Err(e) = self.persist(p, SaveGroup::Reset) {
+                    self.fail(e)
                 }
-                self.prefs = p;
-                self.horizontal = 0;
-                self.navigate(self.browser.view.location.clone(), Travel::Refresh, None);
             }
-            Add | Preview | Delete | Settings | Layout => self.extended(cmd),
+            Add | Preview | Delete | Settings | Layout => self.extended(cmd, prepared),
         }
     }
     /// 仅 Linux 的显式目录选择和多选进入批量预览；普通包沿用单包流程。
-    pub(super) fn batch_targets(&self) -> Option<Vec<PathBuf>> {
+    pub(super) fn batch_count(&self) -> Option<usize> {
+        if cfg!(target_os = "linux") {
+            self.browser.disk_batch_count()
+        } else {
+            None
+        }
+    }
+    pub(super) fn batch_targets(&self) -> Option<(Vec<PathBuf>, bool)> {
+        self.batch_count()?;
         let b = &self.browser;
-        if !cfg!(target_os = "linux") || b.archive().is_some() {
-            return None;
-        }
         let ids = b.current_ids(true);
-        let mut paths = Vec::with_capacity(ids.len());
-        for id in &ids {
-            let row = b.view.at(b.view.pos(id)?)?;
-            if row.link || row.staging || (!row.dir && (row.archive.is_none() || ids.len() == 1)) {
-                return None;
-            }
-            paths.push(b.place().source.join(&row.id));
-        }
-        (!paths.is_empty()).then_some(paths)
+        let directories = ids.iter().any(|id| {
+            b.view
+                .pos(id)
+                .and_then(|i| b.view.at(i))
+                .is_some_and(|r| r.dir)
+        });
+        Some((
+            ids.into_iter()
+                .map(|id| b.place().source.join(id))
+                .collect(),
+            directories,
+        ))
     }
     pub(super) fn archive_action(&mut self, arc: Arc<Archive>, cmd: Cmd) {
+        let special = self.browser.archive().is_some_and(|a| Arc::ptr_eq(a, &arc))
+            && self.browser.view.catalog.unsafe_reason.is_some()
+            && !MemberPolicy::choices(arc.format).is_empty();
+        self.archive_form(arc, cmd, special);
+    }
+    pub(super) fn archive_form(&mut self, arc: Arc<Archive>, cmd: Cmd, special: bool) {
         match cmd {
             Cmd::Test => self.run(Operation::Test(arc)),
             Cmd::Info => {
@@ -395,36 +639,64 @@ impl Ui {
                     .iter()
                     .filter(|e| !e.dir())
                     .try_fold(0u64, |n, e| n.checked_add(e.size?));
-                let packed = arc
-                    .stamps
-                    .iter()
-                    .try_fold(0u64, |n, s| n.checked_add(s.size));
+                let packed = arc.layer_size();
                 let shown = |n: Option<u64>| n.map(size).unwrap_or_else(|| "–".into());
-                let mut info = vec![
-                    arc.path.display().to_string(),
-                    format!(
-                        "{}   {} 条目   {} 卷",
-                        arc.format.name(),
-                        arc.entries.len(),
-                        arc.parts.len()
-                    ),
-                    format!("原始大小 {}   压缩包 {}", shown(raw), shown(packed)),
-                    format!(
-                        "方法  {}",
-                        if methods.is_empty() {
-                            "–".to_owned()
-                        } else {
-                            methods.into_iter().collect::<Vec<_>>().join(" / ")
-                        }
-                    ),
-                    format!(
-                        "加密  {}   文件名加密  {}",
-                        if arc.encrypted() { "是" } else { "否" },
-                        if arc.header_encrypted { "是" } else { "否" }
-                    ),
-                ];
+                use Argument::{Count, Raw, Text};
+                let mut info = if arc.format == Format::Zip
+                    && self.browser.archive().is_some_and(|a| Arc::ptr_eq(a, &arc))
+                {
+                    let mut form = Dialog::named(
+                        Sheet::Document(DocumentDialog::Names(arc.clone())),
+                        "form.info",
+                        &[Button::Ok, Button::Decode],
+                    );
+                    let choice = ZIP_ENCODINGS
+                        .iter()
+                        .position(|s| *s == arc.zip_encoding())
+                        .unwrap_or_default();
+                    form.fields.push(Field::choice(
+                        "encoding",
+                        "zip.names",
+                        ZIP_ENCODINGS,
+                        choice,
+                    ));
+                    form.focus_button(Button::Ok);
+                    form
+                } else {
+                    Dialog::named(Sheet::Message, "form.info", &[Button::Ok])
+                };
+                info.lines.push(arc.logical_name());
+                info.message(Message::new(
+                    "archive.summary",
+                    [
+                        ("format", Raw(arc.format.name().into())),
+                        ("entries", Count("archive.entries", arc.entries.len())),
+                        ("volumes", Count("archive.volumes", arc.parts.len())),
+                    ],
+                ));
+                info.message(Message::new(
+                    "archive.size",
+                    [("size", Raw(shown(raw))), ("packed", Raw(shown(packed)))],
+                ));
+                let methods = if methods.is_empty() {
+                    "–".to_owned()
+                } else {
+                    methods.into_iter().collect::<Vec<_>>().join(" / ")
+                };
+                info.message(Message::new("archive.methods", [("methods", Raw(methods))]));
+                let yes_no = |yes| Text(if yes { "form.yes" } else { "form.no" });
+                info.message(Message::new(
+                    "archive.encryption",
+                    [
+                        ("data", yes_no(arc.encrypted())),
+                        ("names", yes_no(arc.header_encrypted)),
+                    ],
+                ));
                 if arc.warnings != 0 {
-                    info.push(format!("包头警告 0x{:X}", arc.warnings));
+                    info.message(Message::new(
+                        "archive.warning",
+                        [("code", Raw(format!("{:X}", arc.warnings)))],
+                    ));
                 }
                 let problem = self
                     .browser
@@ -432,13 +704,13 @@ impl Ui {
                     .filter(|current| Arc::ptr_eq(current, &arc))
                     .and(self.browser.view.catalog.unsafe_reason.as_ref());
                 if let Some(reason) = problem {
-                    info.push(reason.clone());
-                } else if let Some(reason) = arc.delete_reason() {
-                    info.push(reason.to_owned());
+                    info.message(Message::error(reason.clone()));
+                } else if let Some(reason) = arc.delete_block() {
+                    info.message(Message::text(reason));
                 } else {
-                    info.push("可在包内选择条目后请求删除".into());
+                    info.message(Message::text("form.delete_hint"));
                 }
-                self.tell("压缩包信息", info);
+                self.push(info);
             }
             Cmd::Extract => {
                 let mut scopes = Vec::new();
@@ -456,35 +728,49 @@ impl Ui {
                     }
                 }
                 let filtered = from_view && self.browser.view.location.filter.is_some();
-                if !filtered {
+                if !filtered && !(from_view && self.browser.view.catalog.unsafe_reason.is_some()) {
                     scopes.push(ExtractionScope::archive(&arc));
+                }
+                if special && !filtered {
+                    if scopes.is_empty() {
+                        scopes.push(ExtractionScope::archive(&arc));
+                    }
+                    for policy in MemberPolicy::choices(arc.format) {
+                        scopes.push(ExtractionScope {
+                            scope: Scope::Resolve(*policy),
+                            selection: Arc::new(Selection::all()),
+                            summary: None,
+                        });
+                    }
+                }
+                if scopes.is_empty() {
+                    self.fail(Error::option("hint.range"));
+                    return;
                 }
                 let choice = Field::choice(
                     "scope",
-                    "提取范围",
-                    scopes.iter().map(ExtractionScope::label),
+                    "form.scope",
+                    scopes.iter().map(ExtractionScope::label_id),
                     0,
                 );
-                let mut d = Dialog::new(
+                let mut d = Dialog::named(
                     Sheet::Extract {
                         arc: arc.clone(),
                         scopes,
                     },
-                    "解压到",
+                    "cmd.Extract",
                     &[Button::Ok, Button::Close],
                 );
                 d.fields = vec![
-                    Field::text(
-                        "path",
-                        "目的地",
-                        suggest_dest(&arc.path).display().to_string(),
-                    ),
+                    Field::text("path", "form.dest", arc.suggested.display().to_string()),
                     Field::link("browse", Button::Browse),
                     choice,
                     conflict_choice(self.prefs.conflict),
-                    #[cfg(target_os = "linux")]
-                    Field::check("background", "后台提交（F8 管理）", false),
                 ];
+                #[cfg(target_os = "linux")]
+                if arc.chain.is_empty() {
+                    d.fields.push(Field::check("background", "form.bg", false));
+                }
                 self.push(d);
                 self.changed();
             }
@@ -492,8 +778,20 @@ impl Ui {
         }
     }
     pub fn changed(&mut self) {
+        if self.dialogs.last().is_some_and(|d| {
+            matches!(
+                d.sheet,
+                Sheet::Document(DocumentDialog::Names(_) | DocumentDialog::Decoded(..))
+            )
+        }) {
+            self.press(Button::Decode);
+            return;
+        }
         if let Some(d) = self.dialogs.last_mut() {
-            d.error.clear();
+            d.clear_problem();
+            if d.suggestion.is_some() {
+                d.target_edited = true;
+            }
             d.show = d.index("show") == 1;
         }
         self.refresh_mapping();
@@ -505,11 +803,6 @@ impl Ui {
         {
             self.refresh_batch();
         }
-        if let Some(d) = self.dialogs.last_mut()
-            && matches!(d.sheet, Sheet::Add { .. } | Sheet::Extract { .. })
-        {
-            d.wrap_lines(self.terminal)
-        }
         self.dirty = true;
     }
     fn submit_address(&mut self) {
@@ -520,7 +813,8 @@ impl Ui {
         }
     }
     pub fn request_exit(&mut self) {
-        if self.pending_exit {
+        self.stop_preflight();
+        if self.saves.blocked() || self.pending_exit {
             return;
         }
         if self.busy() || self.is_loading() || self.dialogs.iter().any(|d| d.continuation.is_some())
@@ -530,9 +824,8 @@ impl Ui {
                 .last()
                 .is_some_and(|d| matches!(d.sheet, Sheet::Exit))
             {
-                let mut d =
-                    Dialog::new(Sheet::Exit, "任务尚未结束", &[Button::Close, Button::Quit]);
-                d.lines = vec!["返回任务，或取消并等待临时文件清理后退出。".into()];
+                let mut d = Dialog::named(Sheet::Exit, "form.exit", &[Button::Close, Button::Quit]);
+                d.message(Message::text("form.exitnote"));
                 self.push(d)
             }
         } else {
@@ -546,8 +839,8 @@ impl Ui {
             for d in std::mem::take(&mut self.dialogs) {
                 if let Some((c, _)) = d.continuation {
                     match d.sheet {
-                        Sheet::Extract { arc, .. } => self.cancel_form(&c, &arc.path, "解压到"),
-                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc.path, "删除"),
+                        Sheet::Extract { arc, .. } => self.cancel_form(&c, &arc, "cmd.Extract"),
+                        Sheet::Delete { arc, .. } => self.cancel_form(&c, &arc, "cmd.Delete"),
                         _ => {
                             c.cancel();
                             c.finish(Phase::Cancelled);
@@ -560,15 +853,15 @@ impl Ui {
     }
     pub(super) fn exit_after_work(&mut self) {
         self.end_waits();
+        if self.confirm_transfer_exit() {
+            return;
+        }
         if !self.terminal && self.last_open.is_some() && self.last_open != self.prefs.last {
             self.prefs.last = self.last_open.clone();
-            if let Err(e) = self.prefs.save(SaveGroup::Recent) {
-                self.tell(
-                    "无法保存最近目录",
-                    vec![e.to_string(), "再次退出可忽略本次保存".into()],
-                );
-                return;
+            if let Err(e) = self.persist(self.prefs.clone(), SaveGroup::Recent) {
+                self.fail(e);
             }
+            return;
         }
         self.exit = true;
     }
@@ -583,8 +876,8 @@ pub const POLICIES: [Conflict; 5] = [
 pub(crate) fn conflict_choice(value: Conflict) -> Field {
     Field::choice(
         "conflict",
-        "同名处理",
-        POLICIES.map(Conflict::label),
+        "form.conflict",
+        POLICIES.map(Conflict::label_id),
         POLICIES.iter().position(|&p| p == value).unwrap(),
     )
 }
@@ -594,6 +887,10 @@ impl Ui {
         self.finish_native(Some(p));
     }
     pub fn close_dialog(&mut self) {
+        if self.saves.blocked() {
+            self.saves.cancel();
+            return;
+        }
         if let Some(d) = self.dialogs.last_mut()
             && d.options.take().is_some()
         {
@@ -608,7 +905,7 @@ impl Ui {
                     } else {
                         self.stop_navigation(true)
                     }
-                    self.message = "已取消密码输入".into();
+                    self.message = self.language().text("form.password_cancel").into();
                 }
                 Sheet::Directory { .. } => self.stop_picker(),
                 Sheet::Open => self.stop_navigation(true),
@@ -619,12 +916,12 @@ impl Ui {
                 }
                 Sheet::Extract { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
-                        self.cancel_form(&control, &arc.path, "解压到")
+                        self.cancel_form(&control, &arc, "cmd.Extract")
                     }
                 }
                 Sheet::Delete { arc, .. } => {
                     if let Some((control, _)) = d.continuation {
-                        self.cancel_form(&control, &arc.path, "删除")
+                        self.cancel_form(&control, &arc, "cmd.Delete")
                     }
                 }
                 Sheet::Conflict => {
@@ -670,22 +967,42 @@ impl Ui {
         }
         if b == Explain {
             if let Some(d) = self.dialogs.last().filter(|d| !d.error.is_empty()) {
-                self.tell(
-                    "错误详情",
-                    vec![d.error.clone(), "关闭可返回原表单继续修改。".into()],
-                );
+                let mut detail = Dialog::named(Sheet::Message, "button.details", &[Button::Ok]);
+                detail.title(Message::text(Button::Explain.label_id()));
+                if let Some((_, msg)) = &d.problem {
+                    detail.message(msg.clone());
+                } else {
+                    detail.lines.push(d.error.clone());
+                }
+                detail.message(Message::text("form.close_back"));
+                self.push(detail);
             }
             return Success(());
         }
-        if self.business(b)? {
+        if self.transfer_button(b)? || self.document_button(b)? || self.business(b)? {
             return Success(());
         }
+        let language = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return Success(());
         };
         let dir = d.directory.clone();
-        d.error.clear();
+        d.clear_problem();
         match b {
+            Rescue => {
+                if let Sheet::Repair(source) = &d.sheet {
+                    let form = Dialog::salvage(
+                        source.clone(),
+                        Binding {
+                            external: None,
+                            source: d.binding.source.clone(),
+                            engine: None,
+                        },
+                    );
+                    self.pop();
+                    self.push(form);
+                }
+            }
             Browse | ChooseFile => {
                 if !self.terminal {
                     self.native = Some(if b == ChooseFile {
@@ -712,10 +1029,10 @@ impl Ui {
                         }
                         New => {
                             if folder.as_os_str().is_empty() {
-                                return Err(Error::invalid("请先选择盘符"));
+                                return Err(Error::option("nav.drive_error"));
                             }
-                            let mut sub = Dialog::new(Sheet::NewDir, "新建目录", &[Ok, Close]);
-                            sub.fields.push(Field::text("name", "目录名称", ""));
+                            let mut sub = Dialog::named(Sheet::NewDir, "form.newdir", &[Ok, Close]);
+                            sub.fields.push(Field::text("name", "form.dirname", ""));
                             self.push(sub)
                         }
                         OpenFolder => {
@@ -740,7 +1057,7 @@ impl Ui {
                     let address = d
                         .lines
                         .get(d.chosen)
-                        .ok_or_else(|| Error::invalid("请选择历史位置"))?
+                        .ok_or_else(|| Error::option("nav.history_pick"))?
                         .clone();
                     self.pop();
                     self.focus = Focus::Address;
@@ -756,7 +1073,7 @@ impl Ui {
                 }
                 Sheet::Directory { dir, paths } => {
                     if self.picker_job.is_some() {
-                        return Err(Error::invalid("目录读取中，请稍候或取消"));
+                        return Err(Error::option("nav.wait_read"));
                     }
                     let p = if d.focus == 0 {
                         normal(&resolve_input(dir, d.get("path")))?
@@ -768,7 +1085,7 @@ impl Ui {
                         dir.clone()
                     };
                     if p.as_os_str().is_empty() {
-                        return Err(Error::invalid("请选择有效位置"));
+                        return Err(Error::option("nav.history_error"));
                     }
                     self.select_folder(p);
                 }
@@ -780,10 +1097,48 @@ impl Ui {
                         ..
                     }) = self.dialogs.iter().rev().nth(1)
                     {
-                        let p = new_folder(dir, &name)?;
+                        let parent = dir.clone();
                         self.pop();
-                        self.picker(p, true);
+                        self.picker_at(parent, true, Some(name));
                     }
+                }
+                Sheet::Salvage(source) => {
+                    if d.get("output").trim().is_empty() {
+                        return Err(Error::option("repair.destination"));
+                    }
+                    let source = source.clone();
+                    let target = normal(&resolve_input(&dir, d.get("output")))?;
+                    d.invalid_field = Some("output");
+                    let form = self.pop().unwrap();
+                    self.start_bound(
+                        Operation::Salvage(source, target),
+                        Control::default(),
+                        None,
+                        form.binding.clone(),
+                    );
+                    self.job.as_mut().unwrap().retry_form = Some(form);
+                }
+                Sheet::Repair(source) => {
+                    if d.binding.engine != self.rar_identity {
+                        return Err(preflight::engine_changed());
+                    }
+                    if d.suggestion.is_some() {
+                        return Err(Error::option("recovery.wait"));
+                    }
+                    if d.get("output").trim().is_empty() {
+                        return Err(Error::option("error.rev"));
+                    }
+                    let source = source.clone();
+                    let target = normal(&resolve_input(&dir, d.get("output")))?;
+                    d.invalid_field = Some("output");
+                    let form = self.pop().unwrap();
+                    self.start_bound(
+                        Operation::Repair(source, target, form.recovery.clone()),
+                        Control::default(),
+                        None,
+                        form.binding.clone(),
+                    );
+                    self.job.as_mut().unwrap().retry_form = Some(form);
                 }
                 Sheet::Open => {
                     let value = expand_path_text(d.get("path"));
@@ -800,7 +1155,7 @@ impl Ui {
                 Sheet::Find => {
                     let query = d.get("query").to_owned();
                     if query.is_empty() {
-                        return Err(Error::invalid("请输入名称的一部分"));
+                        return Err(Error::option("nav.search_query"));
                     }
                     let filter = Some(Filter {
                         query,
@@ -842,7 +1197,7 @@ impl Ui {
             }
             Cancel if matches!(d.sheet, Sheet::Reading(_)) => {
                 self.stop_navigation(true);
-                self.message = "已停止读取".into()
+                self.message = self.language().text("nav.stop_read").into()
             }
             Cancel | Quit => {
                 if b == Quit {
@@ -877,31 +1232,47 @@ impl Ui {
             }
             Details if matches!(d.sheet, Sheet::Tasks) => {
                 if let Some(record) = self.history.iter().rev().nth(d.chosen) {
-                    let mut view = Dialog::new(Sheet::Message, "任务记录", &[Ok, Copy]);
-                    view.lines = record.clone();
+                    let mut view = Dialog::named(Sheet::Message, "form.task", &[Ok, Copy]);
+                    for line in record {
+                        view.message(line.clone());
+                    }
                     self.push(view);
                 }
             }
             Details => {
-                let mut details = Dialog::new(Sheet::Details, "任务详情", &[Ok]);
+                let mut details = Dialog::named(Sheet::Details, "form.detail", &[Ok]);
                 details.lines = self.progress_details();
                 self.push(details)
             }
             Copy => {
-                self.clipboard = Some(d.copy_text.clone().unwrap_or_else(|| d.lines.join("\n")));
-                self.message = if self.terminal {
-                    "已复制到 Taba 内部缓冲区，编辑时 Ctrl+V 粘贴"
-                } else {
-                    "已复制到剪贴板"
-                }
-                .into();
-                d.error.clear();
+                self.clipboard = Some(d.copy_text.clone().unwrap_or_else(|| {
+                    d.lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| localized_line(language, d, i, s))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }));
+                self.message = language
+                    .text(if self.terminal {
+                        "nav.copied_hint"
+                    } else {
+                        "nav.copied"
+                    })
+                    .into();
+                d.clear_problem();
             }
             _ => (),
         }
         Success(())
     }
     pub fn press(&mut self, b: Button) {
+        if self.saves.blocked() {
+            if matches!(b, Button::Close | Button::Cancel) {
+                self.saves.cancel();
+            }
+            return;
+        }
         self.dirty = true;
         if let Err(e) = self.button(b) {
             self.fail(e)
@@ -953,10 +1324,7 @@ impl Ui {
         let records = d.selectable_records();
         if !directory && !records && matches!(k, "pageup" | "pagedown") {
             let step = self.dialog_page as isize;
-            d.top = d
-                .top
-                .saturating_add_signed(if k == "pageup" { -step } else { step })
-                .min(d.lines.len().saturating_sub(1));
+            d.move_lines(if k == "pageup" { -step } else { step });
             return;
         }
         // A batch destination is previewed live, so every edit has to rebuild
@@ -976,6 +1344,15 @@ impl Ui {
         if matches!(k, "pageup" | "pagedown" | "home" | "end" | "up" | "down")
             && (directory || d.fields.is_empty())
         {
+            if d.windowed() {
+                match k {
+                    "home" | "end" => d.edge(k == "end"),
+                    "up" => d.move_lines(-1),
+                    _ => d.move_lines(1),
+                }
+                return;
+            }
+            let last = d.scroll_last();
             let n = if directory || records {
                 &mut d.chosen
             } else {
@@ -983,13 +1360,13 @@ impl Ui {
             };
             *n = match k {
                 "home" => 0,
-                "end" => d.lines.len().saturating_sub(1),
+                "end" => last,
                 "up" => n.saturating_sub(1),
                 "down" => *n + 1,
                 "pageup" => n.saturating_sub(self.dialog_page),
                 _ => *n + self.dialog_page,
             }
-            .min(d.lines.len().saturating_sub(1));
+            .min(last);
             if directory || records {
                 d.focus = 1;
             }
@@ -1034,6 +1411,12 @@ impl Ui {
 impl Ui {
     pub fn key(&mut self, k: &str, repeat: bool) {
         let k = k.trim_start_matches("plain-");
+        if self.saves.blocked() {
+            if matches!(k, "escape" | "ctrl-c") {
+                self.saves.cancel();
+            }
+            return;
+        }
         if repeat
             && !matches!(
                 k,
@@ -1049,6 +1432,27 @@ impl Ui {
         {
             return;
         }
+        // Appearance shortcuts also work over an open menu or a form.
+        // Preserve that surface and its current selection in this case.
+        if let Some(cmd) = [Cmd::CycleTheme, Cmd::CycleLanguage]
+            .into_iter()
+            .find(|cmd| cmd.keys().contains(&k))
+        {
+            if self.menu.is_some() || !self.dialogs.is_empty() {
+                self.cycle_appearance(cmd == Cmd::CycleTheme);
+            } else {
+                self.execute(cmd);
+            }
+            return;
+        }
+        if matches!(k, "escape" | "ctrl-c")
+            && self.preflight.is_some()
+            && self.menu.is_none()
+            && self.dialogs.is_empty()
+        {
+            self.stop_preflight();
+            return;
+        }
         // A keyboard action between two clicks starts a new interaction.
         self.last_click = None;
         self.capture = None;
@@ -1061,6 +1465,29 @@ impl Ui {
             ed.insert(&text);
             self.changed();
             return;
+        }
+        if self.dialogs.is_empty() && self.menu.is_none() && self.focus == Focus::List {
+            if k == "escape" && self.transferring(None) {
+                self.cancel_job();
+                return;
+            }
+            if k == "escape" && (self.cancel_paste() || self.stop_file_drag()) {
+                return;
+            }
+            if !self.busy() && !self.is_loading() {
+                if k == "alt-c" && !self.terminal && self.reason(Cmd::CopyFiles).is_none() {
+                    self.choose_copy_range();
+                    return;
+                }
+                if k == "ctrl-c" && self.reason(Cmd::CopyFiles).is_none() {
+                    self.execute(Cmd::CopyFiles);
+                    return;
+                }
+                if k == "ctrl-v" {
+                    self.execute(Cmd::PasteFiles);
+                    return;
+                }
+            }
         }
         if k == "ctrl-c" {
             if self.terminal
@@ -1101,22 +1528,42 @@ impl Ui {
                     }
                 } else if self.nav.is_some() {
                     self.stop_navigation(true);
-                    self.message = "已停止读取".into();
-                } else {
+                    self.message = self.language().text("nav.stop_read").into();
+                } else if self.editor().is_none() {
+                    // An empty text selection is a no-op. Preserve Ctrl+C as
+                    // interrupt for active tasks and password continuations.
                     self.request_exit()
                 }
             }
             return;
         }
-        if self.terminal && k == "f10" {
+        if self.terminal && k == "f10" && self.menu.is_none() && self.dialogs.is_empty() {
+            // F10 must not close the app while a menu is open or a form is
+            // waiting for an answer. The list shortcut "q" behaves the same.
             self.request_exit();
             return;
         }
         if let Some(menu) = self.menu {
-            let commands = self.commands(menu);
+            if self.menu_changed() {
+                return;
+            }
+            let commands = &self.menu_snapshot;
             let n = commands.len();
+            if n == 0 {
+                self.close_menu();
+                return;
+            }
+            self.menu_item %= n;
             match k {
-                "escape" => self.close_menu(),
+                "escape" => self.return_context(),
+                "left" if self.menu_parent.is_some() => self.return_context(),
+                "right" if menu == Menu::Context && commands[self.menu_item] == Cmd::Actions => {
+                    self.activate_menu(self.menu_item)
+                }
+                "tab" if menu == Menu::Context => self.menu_item = (self.menu_item + 1) % n,
+                "shift-tab" if menu == Menu::Context => {
+                    self.menu_item = (self.menu_item + n - 1) % n
+                }
                 "up" => self.menu_item = (self.menu_item + n - 1) % n,
                 "down" => self.menu_item = (self.menu_item + 1) % n,
                 "left" | "right" | "tab" | "shift-tab" => {
@@ -1133,10 +1580,7 @@ impl Ui {
                         0,
                     )
                 }
-                "enter" | "space" => {
-                    let cmd = commands[self.menu_item];
-                    self.execute(cmd)
-                }
+                "enter" | "space" => self.activate_menu(self.menu_item),
                 _ => (),
             }
             return;
@@ -1178,7 +1622,7 @@ impl Ui {
         if k == "escape" {
             if self.nav.is_some() {
                 self.stop_navigation(true);
-                self.message = "已停止读取".into();
+                self.message = self.language().text("nav.stop_read").into();
             } else if self.focus != Focus::List {
                 self.focus = Focus::List
             } else if self.browser.view.location.filter.is_some() {
@@ -1190,7 +1634,10 @@ impl Ui {
         }
         if self.focus != Focus::List && matches!(k, "left" | "right" | "enter" | "space" | "down") {
             let n = match self.focus {
-                Focus::Tools => 7,
+                Focus::Tools => {
+                    self.visible_tools
+                        + usize::from(self.terminal || self.visible_tools < TOOLBAR.len())
+                }
                 Focus::Menu => 5,
                 Focus::Header => {
                     if self.browser.archive().is_some() {
@@ -1211,7 +1658,10 @@ impl Ui {
             } else {
                 match self.focus {
                     Focus::Menu => self.select_menu(Menu::Main(self.active % 5), 0, 0),
-                    Focus::Tools => self.execute(TOOLBAR[self.active % 7]),
+                    Focus::Tools if self.active >= self.visible_tools => {
+                        self.select_menu(Menu::More, 0, 0)
+                    }
+                    Focus::Tools => self.execute(TOOLBAR[self.active]),
                     Focus::Header => self.sort_by(self.active % n),
                     Focus::Status => self.execute(Cmd::Tasks),
                     _ => (),
@@ -1219,7 +1669,13 @@ impl Ui {
             }
             return;
         }
-        if let Some(command) = COMMANDS.iter().find(|cmd| cmd.keys().contains(&k)) {
+        // A chord the carrier cannot honor stays silent. The desktop has no
+        // mouse capture, so Ctrl+G must not answer with an error either.
+        if let Some(command) = COMMANDS.iter().find(|cmd| {
+            !matches!(cmd, Cmd::CopyFiles | Cmd::PasteFiles)
+                && cmd.keys().contains(&k)
+                && !(**cmd == Cmd::Mouse && !self.terminal)
+        }) {
             self.execute(*command);
             return;
         }
@@ -1253,6 +1709,17 @@ impl Ui {
         }
     }
     pub fn pointer(&mut self, scene: &Scene, x: i32, y: i32, event: Pointer, mods: Mods) {
+        if self.saves.blocked() {
+            if event == Pointer::Up
+                && matches!(
+                    scene.hit(x, y),
+                    Target::Cancel | Target::Button(Button::Close)
+                )
+            {
+                self.saves.cancel();
+            }
+            return;
+        }
         let hit = scene.hit(x, y);
         match event {
             Pointer::Left => self.events.left += 1,
@@ -1297,13 +1764,10 @@ impl Ui {
                         d.chosen = d
                             .chosen
                             .saturating_add_signed(n as isize)
-                            .min(d.lines.len().saturating_sub(1));
+                            .min(d.scroll_last());
                         d.focus = 1;
                     } else {
-                        d.top = d
-                            .top
-                            .saturating_add_signed(n as isize)
-                            .min(d.lines.len().saturating_sub(1));
+                        d.move_lines(n as isize);
                     }
                     self.dirty = true;
                 }
@@ -1410,7 +1874,7 @@ impl Ui {
                     .row()
                     .is_some_and(|r| self.browser.pos.marked.contains(&r.id))
                 {
-                    self.browser.pos.marked.clear();
+                    self.browser.pos.marked = Arc::default();
                     self.browser.toggle(pos)
                 }
                 self.focus = Focus::List;
@@ -1447,13 +1911,7 @@ impl Ui {
                     self.select_menu(Menu::Main(i), x, y)
                 }
             }
-            Target::MenuItem(i) => {
-                if let Some(menu) = self.menu
-                    && let Some(&cmd) = self.commands(menu).get(i)
-                {
-                    self.execute(cmd)
-                }
-            }
+            Target::MenuItem(i) => self.activate_menu(i),
             Target::More => self.select_menu(Menu::More, x, y),
             Target::Command(cmd) => self.execute(cmd),
             Target::Address => {
@@ -1469,7 +1927,7 @@ impl Ui {
             Target::EditCopy => {
                 if let Some(s) = self.editor().and_then(|ed| ed.copy()) {
                     self.clipboard = Some(s);
-                    self.message = "已复制到 Taba 内部缓冲区".into();
+                    self.message = self.language().text("nav.copied_buffer").into();
                 }
             }
             Target::EditPaste => self.key("ctrl-v", false),
@@ -1510,11 +1968,11 @@ impl Ui {
                 b.cursor(pos, mods.shift && pos > 0);
                 if double {
                     self.events.doubles += 1;
-                    self.open_row()
+                    self.open_row(false)
                 } else if mods.ctrl && !mods.shift {
                     b.toggle(pos)
                 } else if simple {
-                    b.pos.marked.clear();
+                    b.pos.marked = Arc::default();
                     b.toggle(pos);
                     if pos == 0 {
                         b.clear_marks()
@@ -1547,7 +2005,7 @@ impl Ui {
             Target::Field(i) => {
                 if let Some(d) = self.dialogs.last_mut() {
                     if let Some(why) = d.fields[i].disabled {
-                        d.error = why.into();
+                        d.set_problem(self.prefs.language.current(), Message::text(why));
                         return;
                     }
                     if matches!(d.fields[i].value, Value::Line(_)) {
@@ -1598,16 +2056,10 @@ impl Ui {
             Target::Page(n) => {
                 if let Some(d) = self.dialogs.last_mut() {
                     if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
-                        d.chosen = d
-                            .chosen
-                            .saturating_add_signed(n)
-                            .min(d.lines.len().saturating_sub(1));
+                        d.chosen = d.chosen.saturating_add_signed(n).min(d.scroll_last());
                         d.focus = 1;
                     } else {
-                        d.top = d
-                            .top
-                            .saturating_add_signed(n)
-                            .min(d.lines.len().saturating_sub(1));
+                        d.move_lines(n);
                     }
                 }
             }

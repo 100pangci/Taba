@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::{Duration, Instant};
 #[derive(Args)]
 pub struct Jobs {
@@ -29,9 +29,9 @@ pub struct Batch {
     action: String,
     #[arg(required=true,num_args=1..)]
     sources: Vec<PathBuf>,
-    #[arg(long, conflicts_with = "recursive", help = "仅扫描目录当前层")]
+    #[arg(long, conflicts_with = "recursive", help = help_text("cli.shallow"))]
     scan: bool,
-    #[arg(long, help = "递归扫描，不跟随链接")]
+    #[arg(long, help = help_text("cli.tree"))]
     recursive: bool,
     #[arg(long)]
     dest: Option<PathBuf>,
@@ -44,12 +44,6 @@ pub struct Batch {
     #[command(flatten)]
     common: Common,
 }
-pub(super) fn extra(v: Value) -> Response {
-    Response {
-        data: Payload::Extra(v),
-        partial: false,
-    }
-}
 pub(super) fn accept(plans: Vec<queue::Plan>, common: &Common) -> Result<Response> {
     let secret = password(common.password_stdin)?;
     Ok(extra(queue::submit(
@@ -61,10 +55,10 @@ pub(super) fn accept(plans: Vec<queue::Plan>, common: &Common) -> Result<Respons
 pub(super) fn manage(a: Jobs, c: &Control) -> Result<Response> {
     let id = a.id.unwrap_or_default();
     if (a.action == "list") != id.is_empty() {
-        return Err(Error::invalid("除 list 外必须指定任务 ID"));
+        return Err(Error::option("usage.id"));
     }
     if (a.action == "password") != a.password_stdin {
-        return Err(Error::invalid("仅 jobs password 需要 --password-stdin"));
+        return Err(Error::option("usage.jobs_stdin"));
     }
     let pass = password(a.password_stdin)?;
     let req = if a.action == "retry" && a.confirm_changed {
@@ -113,14 +107,14 @@ pub(super) fn batch_command(mut a: Batch, c: &Control) -> Result<Response> {
         a.dest = Some(PathBuf::from("."))
     }
     if (a.action == "extract") != a.dest.is_some() {
-        return Err(Error::invalid("批量解压需要 --dest，批量测试不得指定输出"));
+        return Err(Error::option("usage.batch"));
     }
     let conflict = match a.on_conflict.as_str() {
         "rename" => Conflict::Rename,
         "skip" => Conflict::Skip,
         "overwrite" => Conflict::Overwrite,
         "ask" if a.common.background => Conflict::Ask,
-        "ask" => return Err(Error::invalid("仅后台支持等待询问")),
+        "ask" => return Err(Error::option("usage.background")),
         _ => Conflict::Fail,
     };
     let plans = queue::batch(
@@ -166,7 +160,7 @@ pub(super) fn batch_command(mut a: Batch, c: &Control) -> Result<Response> {
                             conflicts.push(m.output.clone());
                         }
                         if mapped.len() > 200_000 {
-                            return Err(Error::new(Code::Limit, "批量预览超过二十万项"));
+                            return Err(Error::msg(Code::Limit, "usage.entries"));
                         }
                     }
                     row["examples"] = json!(examples);
@@ -194,7 +188,7 @@ pub(super) fn batch_command(mut a: Batch, c: &Control) -> Result<Response> {
                     std::thread::sleep(Duration::from_millis(20))
                 }
                 t.join()
-                    .unwrap_or_else(|_| Err(Error::new(Code::Internal, "子项异常退出")))
+                    .unwrap_or_else(|_| Err(Error::msg(Code::Internal, "usage.child")))
             });
             match result {
                 Ok(report) => {

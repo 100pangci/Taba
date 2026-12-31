@@ -56,6 +56,7 @@ fn fixture(root: &Path, name: &str) -> Ui {
         ui.navigate(
             Place {
                 source: archive,
+                chain: Vec::new(),
                 base: "Drivers/x64".into(),
             }
             .into(),
@@ -315,7 +316,7 @@ fn offscreen_windows_frames() {
                                         }
                                         if ink > 50 {
                                             count += 1;
-                                        } else {eprintln!("missing color in toolbar icon {index} ({ink} pixels)");}
+                                        } else {eprintln!("missing color in toolbar icon {index:?} ({ink} pixels)");}
                                     }
                                     checked.set(checked.get()+count);
                                     let scene = &view.read(cx).scene;

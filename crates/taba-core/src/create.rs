@@ -27,34 +27,43 @@ pub fn suggested_name(sources: &[PathBuf], single_directory: bool, format: Forma
     .unwrap_or("压缩包");
     format!("{stem}.{}", format.extension())
 }
-fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
-    if paths.is_empty() {
-        return Err(Error::invalid("至少选择一个文件或目录"));
+pub(crate) fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
+    gather_named(paths, None, output, c)
+}
+pub(crate) fn gather_named(
+    paths: &[PathBuf],
+    names: Option<&[String]>,
+    output: &Path,
+    c: &Control,
+) -> Result<Vec<FileItem>> {
+    if paths.is_empty() || names.is_some_and(|labels| labels.len() != paths.len()) {
+        return Err(Error::option("create.source"));
     }
     let mut seen = HashMap::new();
     let mut files = Vec::new();
     let mut budget = IndexBudget::default();
     let mut stack = Vec::new();
-    for p in paths.iter().rev() {
+    for (i, p) in paths.iter().enumerate().rev() {
+        c.check()?;
         let p = normal(p)?;
         let leaf = p
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::invalid("不能将盘符本身作为来源").at(&p))?
+            .ok_or_else(|| Error::option("create.drive").at(&p))?
             .to_string();
         if key(&p.to_string_lossy()) == key(&output.to_string_lossy())
             || key(&output.to_string_lossy())
                 .starts_with(&format!("{}/", key(&p.to_string_lossy())))
         {
-            return Err(
-                Error::new(Code::UnsafePath, "不能把压缩包放入来源目录，请另选位置").at(output),
-            );
+            return Err(Error::msg(Code::UnsafePath, "create.inside").at(output));
         }
         let _check = DirGuard::take(p.parent().unwrap(), false)?;
         for ancestor in p.parent().unwrap().ancestors() {
             Stage::reject_source(ancestor)?;
         }
-        stack.push((p, leaf))
+        let name = names.map_or(leaf, |labels| labels[i].clone());
+        relative(&name)?;
+        stack.push((p, name))
     }
     while let Some((disk, path)) = stack.pop() {
         IndexBudget::path_depth(&path)?;
@@ -63,13 +72,13 @@ fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>
         relative(&path)?;
         if let Some(first) = seen.insert(key(&path), files.len()) {
             let prior: &FileItem = &files[first];
-            return Err(Error::new(
+            return Err(Error::localized(
                 Code::Ambiguous,
-                format!(
-                    "来源 {} 与 {} 映射到同一个包内名称，请返回调整选择或更名",
-                    prior.disk.display(),
-                    disk.display()
-                ),
+                "error.duplicate",
+                [
+                    ("first", prior.disk.display().to_string()),
+                    ("second", disk.display().to_string()),
+                ],
             )
             .at(path));
         }
@@ -92,11 +101,11 @@ fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>
                 let name = e
                     .file_name()
                     .into_string()
-                    .map_err(|_| Error::new(Code::UnsafePath, "名称不是有效 Unicode").at(&disk))?;
+                    .map_err(|_| Error::msg(Code::UnsafePath, "create.unicode").at(&disk))?;
                 stack.push((e.path(), join_entry(&path, &name)))
             }
         } else if !m.is_file() {
-            return Err(Error::new(Code::UnsafePath, "只支持普通文件和目录").at(disk));
+            return Err(Error::msg(Code::UnsafePath, "create.type").at(disk));
         }
         files.push(FileItem {
             index: files.len() as u32,
@@ -111,7 +120,7 @@ fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>
     }
     Ok(files)
 }
-fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
+pub(crate) fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
     for file in files {
         c.check()?;
         let s = stamp(&file.disk)?;
@@ -120,7 +129,7 @@ fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
             || (!file.dir && file.size != s.size)
             || file.mtime != s.modified.unwrap_or(0)
         {
-            return Err(Error::new(Code::Changed, "来源在建包期间发生变化，请重试").at(&file.disk));
+            return Err(Error::msg(Code::Changed, "create.changed").at(&file.disk));
         }
     }
     Ok(())
@@ -130,7 +139,7 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
     if existing(out)?.is_some() {
         return Err(Error::conflict(out));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if Format::for_path(out) == Some(Format::Rar) {
         return rar::check_names(out, c);
     }
@@ -139,15 +148,13 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
     if !split && Format::for_path(out) != Some(Format::Seven) {
         return Ok(());
     }
-    let parent = out
-        .parent()
-        .ok_or_else(|| Error::invalid("请填写完整的输出路径"))?;
+    let parent = out.parent().ok_or_else(|| Error::option("create.target"))?;
     if existing(parent)?.is_none() {
         return Ok(());
     }
     let name = out
         .file_name()
-        .ok_or_else(|| Error::invalid("无效的压缩文件名"))?
+        .ok_or_else(|| Error::option("create.filename"))?
         .to_string_lossy()
         .to_uppercase();
     for (i, ent) in fs::read_dir(parent)
@@ -186,7 +193,7 @@ fn claim_parts(out: &Path) -> Result<fs::File> {
         .open(&lock)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists || lock.exists() {
-                Error::new(Code::Conflict, "同名分卷正在提交，或有待核对的锁文件").at(lock)
+                Error::msg(Code::Conflict, "create.lock").at(lock)
             } else {
                 Error::io(e, lock)
             }
@@ -196,10 +203,10 @@ fn split_volumes(tmp: &Stage, path: &Path, chunk: u64, c: &Control) -> Result<Ve
     let len = fs::metadata(path)?.len();
     let n = len.div_ceil(chunk);
     if n > 4096 {
-        return Err(Error::invalid("超过 4096 卷限制，请增大分卷容量"));
+        return Err(Error::option("create.limit"));
     }
     check_space(path.parent().unwrap(), len)?;
-    c.stage("拆分分卷", Some(len))?;
+    c.begin("stage.split", Some(len))?;
     let mut result = vec![];
     let mut input = tmp.open_owned(path, false)?;
     let mut buf = vec![0u8; 262144];
@@ -240,7 +247,31 @@ pub(crate) fn create_checked(
     c: &Control,
     expected_rar: Option<&Path>,
 ) -> Result<Report> {
-    #[cfg(not(target_os = "linux"))]
+    create_guarded(output, sources, opts, c, expected_rar, |_| Ok(()))
+}
+
+/// Recheck the listing that authorized the operation after enumeration
+/// and again at publication. The encoder also pins every descendant.
+pub fn create_guarded(
+    output: &Path,
+    sources: &[PathBuf],
+    opts: &CreateOptions,
+    c: &Control,
+    expected_rar: Option<&Path>,
+    verify: impl Fn(&Control) -> Result<()>,
+) -> Result<Report> {
+    create_named(output, sources, opts, c, expected_rar, None, verify)
+}
+pub(crate) fn create_named(
+    output: &Path,
+    sources: &[PathBuf],
+    opts: &CreateOptions,
+    c: &Control,
+    expected_rar: Option<&Path>,
+    names: Option<&[String]>,
+    verify: impl Fn(&Control) -> Result<()>,
+) -> Result<Report> {
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = expected_rar;
     let mut out = normal(output)?;
     opts.validate(&out)?;
@@ -250,12 +281,10 @@ pub(crate) fn create_checked(
     let name = out
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or_else(|| Error::invalid("无效的压缩文件名"))?;
+        .ok_or_else(|| Error::option("create.filename"))?;
     validate_component(name)?;
-    let dir = out
-        .parent()
-        .ok_or_else(|| Error::invalid("请填写完整的输出路径"))?;
-    c.stage("检查目标文件和分卷", None)?;
+    let dir = out.parent().ok_or_else(|| Error::option("create.target"))?;
+    c.begin("stage.output", None)?;
     // Check an existing destination before enumerating potentially large source trees.
     // Never create a missing destination until gather() has ruled out recursion.
     let parent = nearest(dir)?;
@@ -263,13 +292,15 @@ pub(crate) fn create_checked(
     if parent == dir {
         check_new_name(&out, opts.volume.is_some(), c)?;
     }
-    c.stage("检查建包来源", None)?;
-    let files = gather(sources, &out, c)?;
+    c.begin("stage.prepare", None)?;
+    let files = match names {
+        Some(_) => gather_named(sources, names, &out, c)?,
+        None => gather(sources, &out, c)?,
+    };
+    verify(c)?;
     let total = files.iter().map(|v| v.size).fold(0u64, u64::saturating_add);
     if total == 0 && opts.password.is_some() && !opts.encrypt_names {
-        return Err(Error::invalid(
-            "空文件和目录没有可加密的数据，请使用 7z 文件名加密或添加非空文件",
-        ));
+        return Err(Error::option("create.empty"));
     }
     check_space(&parent, total.saturating_add(65536)).map_err(|e| e.space_at(&out))?;
     #[cfg(target_os = "linux")]
@@ -279,17 +310,17 @@ pub(crate) fn create_checked(
     Stage::write(&parent, |tmp| {
         let password = opts.password.as_ref().map(|s| s.as_str());
         let parts = if opts.format == Format::Rar {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 rar::encode(tmp, &files, opts, c, expected_rar)?
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
-                return Err(Error::new(Code::Unsupported, "此平台暂不能创建 RAR"));
+                return Err(Error::msg(Code::Unsupported, "create.platform"));
             }
         } else {
             let stage = tmp.path().join(format!("taba.{}", opts.format.extension()));
-            c.stage("压缩", Some(total))?;
+            c.begin("stage.compress", Some(total))?;
             Run {
                 mode: Mode::Create,
                 format: opts.format,
@@ -324,16 +355,14 @@ pub(crate) fn create_checked(
                 .iter()
                 .any(|v| wanted.get(v.path.as_str()) != Some(&(v.dir(), v.size.unwrap_or(0))))
         {
-            return Err(Error::new(Code::Corrupt, "新包目录与来源不符，已停止交付").at(&out));
+            return Err(Error::msg(Code::Corrupt, "create.mismatch").at(&out));
         }
         if a.header_encrypted != opts.encrypt_names
             || a.entries
                 .iter()
                 .any(|e| !e.dir() && e.size.unwrap_or(0) > 0 && e.encrypted != password.is_some())
         {
-            return Err(
-                Error::new(Code::Unsupported, "引擎未应用预期加密方式，已停止交付").at(&out),
-            );
+            return Err(Error::msg(Code::Unsupported, "create.encryption").at(&out));
         }
         test(&a, password, c)?;
         confirm_sources(&files, c)?;
@@ -355,13 +384,14 @@ pub(crate) fn create_checked(
             }),
             ..Report::default()
         };
-        c.stage("交付压缩包", Some(parts.len() as u64))?;
+        verify(c)?;
+        c.begin("stage.deliver", Some(parts.len() as u64))?;
         // Existing destination directories can be large. Keep the final
         // sibling scan cancellable there. For a new directory its creation
         // already belongs to the non-interruptible publication step.
         #[cfg(target_os = "linux")]
         if stamp(&parent)?.id != parent_id {
-            return Err(Error::new(Code::Changed, "输出目录已被替换").at(&parent));
+            return Err(Error::msg(Code::Changed, "create.replaced").at(&parent));
         }
         let new_dir = parent != dir;
         if new_dir {
@@ -374,11 +404,13 @@ pub(crate) fn create_checked(
             _guard.verify(dir)?;
             let f = fs::File::open(_guard.anchor())?;
             f.try_lock()
-                .map_err(|_| Error::new(Code::Conflict, "目标目录已有任务正在提交").at(dir))?;
+                .map_err(|_| Error::msg(Code::Conflict, "create.busy").at(dir))?;
             f
         };
         #[cfg(windows)]
-        let _group = if opts.format == Format::Seven {
+        let _group = if opts.format == Format::Seven
+            || (opts.format == Format::Rar && opts.volume.is_some())
+        {
             Some(claim_parts(&out)?)
         } else {
             None
@@ -394,7 +426,7 @@ pub(crate) fn create_checked(
                     .file_name()
                     .and_then(|p| p.to_str())
                     .and_then(|s| s.strip_prefix("taba."))
-                    .ok_or_else(|| Error::invalid("RAR 卷名不符合预期"))?;
+                    .ok_or_else(|| Error::option("create.rar_name"))?;
                 out.with_extension(suffix)
             } else if opts.volume.is_some() {
                 dir.join(format!("{name}.{:03}", i + 1))

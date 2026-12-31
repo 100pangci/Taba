@@ -45,9 +45,9 @@ def table():
     tests = verified["cli_cases"]
     text += [
         "",
-        f"九项 Cargo 检查通过。[工作区测试](../evidence/build/03-tests.log) {passed} 项通过，0 失败，{ignored} 项需专用环境。终端异常恢复单独在 ConPTY 执行，D3D11 绘制{'另跑通过' if verified['render'] else '未测试'}。独立构建和精简 CLI 测试通过。[依赖树和实际编译记录](../evidence/build/isolation.txt) 未发现 GPUI、渲染链进入控制台，精简版也未编译 Ratatui、Crossterm 或 Classic。",
+        f"Cargo 检查通过。[工作区测试](../evidence/build/03-tests.log) {passed} 项通过，0 失败，{ignored} 项需专用环境。终端异常恢复单独在 ConPTY 执行，D3D11 绘制{'另跑通过' if verified['render'] else '未测试'}。[完整包依赖树](../evidence/build/isolation.txt) 已核对桌面和终端依赖。",
         "",
-        f"完整、独立终端、精简 CLI 的 PowerShell 检查各通过 {tests['full']}、{tests['terminal']}、{tests['cli-only']} 项。[跨入口](../evidence/cross.json) 共 {verified['archive_readbacks']} 次解包树比对。[80 × 24 终端](../evidence/conpty/routes.json) 的事件统计如下，自由文本不计入键盘命令数。",
+        f"完整包的 PowerShell 检查通过 {tests['full']} 项。[跨入口](../evidence/cross.json) 共 {verified['archive_readbacks']} 次解包树比对。[80 × 24 终端](../evidence/conpty/routes.json) 的事件统计如下，自由文本不计入键盘命令数。",
         "",
         "| 路线 | 键盘命令组 | 鼠标事件组 |",
         "| --- | ---: | ---: |",

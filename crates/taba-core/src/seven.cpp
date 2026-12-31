@@ -561,7 +561,11 @@ struct Extract final : IArchiveExtractCallback, ICryptoGetTextPassword {
 };
 struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGetTextPassword {
     Job &job;
-    explicit Update(Job &j) : job(j) {}
+    IInArchive *const original; // Borrowed for the synchronous UpdateItems call.
+    Update(Job &j, IInArchive *source) : job(j), original(source) {}
+    bool empty_replacement(const Item &it) const noexcept {
+        return job.r.mode == 7 && it.index != D(-1) && (it.dir & 2) && it.file.size == 0;
+    }
     REFCOUNT
     QUERY(IArchiveUpdateCallback)
     MORE(IProgress) MORE(ICryptoGetTextPassword2) MORE(ICryptoGetTextPassword) END_QUERY
@@ -574,11 +578,18 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
     HR GetUpdateItemInfo(D i, Int32 *data, Int32 *props, D *old) noexcept override {
         if (i >= job.r.count)
             return E_INVALIDARG;
-        bool fresh = job.r.mode == 3;
+        // Mode 7 mixes exact retained indices, new records and data-only
+        // replacements. Preserve old properties when changing only a stream.
+        const auto &item = job.r.items[i];
+        const bool fresh = job.r.mode == 3 || (job.r.mode == 7 && item.index == D(-1));
+        const bool replace = job.r.mode == 7 && (item.dir & 2) != 0;
         if (data)
-            *data = fresh;
+            *data = fresh || replace;
+        // For empty files 7z copies the entire old record if newProps is
+        // false, including its stream flag, length and CRC. Rebuild that
+        // record from the original metadata and the new zero size instead.
         if (props)
-            *props = fresh;
+            *props = fresh || empty_replacement(item);
         if (old)
             *old = fresh ? D(-1) : job.r.items[i].index;
         return job.check();
@@ -593,6 +604,9 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         std::memset(v, 0, sizeof(*v));
         v->vt = VT_EMPTY;
 #endif
+        if (empty_replacement(it) &&
+            (id == kpidPath || id == kpidAttrib || id == kpidCTime || id == kpidATime || id == kpidMTime))
+            return original->GetProperty(it.index, id, v);
         switch (id) {
         case kpidPath:
             v->vt = VT_BSTR;
@@ -603,7 +617,7 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         case kpidIsDir:
         case kpidIsAnti:
             v->vt = VT_BOOL;
-            v->boolVal = (id == kpidIsDir && it.dir) ? VARIANT_TRUE : VARIANT_FALSE;
+            v->boolVal = (id == kpidIsDir && (it.dir & 1)) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case kpidSize:
             v->vt = VT_UI8;
@@ -611,7 +625,7 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
             break;
         case kpidAttrib:
             v->vt = VT_UI4;
-            v->ulVal = it.dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+            v->ulVal = (it.dir & 1) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
             break;
         case kpidMTime:
             if (it.file.mtime) {
@@ -628,7 +642,7 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
             return E_INVALIDARG;
         CHECK(job.check(3, i));
         auto &it = job.r.items[i];
-        if (it.dir || job.r.mode != 3)
+        if ((it.dir & 1) || (job.r.mode != 3 && !(job.r.mode == 7 && (it.dir & 2))))
             return S_OK;
         try {
             Owned<Input> file(new Input(job, true));
@@ -704,16 +718,21 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
         CHECK(arc->GetProperty(i, kpidMethod, &method));
         row.path = path.str();
         row.method = method.str();
-        if (!row.path)
+        // 单流 handler 可以没有名称。目录容器仍由 Rust 回调拒绝空路径。
+        if (!row.path && path.vt != VT_EMPTY)
             return job.fail(11);
-        row.path_len = SysStringLen(path.bstrVal);
+        row.path_len = row.path ? SysStringLen(path.bstrVal) : 0;
         auto number = [&](PROPID id, U other = 0) -> U {
             Value v;
             if (arc->GetProperty(i, id, &v) != S_OK)
                 return other;
             return v.num(other);
         };
-        row.size = number(kpidSize, UINT64_MAX);
+        // Solid NSIS reports distance to the next compressed record as
+        // EstimatedSize. It can include unrelated padding. Never publish
+        // this estimate as an exact length or use it for integrity checks.
+        row.size = (job.r.format == 9 && number(kpidSolid))
+                       ? UINT64_MAX : number(kpidSize, UINT64_MAX);
         row.packed = number(kpidPackSize, UINT64_MAX);
         row.mtime = number(kpidMTime);
         row.attributes = (D)number(kpidAttrib);
@@ -721,13 +740,14 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
         row.atime = number(kpidATime);
         Value comment;
         if (arc->GetProperty(i, kpidComment, &comment) == S_OK && comment.vt != VT_EMPTY)
-            CHECK(job.check(10));
+            CHECK(job.check(11));
         if (number(kpidIsDir))
             row.flags |= 1;
         if (number(kpidEncrypted))
             row.flags |= 2;
         auto crc = number(kpidCRC, UINT64_MAX);
-        if (crc != UINT64_MAX) {
+        if (crc != UINT64_MAX &&
+            !(job.r.mode == 5 && (number(kpidSplitBefore) || number(kpidSplitAfter)))) {
             row.flags |= 4;
             row.crc = (D)crc;
         }
@@ -761,6 +781,7 @@ HRESULT settings(Job &job, IOutArchive *arc) {
     key(L"x").u32(r.level);
     key(L"mt").u32(1);
     if (r.format == 7) {
+        key(L"s").boolean(false);
         key(L"0").text(r.level ? L"LZMA2" : L"Copy");
         if (r.dict)
             key(L"0d").u32(r.dict);
@@ -775,6 +796,22 @@ HRESULT settings(Job &job, IOutArchive *arc) {
     return props->SetProperties(keys, values, n);
 }
 using Factory = HRESULT(WINAPI *)(const GUID *, const GUID *, void **);
+// Ask the engine for the handlers it really has. The reader and the writer
+// ask the same factory, so the answer matches the files this build opens.
+unsigned probe_formats(Factory create, const BYTE *formats, unsigned count) {
+    unsigned mask = 0;
+    if (!formats || count > 28) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, formats[i], 0, 0}};
+        Owned<IInArchive> reader;
+        Owned<IOutArchive> writer;
+        if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p)
+            mask |= 1u << i;
+        if (i < 2 && create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
+            mask |= 1u << (28+i);
+    }
+    return mask;
+}
 HRESULT execute(Job &job, Factory create) {
     const auto &r = job.r;
     GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, (BYTE)r.format, 0, 0}};
@@ -786,14 +823,19 @@ HRESULT execute(Job &job, Factory create) {
         for (D i = 0; i < r.part_count; i++)
             CHECK(source->add(r.parts[i]));
         Owned<Open> open(new Open(job));
-        U start = 0;
+        U start = 4u << 20;
         CHECK(arc->Open(source.p, &start, open.p));
+        // Only explicit salvage may inspect the readable prefix. Never
+        // expose its index to ordinary list/test/extract/update.
+        const bool salvage = r.mode == 5 || r.mode == 6;
         if (r.volume_count) {
             // RAR 与 RAR5 将必需但缺失的后续卷记录在 kpidError。
             Value missing, used, first;
             if (arc->GetArchiveProperty(kpidError, &missing) == S_OK &&
-                missing.vt == VT_BSTR && missing.bstrVal && missing.bstrVal[0])
-                return job.fail(16);
+                missing.vt == VT_BSTR && missing.bstrVal && missing.bstrVal[0]) {
+                if (!salvage) return job.fail(16);
+                CHECK(job.check(9, 0, 1ULL << 32));
+            }
             if (arc->GetArchiveProperty(kpidVolumeIndex, &first) == S_OK && first.num())
                 return job.fail(16);
             if (arc->GetArchiveProperty(kpidNumVolumes, &used) == S_OK && used.num() &&
@@ -801,16 +843,21 @@ HRESULT execute(Job &job, Factory create) {
                 return job.fail(17);
         }
         Value err;
-        if (arc->GetArchiveProperty(kpidErrorFlags, &err) == S_OK && err.num())
-            return job.fail(job.asked ? 3 : 4);
+        if (arc->GetArchiveProperty(kpidErrorFlags, &err) == S_OK && err.num()) {
+            if (!salvage || job.asked) return job.fail(job.asked ? 3 : 4);
+            CHECK(job.check(9, 0, err.num()));
+        }
         Value warning;
         if (arc->GetArchiveProperty(kpidWarningFlags, &warning) == S_OK && warning.num())
             CHECK(job.check(9, 0, warning.num()));
         if (job.asked)
             CHECK(job.check(8));
+        Value solid;
+        if (r.format == 7 && arc->GetArchiveProperty(kpidSolid, &solid) == S_OK && solid.num())
+            CHECK(job.check(12));
         Value comment, physical;
         if (arc->GetArchiveProperty(kpidComment, &comment) == S_OK && comment.vt != VT_EMPTY)
-            CHECK(job.check(10));
+            CHECK(job.check(11));
         if (arc->GetArchiveProperty(kpidPhySize, &physical) == S_OK && physical.num() &&
             physical.num() != source->offsets.back())
             CHECK(job.check(10));
@@ -818,11 +865,11 @@ HRESULT execute(Job &job, Factory create) {
         CHECK(arc->GetNumberOfItems(&count));
         if (count > 2000000)
             return job.fail(8);
-        if (r.mode == 0) {
+        if (r.mode == 0 || r.mode == 5) {
             CHECK(job.check(1, 0, count));
             return list(job, arc.p, count);
         }
-        if (r.mode == 1 || r.mode == 2) {
+        if (r.mode == 1 || r.mode == 2 || r.mode == 6) {
             Owned<Extract> cb(new Extract(job));
             std::vector<D> indices;
             for (D i = 0; i < r.count; i++)
@@ -831,6 +878,8 @@ HRESULT execute(Job &job, Factory create) {
                                 indices.empty() ? D(-1) : D(indices.size()), r.mode == 2, cb.p);
         }
         CHECK(arc->QueryInterface(IID_IOutArchive, writer.put()));
+        if (r.mode == 7)
+            CHECK(settings(job, writer.p));
     } else {
         CHECK(create(&handler, &IID_IOutArchive, writer.put()));
         CHECK(settings(job, writer.p));
@@ -839,7 +888,7 @@ HRESULT execute(Job &job, Factory create) {
     if (!dest->file.valid())
         return job.io();
     CHECK(dest->register_file(UINT32_MAX));
-    Owned<Update> cb(new Update(job));
+    Owned<Update> cb(new Update(job, arc.p));
     CHECK(writer->UpdateItems(dest.p, r.count, cb.p));
 #ifdef _WIN32
     if (!FlushFileBuffers(dest->file.h))
@@ -851,25 +900,28 @@ HRESULT execute(Job &job, Factory create) {
     return S_OK;
 }
 }
-#ifndef _WIN32
-extern "C" unsigned taba_probe(const char *path) noexcept {
+#ifdef _WIN32
+extern "C" unsigned taba_probe(const wchar_t *path, const BYTE *formats, unsigned count) noexcept {
+    if (!path || !path[0]) return 0;
+    // Load the exact absolute path chosen by the caller; never search the
+    // current directory or the library path.
+    auto library = LoadLibraryExW(path, nullptr,
+                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) return 0;
+    unsigned mask = 0;
+    auto create = reinterpret_cast<Factory>(GetProcAddress(library, "CreateObject"));
+    if (create) mask = probe_formats(create, formats, count) | (1u << 31);
+    FreeLibrary(library);
+    return mask;
+}
+#else
+extern "C" unsigned taba_probe(const char *path, const BYTE *formats, unsigned count) noexcept {
     if (!path || path[0] != '/') return 0;
     void *library = ::dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!library) return 0;
     unsigned mask = 0;
     auto create = reinterpret_cast<Factory>(::dlsym(library, "CreateObject"));
-    if (create) {
-        const BYTE formats[] = {1, 7, 3, 0xcc};
-        for (unsigned i = 0; i < 4; ++i) {
-            GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, formats[i], 0, 0}};
-            Owned<IInArchive> reader;
-            Owned<IOutArchive> writer;
-            if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p)
-                mask |= 1u << i;
-            if (i < 2 && create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
-                mask |= 16u << i;
-        }
-    }
+    if (create) mask = probe_formats(create, formats, count) | (1u << 31);
     ::dlclose(library);
     return mask;
 }

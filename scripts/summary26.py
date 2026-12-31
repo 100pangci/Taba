@@ -7,17 +7,16 @@ import sys
 source = Path(sys.argv[1]).resolve(strict=True)
 dest = Path(sys.argv[2])
 data = json.loads((source / 'matrix.json').read_text())
-columns = {'full/gui-mouse', 'full/gui-keys', 'full/tui-mouse', 'full/tui-keys',
-           'terminal/tui-mouse', 'terminal/tui-keys'}
+columns = {'full/gui-mouse', 'full/gui-keys', 'full/tui-mouse', 'full/tui-keys'}
 expected = {(col, n) for col in columns for n in range(1, 17)}
-if len(data['cells']) != 96 or {(c['column'], c['id']) for c in data['cells']} != expected:
+if len(data['cells']) != len(expected) or {(c['column'], c['id']) for c in data['cells']} != expected:
     sys.exit('缺列、重复或编号异常')
 if data['summary'] != {col: {'通过': 16} for col in columns}:
     sys.exit('未全部通过')
 
 
 def check_path(value):
-    if not re.fullmatch(r'(?:[0-9]{2}-all/)?(?:full|terminal)/(?:gui|tui)-(?:mouse|keys)-[0-9]+/run.json', value):
+    if not re.fullmatch(r'(?:[0-9]{2}-all/)?full/(?:gui|tui)-(?:mouse|keys)-[0-9]+/run.json', value):
         sys.exit('意外证据路径')
     return value
 
@@ -40,7 +39,11 @@ for cell in data['cells']:
     cells.append(row)
 
 commands = data['command_audit']
-if len(commands) != 33 or set(commands) != set(data['command_evidence']):
+import runpy
+phase30 = runpy.run_path(str(Path(__file__).with_name('routes30.py')))
+if data.get('supplement') != {col: {'301': True, '302': True, '303': True} for col in columns}:
+    sys.exit('新增专项缺证')
+if len(commands) != 43 or set(commands) != phase30['REQUIRED'] or set(commands) != set(data['command_evidence']):
     sys.exit('命令附表不完整')
 links = {}
 for cmd, results in commands.items():
@@ -59,7 +62,7 @@ for cmd, results in commands.items():
             sys.exit('命令证据与单元格不对应')
         links[cmd][col] = dict(evidence=evidence, scenario=link['scenario'])
 
-result = dict(summary=data['summary'], cells=cells, command_audit=commands, command_evidence=links)
+result = dict(summary=data['summary'], cells=cells, command_audit=commands, command_evidence=links, supplement=data['supplement'])
 dest.mkdir(parents=True, exist_ok=True)
 with (dest / 'matrix.json').open('x') as stream:
     json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)
@@ -68,6 +71,6 @@ with (dest / 'matrix.md').open('x') as stream:
     stream.write('# Linux 双包自动化回归\n\n[动作计数、耗时与命令证据](matrix.json)按本地批次的相对路径索引。共用流程不重复累加。\n\n')
     for title, rows in [('场景', {f'{n:02}': {c['column']: c['status'] for c in cells if c['id'] == n} for n in range(1, 17)}), ('命令', commands)]:
         if title == '命令':stream.write('\n')
-        stream.write('|' + title + '|' + '|'.join(data['summary']) + '|\n|' + '---|' * 7 + '\n')
+        stream.write('|' + title + '|' + '|'.join(data['summary']) + '|\n|' + '---|' * (1 + len(data['summary'])) + '\n')
         for label, values in rows.items():
             stream.write('|' + label + '|' + '|'.join(values[k] for k in data['summary']) + '|\n')

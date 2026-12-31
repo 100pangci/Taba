@@ -38,6 +38,8 @@ pub enum Review {
         background: bool,
         source: PathBuf,
         request: ExtractRequest,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        policy: Option<MemberPolicy>,
     },
     Delete {
         source: PathBuf,
@@ -49,11 +51,11 @@ pub enum Review {
 pub(super) fn create_destination(d: &Dialog, format: Format) -> Result<PathBuf> {
     let name = d.get("name");
     if name.is_empty() {
-        return Err(Error::invalid("请填写压缩包文件名"));
+        return Err(Error::option("error.name"));
     }
     validate_component(name)?;
     if d.get("path").is_empty() {
-        return Err(Error::invalid("请填写保存位置"));
+        return Err(Error::option("error.folder"));
     }
     let mut output = normal(&resolve_input(
         &resolve_input(&d.directory, d.get("path")),
@@ -72,7 +74,7 @@ pub(super) fn create_destination(d: &Dialog, format: Format) -> Result<PathBuf> 
 }
 impl Ui {
     pub(super) fn form_operation(&self) -> Result<Operation> {
-        let missing = || Error::invalid("当前没有待确认的写入请求");
+        let missing = || Error::option("task.stale");
         let d = self
             .dialogs
             .iter()
@@ -89,18 +91,23 @@ impl Ui {
             }
             Sheet::Extract { arc, scopes } => {
                 if d.get("path").is_empty() {
-                    return Err(Error::invalid("请填写目的地"));
+                    return Err(Error::option("batch.goal"));
                 }
                 let dest = normal(&resolve_input(&d.directory, d.get("path")))?;
                 if !d.range_ready() {
-                    return Err(Error::invalid("请等待提取范围核对完成"));
+                    return Err(Error::option("task.wait_scope"));
                 }
-                let selection = scopes
-                    .get(d.index("scope"))
-                    .ok_or_else(missing)?
-                    .selection
-                    .as_ref()
-                    .clone();
+                let choice = scopes.get(d.index("scope")).ok_or_else(missing)?;
+                let policy = match choice.scope {
+                    Scope::Resolve(p) => {
+                        if d.index("background") == 1 {
+                            return Err(Error::option("task.background_unsupported"));
+                        }
+                        Some(p)
+                    }
+                    _ => None,
+                };
+                let selection = choice.selection.as_ref().clone();
                 let conflict = POLICIES[d.index("conflict")];
                 Ok(Operation::Extract(
                     arc.clone(),
@@ -109,6 +116,7 @@ impl Ui {
                         dest,
                         conflict,
                     },
+                    policy,
                 ))
             }
             Sheet::Delete { arc, req, .. } => Ok(Operation::Delete(arc.clone(), req.clone())),
@@ -143,7 +151,8 @@ impl Ui {
                 recovery_percent: o.recovery_percent,
                 cache_dir: o.cache_dir.clone(),
             },
-            Operation::Extract(a, request) => Review::Extract {
+            Operation::Extract(a, request, policy) => Review::Extract {
+                policy,
                 background,
                 source: a.path.clone(),
                 request,
@@ -152,7 +161,7 @@ impl Ui {
                 source: a.path.clone(),
                 request,
             },
-            _ => return Err(Error::invalid("此命令没有写入请求")),
+            _ => return Err(Error::option("task.no_write")),
         })
     }
 }

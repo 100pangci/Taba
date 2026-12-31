@@ -147,6 +147,59 @@ fn occupied_target_never_erases_old_content_and_lists_prior_writes() {
     assert_eq!(fs::read(&inf).unwrap(), b"Taba demo, inert x64 text\r\n");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn sidecar_must_not_detach_an_idle_writer() {
+    let dir = sandbox();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, b"first").unwrap();
+    let mut writer = File::options().write(true).open(&path).unwrap();
+    let before = stamp(&path).unwrap();
+    let saved = save_sidecar(&path, Some(&before), b"draft");
+    writer.write_all(b"other").unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
+    assert_eq!(fs::read(&path).unwrap(), b"other");
+    assert_eq!(stamp(&path).unwrap().id, before.id);
+    assert!(saved.is_err());
+    let mut reader = File::open(&path).unwrap();
+    save_sidecar(&path, Some(&stamp(&path).unwrap()), b"merged").unwrap();
+    assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "other");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(reader);
+    assert_eq!(fs::read(&path).unwrap(), b"merged");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn extraction_must_not_detach_an_idle_writer() {
+    let dir = sandbox();
+    let path = dir.path().join("打印机.inf");
+    fs::write(&path, b"first").unwrap();
+    let mut writer = File::options().write(true).open(&path).unwrap();
+    let before = stamp(&path).unwrap();
+    let c = Control::default();
+    let a = driver(&c);
+    let mut req = request(dir.path());
+    req.selection.entries = vec!["打印机.inf".into()];
+    req.conflict = Conflict::Overwrite;
+    let result = extract(&a, &req, None, &c);
+    writer.write_all(b"other").unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
+    assert_eq!(fs::read(&path).unwrap(), b"other");
+    assert_eq!(stamp(&path).unwrap().id, before.id);
+    assert!(result.is_err());
+    let mut reader = File::open(&path).unwrap();
+    extract(&a, &req, None, &Control::default()).unwrap();
+    assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "other");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(reader);
+    assert_eq!(fs::read(&path).unwrap(), b"Taba demo, inert x64 text\r\n");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn mismatched_directory_has_separate_policy() {
     let dir = sandbox();
@@ -208,7 +261,6 @@ fn noise(path: &Path) {
 }
 fn pause_and_observe(control: &Control, stage: &str, resume: bool) {
     wait(control, |p| p.stage == stage && p.bytes >= 131072);
-    control.pause();
     let before = wait(control, |p| p.phase == Phase::Paused);
     thread::sleep(Duration::from_millis(160));
     let after = control.snapshot();
@@ -235,6 +287,7 @@ fn real_backend_work_stops_and_resumes_or_cancels() {
     noise(&source);
     for resume in [false, true] {
         let c = Control::default();
+        c.pause_at_bytes("压缩", 131072);
         let w = c.clone();
         let p = path.clone();
         let src = source.clone();
@@ -267,6 +320,7 @@ fn real_backend_work_stops_and_resumes_or_cancels() {
     let dest = dir.path().join("out");
     for resume in [false, true] {
         let c = Control::default();
+        c.pause_at_bytes("测试压缩包", 131072);
         let w = c.clone();
         let arc = a.clone();
         let job = thread::spawn(move || test(&arc, None, &w));
@@ -278,6 +332,7 @@ fn real_backend_work_stops_and_resumes_or_cancels() {
             assert_eq!(res.unwrap_err().code, Code::Cancelled);
         }
         let c = Control::default();
+        c.pause_at_bytes("解压并校验", 131072);
         let w = c.clone();
         let arc = a.clone();
         let req = ExtractRequest {
@@ -330,6 +385,141 @@ fn remove_first(a: &Archive) -> DeleteRequest {
         },
     )
     .unwrap()
+}
+
+fn unknown_extra() -> Vec<u8> {
+    // Insert a legal vendor field on the last central header only.
+    let mut bytes = include_bytes!("data/打印机驱动.zip").to_vec();
+    let eocd = bytes.len() - 22;
+    assert_eq!(&bytes[eocd..eocd + 4], b"PK\x05\x06");
+    let last = bytes.windows(4).rposition(|n| n == b"PK\x01\x02").unwrap();
+    assert_eq!(&bytes[last + 30..last + 34], &[0; 4]);
+    let old = u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap());
+    let field = b"\x37\x13\x02\x00ab";
+    bytes[last + 30..last + 32].copy_from_slice(&(field.len() as u16).to_le_bytes());
+    bytes[eocd + 12..eocd + 16].copy_from_slice(&(old + field.len() as u32).to_le_bytes());
+    bytes.splice(eocd..eocd, field.iter().copied());
+    bytes
+}
+
+#[test]
+fn catalog_blocks_edits_for_unpreservable_zip_metadata_before_activation() {
+    let dir = sandbox();
+    let path = dir.path().join("opaque.zip");
+    let before = unknown_extra();
+    fs::write(&path, &before).unwrap();
+    let c = Control::default();
+    let cat = Catalog::read(&path, None, &c).unwrap();
+    let archive = cat.archive.as_ref().unwrap();
+    test(archive, None, &c).unwrap();
+    assert_eq!(cat.update_block, Some("update.zip"));
+    assert_eq!(cat.delete_block, Some("update.zip"));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn a_hidden_block_on_a_renamed_outer_zip_blocks_even_a_writable_inner_zip() {
+    let dir = sandbox();
+    let leaf = dir.path().join("inner.zip");
+    fs::copy("tests/data/打印机驱动.zip", &leaf).unwrap();
+    let outer = dir.path().join("outer.zip");
+    create(
+        &outer,
+        &[leaf],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let mut place = Place::disk(&outer);
+    place.chain.push("inner.zip".into());
+    let open = || Catalog::navigate(&place, None, None, &Control::default()).unwrap();
+    assert!(open().update_block.is_none());
+    // Inert stand-in for an opaque record between data and the directory.
+    // The decoder still opens the outer ZIP and its contents independently.
+    let mut bytes = fs::read(&outer).unwrap();
+    let end = bytes.len() - 22;
+    assert_eq!(&bytes[end..end + 4], b"PK\x05\x06");
+    let start = u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap());
+    let gap = b"unrecognized block";
+    bytes[end + 16..end + 20].copy_from_slice(&(start + gap.len() as u32).to_le_bytes());
+    bytes.splice(start as usize..start as usize, gap.iter().copied());
+    fs::write(&outer, &bytes).unwrap();
+    let cat = open();
+    assert!(cat.update_block.is_some());
+    assert!(cat.delete_block.is_some());
+    test(cat.archive.as_ref().unwrap(), None, &Control::default()).unwrap();
+    assert_eq!(fs::read(outer).unwrap(), bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_readable_zip_under_a_non_writable_directory_only_offers_read_operations() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = sandbox();
+    let path = dir.path().join("readable.zip");
+    fs::copy("tests/data/打印机驱动.zip", &path).unwrap();
+    let mode = dir.path().metadata().unwrap().permissions();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    // Root can still write here, so compare the actual effective permissions.
+    let denied = File::create_new(dir.path().join("probe")).is_err();
+    let read = Catalog::read(&path, None, &Control::default());
+    fs::set_permissions(dir.path(), mode).unwrap();
+    let cat = read.unwrap();
+    assert_eq!(cat.update_block.is_some(), denied);
+    assert_eq!(cat.delete_block.is_some(), denied);
+    assert!(!cat.rows.is_empty());
+}
+
+#[test]
+fn deletion_never_silently_discards_unknown_zip_metadata() {
+    let dir = sandbox();
+    let path = dir.path().join("opaque.zip");
+    let before = unknown_extra();
+    fs::write(&path, &before).unwrap();
+    let c = Control::default();
+    let a = list(&path, None, &c).unwrap();
+    let result = DeleteRequest::prepare_with_control(
+        &a,
+        Selection {
+            base: String::new(),
+            entries: vec![a.entries[0].path.clone()],
+        },
+        &c,
+    )
+    .and_then(|request| delete(&a, &request, &c));
+    let after = fs::read(path).unwrap();
+    assert!(
+        after.windows(6).any(|n| n == b"\x37\x13\x02\x00ab"),
+        "lost vendor field"
+    );
+    assert_eq!(result.unwrap_err().code, Code::ReadOnly);
+    assert_eq!(after, before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deletion_preserves_archive_permissions_and_refuses_aliases() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = sandbox();
+    let path = dir.path().join("archive.zip");
+    fs::copy("tests/data/打印机驱动.zip", &path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    delete(&a, &remove_first(&a), &Control::default()).unwrap();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    let alias = dir.path().join("alias.zip");
+    fs::hard_link(&path, &alias).unwrap();
+    let before = fs::read(&path).unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    assert_eq!(
+        delete(&a, &remove_first(&a), &Control::default())
+            .unwrap_err()
+            .code,
+        Code::ReadOnly
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&alias).unwrap(), before);
 }
 
 #[test]
@@ -617,4 +807,965 @@ fn implicit_parent_inventory_excludes_existing_and_explicit_folders() {
     assert!(dir.path().join(&empty.path).is_dir());
     assert_eq!(r.skipped, ["Drivers/x64/打印机.cat"]);
     assert!(!r.created_parents.contains(&empty.path));
+}
+
+#[test]
+fn nested_source_replacement_or_cancel_never_redirects_a_saved_selection() {
+    let root = sandbox();
+    let source = root.path().join("outer.zip");
+    let input = root.path().join("inner.zip");
+    fs::copy("tests/data/打印机驱动.zip", &input).unwrap();
+    create(
+        &source,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let outer = Arc::new(list(&source, None, &Control::default()).unwrap());
+    let cancelled = Control::default();
+    cancelled.cancel();
+    assert_eq!(
+        outer.enter("inner.zip", None, &cancelled).unwrap_err().code,
+        Code::Cancelled
+    );
+    let inner = outer.enter("inner.zip", None, &Control::default()).unwrap();
+    let unchanged = fs::read(&source).unwrap();
+    fs::rename(&source, root.path().join("old.zip")).unwrap();
+    fs::write(&source, &unchanged).unwrap();
+    let dest = root.path().join("out");
+    for result in [
+        inner.check_source(),
+        test(&inner, None, &Control::default()),
+        extract(&inner, &request(&dest), None, &Control::default()).map(drop),
+        outer
+            .enter("inner.zip", None, &Control::default())
+            .map(drop),
+    ] {
+        assert_eq!(result.unwrap_err().code, Code::Changed);
+    }
+    assert!(!dest.exists());
+    assert_eq!(fs::read(&source).unwrap(), unchanged);
+}
+
+#[test]
+fn append_replace_merge_and_replay_are_bound_to_exact_ordinary_members() {
+    for format in [Format::Zip, Format::Seven] {
+        let root = sandbox();
+        let dir = root.path();
+        let archive = dir.join(format!("work.{}", format.extension()));
+        for path in ["a/empty", "b", "delta/more/empty", "delta/more/data"] {
+            fs::create_dir_all(dir.join(path)).unwrap();
+        }
+        for (name, data) in [
+            ("a/same.txt", "first"),
+            ("b/same.txt", "second"),
+            ("delta/same.txt", "changed"),
+            ("delta/more/data/new", "new"),
+        ] {
+            fs::write(dir.join(name), data).unwrap();
+        }
+        create(
+            &archive,
+            &[dir.join("a"), dir.join("b")],
+            &CreateOptions {
+                format,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
+        let read = || list(&archive, None, &Control::default()).unwrap();
+        let sources = [dir.join("delta/same.txt"), dir.join("delta/more")];
+        let a = read();
+        let before = fs::read(&archive).unwrap();
+        let p = UpdatePlan::append(&a, "a", &sources, &Control::default()).unwrap();
+        assert_eq!(p.replacements(), 1);
+        let first = p.targets().iter().find(|t| t.path == "a/same.txt").unwrap();
+        assert_eq!(
+            first.replace_index,
+            Some(a.member("a/same.txt", &Control::default()).unwrap().index)
+        );
+        assert_eq!(
+            p.commit(&a, false, &Control::default()).unwrap_err().code,
+            Code::Conflict
+        );
+        let cancelled = Control::default();
+        cancelled.cancel();
+        assert_eq!(
+            p.commit(&a, true, &cancelled).unwrap_err().code,
+            Code::Cancelled
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        p.commit(&a, true, &Control::default()).unwrap();
+        let updated = fs::read(&archive).unwrap();
+        assert_ne!(before, updated);
+        assert_eq!(
+            p.commit(&a, true, &Control::default()).unwrap_err().code,
+            Code::Changed
+        );
+        assert_eq!(fs::read(&archive).unwrap(), updated);
+        let a = read();
+        let p = UpdatePlan::append(&a, "a", &sources, &Control::default()).unwrap();
+        p.commit(&a, true, &Control::default()).unwrap();
+        let after = read();
+        assert_eq!(a.entries.len(), after.entries.len());
+        let dest = dir.join("result");
+        extract(
+            &after,
+            &ExtractRequest {
+                selection: Selection::all(),
+                dest: dest.clone(),
+                conflict: Conflict::Fail,
+            },
+            None,
+            &Control::default(),
+        )
+        .unwrap();
+        assert!(dest.join("a/empty").is_dir() && dest.join("a/more/empty").is_dir());
+        for (name, data) in [
+            ("a/same.txt", "changed"),
+            ("b/same.txt", "second"),
+            ("a/more/data/new", "new"),
+        ] {
+            assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn replacing_the_last_7z_stream_with_an_empty_file_preserves_metadata() {
+    let root = sandbox();
+    let dir = root.path();
+    let archive = dir.join("clear.7z");
+    let file = dir.join("doc.txt");
+    let empty = dir.join("empty");
+    fs::create_dir(&empty).unwrap();
+    fs::write(&file, b"original").unwrap();
+    create(
+        &archive,
+        &[file.clone(), empty],
+        &CreateOptions {
+            format: Format::Seven,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    let read = || list(&archive, None, &Control::default()).unwrap();
+    let mut current = read();
+    let properties = |a: &Archive| {
+        let e = a.entries.iter().find(|e| e.path == "doc.txt").unwrap();
+        (e.attributes, e.created, e.modified, e.accessed)
+    };
+    let original = properties(&current);
+    for (n, text) in ["", "", "restored", ""].into_iter().enumerate() {
+        fs::write(&file, text).unwrap();
+        let c = Control::default();
+        let plan = UpdatePlan::append(&current, "", std::slice::from_ref(&file), &c).unwrap();
+        assert_eq!(plan.replacements(), 1);
+        plan.commit(&current, true, &c).unwrap();
+        current = read();
+        assert_eq!(properties(&current), original);
+        assert_eq!(current.entries.len(), 2);
+        let dest = dir.join(format!("read-{n}"));
+        extract(
+            &current,
+            &ExtractRequest {
+                selection: Selection::all(),
+                dest: dest.clone(),
+                conflict: Conflict::Fail,
+            },
+            None,
+            &Control::default(),
+        )
+        .unwrap();
+        assert!(dest.join("empty").is_dir());
+        assert_eq!(fs::read(dest.join("doc.txt")).unwrap(), text.as_bytes());
+    }
+}
+
+#[test]
+fn inside_out_commit_rechecks_disk_edit_and_parent_archive() {
+    let root = sandbox();
+    let dir = root.path();
+    let outer = dir.join("outer.zip");
+    let inner = dir.join("inner.zip");
+    let item = dir.join("doc.txt");
+    fs::write(&item, "base").unwrap();
+    create(
+        &inner,
+        std::slice::from_ref(&item),
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    create(
+        &outer,
+        &[inner],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let read = || list_chain(&outer, &["inner.zip".to_owned()], None, &Control::default()).unwrap();
+    let original = fs::read(&outer).unwrap();
+    let a = read();
+    let name = Member {
+        path: "doc.txt".to_owned(),
+        index: 0,
+    };
+    fs::write(&item, "edit").unwrap();
+    let plan = || UpdatePlan::replace_member(&a, &name, &item, &Control::default()).unwrap();
+    let stale = plan();
+    fs::write(&item, "next").unwrap();
+    assert_eq!(
+        stale
+            .commit(&a, true, &Control::default())
+            .unwrap_err()
+            .code,
+        Code::Changed
+    );
+    assert_eq!(fs::read(&outer).unwrap(), original);
+    let first = plan();
+    let second = plan();
+    first.commit(&a, true, &Control::default()).unwrap();
+    assert_eq!(
+        second
+            .commit(&a, true, &Control::default())
+            .unwrap_err()
+            .code,
+        Code::Changed
+    );
+    assert_eq!(
+        preview_entry(&read(), "doc.txt", None, &Control::default())
+            .unwrap()
+            .text,
+        "next"
+    );
+    assert_eq!(fs::read_to_string(&item).unwrap(), "next");
+    assert!(!fs::read_dir(dir).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".taba-")
+    }));
+}
+
+#[test]
+fn durable_editor_replacement_reuse_reopen_rebase_conflict_and_explicit_discard() {
+    use edit::Store;
+    let root = sandbox();
+    let dir = root.path();
+    let source = dir.join("data.zip");
+    let path = dir.join("edit.txt");
+    fs::write(&path, "base").unwrap();
+    create(
+        &source,
+        &[path],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let storage = dir.join("edits");
+    let index = list(&source, None, &Control::default()).unwrap();
+    let store = Store::open(&storage).unwrap();
+    let make = || {
+        store
+            .checkout(&index, "edit.txt", None, &Control::default())
+            .unwrap()
+    };
+    let first = make();
+    let second = make();
+    assert_ne!(first.path(), second.path());
+    let initial = first.snapshot(&Control::default()).unwrap();
+    assert!(!initial.modified());
+    let saved_time = fs::metadata(first.path()).unwrap().modified().unwrap();
+    fs::write(first.path(), "save").unwrap();
+    File::options()
+        .write(true)
+        .open(first.path())
+        .unwrap()
+        .set_modified(saved_time)
+        .unwrap();
+    let stale = first.snapshot(&Control::default()).unwrap();
+    assert!(stale.modified());
+    let pending = dir.join("save.temp");
+    fs::write(&pending, "edit").unwrap();
+    fs::rename(&pending, first.path()).unwrap();
+    assert_eq!(
+        stale.apply(&Control::default()).unwrap_err().code,
+        Code::Changed
+    );
+    assert_eq!(
+        initial.discard(&Control::default()).unwrap_err().code,
+        Code::Changed
+    );
+    let restored = Store::open(&storage).unwrap();
+    assert_eq!(
+        restored
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .len(),
+        2
+    );
+    let load = |id: &str| {
+        restored
+            .load(id)
+            .unwrap()
+            .snapshot(&Control::default())
+            .unwrap()
+    };
+    let state = load(first.id());
+    assert!(state.modified());
+    let fresh = state.apply(&Control::default()).unwrap();
+    assert!(!load(fresh.id()).modified());
+    fs::write(fresh.path(), "more").unwrap();
+    let again = load(fresh.id()).apply(&Control::default()).unwrap();
+    let current = list(&source, None, &Control::default()).unwrap();
+    assert_eq!(current.entries.len(), 1);
+    assert_eq!(
+        preview_entry(&current, "edit.txt", None, &Control::default())
+            .unwrap()
+            .text,
+        "more"
+    );
+    fs::write(second.path(), "also").unwrap();
+    let conflict = load(second.id());
+    assert_eq!(
+        conflict.apply(&Control::default()).unwrap_err().code,
+        Code::Changed
+    );
+    let exported = dir.join("other.txt");
+    conflict.export(&exported, &Control::default()).unwrap();
+    assert_eq!(fs::read_to_string(&exported).unwrap(), "also");
+    assert_eq!(
+        conflict
+            .export(&exported, &Control::default())
+            .unwrap_err()
+            .code,
+        Code::Conflict
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let writer = File::options().write(true).open(second.path()).unwrap();
+        assert_eq!(
+            conflict.discard(&Control::default()).unwrap_err().code,
+            Code::Conflict
+        );
+        assert_eq!(fs::read(second.path()).unwrap(), b"also");
+        drop(writer);
+    }
+    conflict.discard(&Control::default()).unwrap();
+    load(again.id()).discard(&Control::default()).unwrap();
+    assert!(
+        restored
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .is_empty()
+    );
+}
+#[test]
+fn unknown_editors_leave_no_plaintext_or_incomplete_checkouts() {
+    let tmp = sandbox();
+    let source = tmp.path().join("sample.txt");
+    let archive = tmp.path().join("files.zip");
+    let c = Control::default();
+    fs::write(&source, "document").unwrap();
+    create(&archive, &[source], &CreateOptions::default(), &c).unwrap();
+    let before = fs::read(&archive).unwrap();
+    let a = list(&archive, None, &c).unwrap();
+    let store = edit::Store::open(&tmp.path().join("edits")).unwrap();
+    for editor in [
+        edit::Editor::Desktop("not-a-viewer".into()),
+        edit::Editor::Terminal("vim --help".into()),
+    ] {
+        let err = store
+            .prepare_member(&a, "sample.txt", None, &editor, &c)
+            .unwrap_err();
+        assert_eq!(err.code, Code::Unsupported);
+        let saved = store.inventory(&c).unwrap();
+        assert!(saved.copies.is_empty() && saved.damaged.is_empty());
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(), 0);
+    }
+    assert_eq!(fs::read(archive).unwrap(), before);
+}
+
+#[test]
+fn reject_executables_and_disguised_documents_before_launch_or_retention() {
+    let root = sandbox();
+    let dir = root.path();
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    let files = [
+        ("script.sh", "echo bad"),
+        ("shell.txt", "#!/bin/sh\necho test"),
+        ("link.desktop", "[Desktop Entry]"),
+        ("name.lnk.txt", "ignored"),
+        ("fake.txt", "MZ12345"),
+        ("bad.pdf", "plain text"),
+        ("fake.jpg", "[InternetShortcut]"),
+        ("fake.log", "[Desktop Entry]\nType=Application"),
+    ];
+    let sources = files
+        .iter()
+        .map(|(name, value)| {
+            let p = dir.join(name);
+            fs::write(&p, value).unwrap();
+            p
+        })
+        .collect::<Vec<_>>();
+    let path = dir.join("test.7z");
+    create(
+        &path,
+        &sources,
+        &CreateOptions {
+            format: Format::Seven,
+            ..Default::default()
+        },
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&path, None, &Control::default()).unwrap();
+    for (name, _) in files {
+        assert_eq!(
+            store
+                .checkout(&a, name, None, &Control::default())
+                .unwrap_err()
+                .code,
+            Code::Unsupported
+        );
+        assert_eq!(
+            edit::Launch::prepare(&dir.join(name), &edit::Editor::Default, &Control::default())
+                .unwrap_err()
+                .code,
+            Code::Unsupported
+        );
+    }
+    assert!(
+        store
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .is_empty()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_zip_directory_reads_keep_identical_timestamps() {
+    let _dir = sandbox();
+    let reference = driver(&Control::default());
+    assert!(reference.entries.iter().all(|v| v.modified.is_some()));
+    const THREADS: usize = 12;
+    let barrier = std::sync::Barrier::new(THREADS);
+    thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..160 {
+                    let actual = driver(&Control::default());
+                    assert_eq!(actual.entries.len(), reference.entries.len());
+                    for (a, b) in actual.entries.iter().zip(&reference.entries) {
+                        assert_eq!(a.modified, b.modified);
+                        assert_eq!(a.created, b.created);
+                        assert_eq!(a.accessed, b.accessed);
+                        assert!(a == b, "directory metadata changed");
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn sibling_edits_follow_verified_commits_across_restarts() {
+    for format in [Format::Zip, Format::Seven] {
+        let root = sandbox();
+        let dir = root.path();
+        let source = dir.join(format!("outer.{}", format.extension()));
+        let create_layer = |target: &Path, inputs: &[std::path::PathBuf]| {
+            create(
+                target,
+                inputs,
+                &CreateOptions {
+                    format,
+                    ..Default::default()
+                },
+                &Control::default(),
+            )
+            .unwrap();
+        };
+        let files = [dir.join("a.txt"), dir.join("b.txt")];
+        for file in &files {
+            fs::write(file, "base").unwrap();
+        }
+        let inner = dir.join(format!("inner.{}", format.extension()));
+        create_layer(&inner, &files);
+        let other = dir.join(format!("other.{}", format.extension()));
+        fs::copy(&inner, &other).unwrap();
+        create_layer(
+            &source,
+            &[
+                files[0].clone(),
+                files[1].clone(),
+                inner.clone(),
+                other.clone(),
+            ],
+        );
+        let storage = dir.join("edits");
+        let store = || edit::Store::open(&storage).unwrap();
+        let layer = |p: &Path| vec![p.file_name().unwrap().to_str().unwrap().to_owned()];
+        let cases = [
+            (vec![], "a.txt"),
+            (vec![], "b.txt"),
+            (layer(&inner), "a.txt"),
+            (layer(&inner), "b.txt"),
+            (layer(&other), "a.txt"),
+            (vec![], "a.txt"),
+        ];
+        let read =
+            |chain: &[String]| list_chain(&source, chain, None, &Control::default()).unwrap();
+        let copies = cases
+            .iter()
+            .map(|(chain, name)| {
+                store()
+                    .checkout(&read(chain), name, None, &Control::default())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for (i, text) in [
+            (0, "A"),
+            (1, "B"),
+            (0, "AA"),
+            (2, "inner-A"),
+            (3, "inner-B"),
+            (4, "other-A"),
+            (2, "again"),
+        ] {
+            fs::write(copies[i].path(), text).unwrap();
+            store()
+                .load(copies[i].id())
+                .unwrap()
+                .snapshot(&Control::default())
+                .unwrap()
+                .apply(&Control::default())
+                .unwrap();
+        }
+        for ((chain, name), expected) in
+            cases.iter().zip(["AA", "B", "again", "inner-B", "other-A"])
+        {
+            assert_eq!(
+                preview_entry(&read(chain), name, None, &Control::default())
+                    .unwrap()
+                    .text,
+                expected
+            );
+        }
+        let unchanged = fs::read(&source).unwrap();
+        fs::write(copies[5].path(), "conflict").unwrap();
+        assert_eq!(
+            copies[5]
+                .snapshot(&Control::default())
+                .unwrap()
+                .apply(&Control::default())
+                .unwrap_err()
+                .code,
+            Code::Changed
+        );
+        assert_eq!(fs::read(&source).unwrap(), unchanged);
+        assert_eq!(fs::read(copies[5].path()).unwrap(), b"conflict");
+    }
+}
+
+#[test]
+fn sibling_edits_reject_missing_proof_and_external_replacement() {
+    for replace in [false, true] {
+        let root = sandbox();
+        let dir = root.path();
+        let archive = dir.join("work.zip");
+        let inputs = [dir.join("a.txt"), dir.join("b.txt")];
+        for file in &inputs {
+            fs::write(file, "base").unwrap();
+        }
+        create(
+            &archive,
+            &inputs,
+            &CreateOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let store = edit::Store::open(&dir.join("edits")).unwrap();
+        let a = list(&archive, None, &Control::default()).unwrap();
+        let checkout = |name| store.checkout(&a, name, None, &Control::default()).unwrap();
+        let first = checkout("a.txt");
+        let second = checkout("b.txt");
+        fs::write(first.path(), "A").unwrap();
+        fs::write(second.path(), "B").unwrap();
+        let pending = second.snapshot(&Control::default()).unwrap();
+        first
+            .snapshot(&Control::default())
+            .unwrap()
+            .apply(&Control::default())
+            .unwrap();
+        let before = fs::read(&archive).unwrap();
+        if replace {
+            let external = dir.join("external.zip");
+            fs::write(&external, &before).unwrap();
+            fs::rename(external, &archive).unwrap();
+        } else {
+            let proof = fs::read_dir(store.root())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|e| e == "json"))
+                .unwrap();
+            fs::remove_file(proof).unwrap();
+        }
+        assert_eq!(
+            pending.apply(&Control::default()).unwrap_err().code,
+            Code::Changed
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        let target = dir.join("export.txt");
+        pending.export(&target, &Control::default()).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"B");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn grown_edit_counts_actual_logical_bytes_and_remains_recoverable() {
+    let dir = sandbox();
+    let archive = dir.path().join("small.zip");
+    let input = dir.path().join("sample.txt");
+    fs::write(&input, "x").unwrap();
+    create(
+        &archive,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    let store = edit::Store::open(&dir.path().join("edits")).unwrap();
+    let checkout = || store.checkout(&a, "sample.txt", None, &Control::default());
+    let first = checkout().unwrap();
+    // A sparse edit changes the exact logical quota without allocating 8 GiB.
+    let edit = File::options().write(true).open(first.path()).unwrap();
+    edit.set_len(edit::TOTAL_BYTES - 1).unwrap();
+    let second = checkout().unwrap();
+    assert_eq!(checkout().unwrap_err().code, Code::Limit);
+    edit.set_len(edit::TOTAL_BYTES + 1).unwrap();
+    assert_eq!(checkout().unwrap_err().code, Code::Limit);
+    assert_eq!(
+        store.inventory(&Control::default()).unwrap().copies.len(),
+        2
+    );
+    let target = dir.path().join("saved.txt");
+    second
+        .snapshot(&Control::default())
+        .unwrap()
+        .export(&target, &Control::default())
+        .unwrap();
+    assert_eq!(fs::read(target).unwrap(), b"x");
+    edit.set_len(1).unwrap();
+    checkout().unwrap();
+}
+
+fn legacy_zip_fixture(archive: &Path) -> Vec<u8> {
+    let mut bytes = fs::read(archive).unwrap();
+    let names = bytes
+        .windows(9)
+        .enumerate()
+        .filter_map(|(i, s)| (s == b"other.txt").then_some(i))
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2);
+    for i in names {
+        bytes[i] = 0x82;
+        let flags = if &bytes[i - 30..i - 26] == b"PK\x03\x04" {
+            i - 24
+        } else {
+            i - 38
+        };
+        bytes[flags + 1] &= !8;
+    }
+    bytes
+}
+
+#[test]
+fn legacy_zip_names_survive_selection_and_writeback() {
+    let root = sandbox();
+    let dir = root.path();
+    let archive = dir.join("legacy.zip");
+    let input = dir.join("other.txt");
+    fs::write(&input, b"hello").unwrap();
+    create(
+        &archive,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let bytes = legacy_zip_fixture(&archive);
+    fs::write(&archive, bytes).unwrap();
+    let read = || list(&archive, None, &Control::default()).unwrap();
+    let a = read();
+    assert_eq!(a.entries[0].path, "éther.txt");
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    let copy = store
+        .checkout(&a, "éther.txt", None, &Control::default())
+        .unwrap();
+    assert_eq!(fs::read(copy.path()).unwrap(), b"hello");
+    fs::write(copy.path(), "saved").unwrap();
+    copy.snapshot(&Control::default())
+        .unwrap()
+        .apply(&Control::default())
+        .unwrap();
+    assert_eq!(
+        preview_entry(&read(), "éther.txt", None, &Control::default())
+            .unwrap()
+            .text,
+        "saved"
+    );
+    assert_eq!(
+        fs::read(&archive)
+            .unwrap()
+            .windows(9)
+            .filter(|b| *b == b"\x82ther.txt")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn legacy_zip_collision_is_refused_before_editing() {
+    let root = sandbox();
+    let dir = root.path();
+    let archive = dir.join("collision.zip");
+    let inputs = [dir.join("other.txt"), dir.join("éther.txt")];
+    for item in &inputs {
+        fs::write(item, "original").unwrap();
+    }
+    create(
+        &archive,
+        &inputs,
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let bytes = legacy_zip_fixture(&archive);
+    fs::write(&archive, &bytes).unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    assert_eq!(validate_index(&a).unwrap_err().code, Code::Ambiguous);
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    assert!(
+        store
+            .checkout(&a, "éther.txt", None, &Control::default())
+            .is_err()
+    );
+    assert!(
+        store
+            .inventory(&Control::default())
+            .unwrap()
+            .copies
+            .is_empty()
+    );
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}
+
+#[test]
+fn explicit_member_policies_preserve_path_guards_and_cancellation() {
+    let mut a = driver(&Control::default());
+    let file = a.entries.iter().find(|e| !e.dir()).unwrap().clone();
+    a.format = Format::Nsis;
+    a.entries = (0..2)
+        .map(|index| Entry {
+            index,
+            path: "doc.txt".into(),
+            ..file.clone()
+        })
+        .collect();
+    let plan = |a: &Archive| MemberPolicy::KeepBoth.plan(a, &Control::default());
+    assert_eq!(plan(&a).unwrap().mapped[1].output, "doc (2).txt");
+    assert_eq!(
+        MemberPolicy::SkipDuplicates
+            .plan(&a, &Control::default())
+            .unwrap()
+            .skipped[0]
+            .index,
+        1
+    );
+    for name in [
+        "../file",
+        "con.txt",
+        "NUL",
+        "COM1",
+        "DOC.txt",
+        "doc.txt/sub",
+    ] {
+        a.entries[1].path = name.into();
+        assert!(plan(&a).is_err());
+    }
+    a.format = Format::Lzh;
+    a.entries[1].path = "link|../outside".into();
+    a.entries[1].method = "-lhd-".into();
+    a.entries[1].kind = Kind::Directory;
+    a.entries[1].size = Some(0);
+    assert!(validate_index(&a).is_err());
+    let p = MemberPolicy::SkipLinks
+        .plan(&a, &Control::default())
+        .unwrap();
+    assert_eq!(p.skipped.len(), 1);
+    assert_eq!(p.mapped.len(), 1);
+    assert_eq!(p.mapped[0].index, 0);
+    assert!(plan(&a).is_err());
+    let temp = sandbox();
+    let req = request(&temp.path().join("output"));
+    let cancel = Control::default();
+    cancel.cancel();
+    assert_eq!(
+        extract_with_policy(&a, &req, Some(MemberPolicy::SkipLinks), None, &cancel)
+            .unwrap_err()
+            .code,
+        Code::Cancelled
+    );
+    assert!(!req.dest.exists());
+}
+
+#[test]
+fn cleanup_rechecks_open_files_backups_new_saves_and_source() {
+    let dir = sandbox();
+    let archive = dir.path().join("small.zip");
+    let input = dir.path().join("sample.txt");
+    fs::write(&input, "x").unwrap();
+    create(
+        &archive,
+        &[input],
+        &CreateOptions::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let a = list(&archive, None, &Control::default()).unwrap();
+    let store = edit::Store::open(&dir.path().join("edits")).unwrap();
+    let checkout = || store.checkout(&a, "sample.txt", None, &Control::default());
+    let first = checkout().unwrap();
+
+    let c = &Control::default();
+    let snap = first.snapshot(c).unwrap();
+    snap.cleanup_candidate(c).unwrap();
+    let handle = File::open(first.path()).unwrap();
+    assert!(snap.clean(c).is_err());
+    drop(handle);
+    let extra = first.directory().join("backup");
+    fs::write(&extra, "backup").unwrap();
+    assert!(snap.clean(c).is_err());
+    fs::remove_file(extra).unwrap();
+    fs::write(first.path(), "new").unwrap();
+    assert!(snap.clean(c).is_err());
+    let pending = first.snapshot(c).unwrap();
+    assert!(pending.clean(c).is_err());
+    let updated = pending.apply(c).unwrap();
+    let clean = updated.snapshot(c).unwrap();
+    assert!(clean.written());
+    clean.clean(c).unwrap();
+    assert!(clean.clean(c).is_err());
+    let other = store
+        .checkout(&list(&archive, None, c).unwrap(), "sample.txt", None, c)
+        .unwrap();
+    let stale = other.snapshot(c).unwrap();
+    fs::remove_file(&archive).unwrap();
+    assert!(stale.clean(c).is_err());
+    assert_eq!(fs::read(other.path()).unwrap(), b"new");
+}
+
+#[test]
+fn manual_zip_mapping_is_scoped_and_preserves_member_identity() {
+    let root = sandbox();
+    let archive = root.path().join("manual.zip");
+    let input = root.path().join("other.txt");
+    fs::write(&input, "text").unwrap();
+    let c = &Control::default();
+    create(&archive, &[input], &CreateOptions::default(), c).unwrap();
+    let mut bytes = legacy_zip_fixture(&archive);
+    for i in 0..bytes.len() - 8 {
+        if &bytes[i..i + 9] == b"\x82ther.txt" {
+            bytes[i..i + 2].copy_from_slice(b"\xd6\xd0")
+        }
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let original = std::sync::Arc::new(list(&archive, None, c).unwrap());
+    let decoded = original.zip_names("gbk", c).unwrap();
+    assert_eq!(decoded.entries[0].path, "中her.txt");
+    assert_eq!(decoded.entries[0].raw_path, original.entries[0].raw_path);
+    assert_eq!(
+        preview_entry(&decoded, "中her.txt", None, c).unwrap().text,
+        "text"
+    );
+    let other = decoded.zip_names("cp437", c).unwrap();
+    assert_eq!(other.entries[0].path, "╓╨her.txt");
+    assert!(other.delete_block().is_some() || decoded.delete_block().is_some());
+    assert!(original.zip_names("utf-8", c).is_err());
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        &other.zip_names("auto", c).unwrap()
+    ));
+    assert_eq!(fs::read(archive).unwrap(), bytes);
+}
+
+#[test]
+fn reversible_zip_encoding_reopens_each_layer_and_preserves_original_name_bytes() {
+    let root = sandbox();
+    let dir = root.path();
+    let c = &Control::default();
+    let inner = dir.join("old.zip");
+    let input = dir.join("other.txt");
+    fs::write(&input, "text").unwrap();
+    create(&inner, &[input], &CreateOptions::default(), c).unwrap();
+    let mut bytes = legacy_zip_fixture(&inner);
+    for i in 0..bytes.len() - 8 {
+        if &bytes[i..i + 9] == b"\x82ther.txt" {
+            bytes[i..i + 2].copy_from_slice(b"\xd6\xd0")
+        }
+    }
+    fs::write(&inner, &bytes).unwrap();
+    let outer = dir.join("outer.zip");
+    create(
+        &outer,
+        std::slice::from_ref(&inner),
+        &CreateOptions::default(),
+        c,
+    )
+    .unwrap();
+    for (source, chain) in [(&inner, vec![]), (&outer, vec![String::from("old.zip")])] {
+        let read = || {
+            std::sync::Arc::new(list_chain(source, &chain, None, c).unwrap())
+                .zip_names("gbk", c)
+                .unwrap()
+        };
+        let store = edit::Store::open(&dir.join("edits")).unwrap();
+        let copy = store.checkout(&read(), "中her.txt", None, c).unwrap();
+        assert!(copy.writable());
+        for text in ["saved", "again"] {
+            fs::write(copy.path(), text).unwrap();
+            store
+                .load(copy.id())
+                .unwrap()
+                .snapshot(c)
+                .unwrap()
+                .apply(c)
+                .unwrap();
+            assert_eq!(
+                preview_entry(&read(), "中her.txt", None, c).unwrap().text,
+                text
+            );
+        }
+    }
+    assert_eq!(
+        fs::read(inner)
+            .unwrap()
+            .windows(9)
+            .filter(|b| *b == b"\xd6\xd0her.txt")
+            .count(),
+        2
+    );
 }

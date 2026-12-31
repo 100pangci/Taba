@@ -83,7 +83,7 @@ def desktop_frames(verified):
 def chapters(text):
     if "Taba" in text and "已选" in text and "关闭菜单" not in text and "×" not in text:
         yield "文件列表"
-    if "进入或预览" in text and "关闭菜单" in text:
+    if ("打开或预览" in text or "进入或预览" in text) and "关闭菜单" in text:
         if r"\Drivers\x64" in text and text.count("[x]") >= 2:
             yield "选区操作菜单"
         else:

@@ -31,7 +31,7 @@ impl Ui {
             || self.stats.reader.is_some()
             || self.stats.after.is_some()
         {
-            return "计算中".into();
+            return self.language().text("task.rate").into();
         }
         self.stats.result.map(size).unwrap_or_else(|| "–".into())
     }
@@ -55,10 +55,13 @@ impl Ui {
             let marks = self.browser.pos.marked.clone();
             let cat = self.browser.view.catalog.clone();
             s.reader = Some((control.clone(), rx));
-            self.readers.push(std::thread::spawn(move || {
+            self.readers.latest(ReadKind::Size, move || {
+                if control.check().is_err() {
+                    return;
+                }
                 let value = cat.selected_size(&marks, &control).ok().flatten();
                 let _ = tx.send(value);
-            }));
+            });
         }
         if let Some((_, rx)) = &s.reader {
             let value = match rx.try_recv() {

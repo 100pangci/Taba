@@ -27,7 +27,7 @@ def sample(exe, archive):
     )
     before = time.perf_counter()
     p = subprocess.Popen(
-        [exe, archive],
+        [exe, "--gui", "--", archive],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -99,7 +99,7 @@ def measure(exe, trials, large):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument(
-        "--exe", type=Path, default=ROOT / "target/release/taba-desktop.exe"
+        "--exe", type=Path, default=ROOT / "target/release/taba.exe"
     )
     ap.add_argument("--trials", type=int, default=4)
     ap.add_argument("--large", action="store_true")

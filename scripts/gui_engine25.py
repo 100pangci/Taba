@@ -24,7 +24,29 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     create=bool(fmt)
     batch=len(sys.argv)>4 and sys.argv[4].startswith('batch')
     scenario=sys.argv[4] if len(sys.argv)>4 else ''
-    if scenario=='102':
+    live=scenario=='appearance-job'
+    if live:
+        scenario='141'
+        if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
+    if scenario=='301':
+        import runpy
+        routes30=runpy.run_path(str(Path(__file__).with_name('routes30.py')))
+        routes30['prepare'](work)
+    elif scenario=='icon-theme':
+        for i in range(55):
+            if i%7==0:(work/f'folder{i:02d}').mkdir()
+            else:(work/(f'note{i:02d}.'+('txt' if i%3==1 else 'tabafallback'))).write_bytes(b'test')
+    elif scenario in ('recovery-multiple','salvage'):
+        import runpy
+        multi=scenario=='recovery-multiple'
+        entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](work,out,multi)
+    elif scenario=='recovery':
+        import runpy
+        verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](work, out)
+    elif scenario=='202':
+        import runpy
+        verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](work, out)
+    elif scenario=='102':
         (work/'inside').mkdir()
         (work/'inside'/'needle.txt').write_bytes(b'found')
         (work/'inside'/'other.txt').write_bytes(b'other')
@@ -40,10 +62,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     elif scenario in ('141','142'):
         import zipfile
         jobs=root/'state/taba/jobs-v1'
+        blocks=1024 if live else 256
         if scenario=='141':
             with (work/'payload.bin').open('wb') as stream:
                 block=bytes(range(256))*4096
-                for _ in range(256):stream.write(block)
+                for _ in range(blocks):stream.write(block)
         else:
             for stem in ('first','second'):
                 with zipfile.ZipFile(work/(stem+'.zip'),'w') as archive:archive.writestr('note.txt',stem.encode())
@@ -59,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 time.sleep(.05)
             raise RuntimeError('未观察到原任务暂停',observe_job()[1])
         def verify_background(job):
-            for _ in range(180):
+            for _ in range(600 if live else 180):
                 current,states=observe_job()
                 if current!=job:raise RuntimeError('任务 ID 变化')
                 if all(status=='completed' for status in states):break
@@ -69,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 with zipfile.ZipFile(work/'payload.zip') as archive:
                     assert archive.namelist()==['payload.bin']
                     with archive.open('payload.bin') as stream:
-                        for _ in range(256):assert stream.read(len(block))==block
+                        for _ in range(blocks):assert stream.read(len(block))==block
                         assert not stream.read(1)
             else:
                 assert {str(f.relative_to(work)):f.read_bytes() for f in work.rglob('note.txt')}=={'first/note.txt':b'first','second/note.txt':b'second'}
@@ -149,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     elif scenario=='15':
         (root/'note').write_bytes(b'locked')
         secret=secrets.token_hex(12)
-        sp.run([exe.with_name('taba'),'create',work/'locked.7z',root/'note','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
+        sp.run([exe,'create',work/'locked.7z',root/'note','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
     elif scenario in ('8','10'):
         import random,zipfile
         (root/'sample.bin').write_bytes(random.Random(26).randbytes(390000))
@@ -160,7 +183,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         if len(parts)<3:raise RuntimeError('真实卷组不足')
         if scenario=='8':
             secret=secrets.token_hex(12)
-            sp.run([exe.with_name('taba'),'create',work/'zzz.rar',root/'sample.bin','--volume-size','240KiB','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=30)
+            sp.run([exe,'create',work/'zzz.rar',root/'sample.bin','--volume-size','240KiB','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=30)
             locked=sorted(work.glob('zzz*.rar'))
             if len(locked)!=2:raise RuntimeError('加密分卷夹具数量异常')
         if scenario=='10':
@@ -168,7 +191,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             parts[1].rename(root/parts[1].name)
             (work/'bad.zip').write_bytes(b'PK-broken')
             with zipfile.ZipFile(work/'good.zip','w') as z:z.writestr('note.txt',b'good')
-            sp.run([exe.with_name('taba'),'create',work/'locked.7z',root/'sample.bin','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
+            sp.run([exe,'create',work/'locked.7z',root/'sample.bin','--encrypt-names','--password-stdin','--json'],input=(secret+'\n').encode(),cwd=root,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_RUNTIME_DIR=tmp),capture_output=True,check=True,timeout=20)
     elif batch:
         import zipfile
         proof=sys.argv[4]=='batch2proof'
@@ -230,7 +253,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     server=sp.Popen(['/usr/bin/Xwayland','-displayfd',str(w),'-nolisten','tcp','-geometry','1200x800','-auth',auth,'-noreset'],pass_fds=(w,),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     os.close(w)
     app=bus=None
-    tty_master=tty_slave=None
+    tty_master=tty_slave=probe_fd=None
     try:
         assert select.select([r],[],[],10)[0]
         n=os.read(r,32).strip();os.close(r);assert n.isdigit()
@@ -238,6 +261,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
+        # Chinese OCR fixtures must not inherit the host language or dark mode.
+        config=root/'cfg/taba/settings.json'
+        config.parent.mkdir(exist_ok=True,parents=True)
+        config.write_text(json.dumps({'language':'zh-CN','theme':'light'}))
+        if scenario=='icon-theme':
+            icon_config = root/'cfg/kdeglobals'
+            icon_config.write_text('[Icons]\nTheme=breeze\n')
         if scenario=='101':
             # KDE 的 KIO 需要独立会话总线，避免借用现有桌面的选择器进程。
             bus=sp.Popen(['dbus-daemon','--session','--nofork','--print-address=1'],stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
@@ -245,6 +275,10 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if not os.environ['DBUS_SESSION_BUS_ADDRESS']:raise RuntimeError('隔离总线启动失败')
         d=display.Display(name);screen=d.screen().root
         trace=root/'events'
+        if scenario=='131':
+            # Keep GPUI's own probe output out of the process disk-write counter.
+            probe_fd=os.memfd_create('taba-foreground-probe')
+            trace=Path(f'/proc/self/fd/{probe_fd}')
         def wait_frame(*conditions,after=0):
             deadline=time.monotonic()+8
             while time.monotonic()<deadline and app.poll() is None:
@@ -252,11 +286,17 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if frames and all(c in frames[-1] for c in conditions):return
                 time.sleep(.04)
             raise RuntimeError('窗口状态未就绪',conditions)
+        cold_probe = scenario == 'recovery-multiple' and os.getenv('TABA_TEST_DELAY_RAR') == '1'
         def launch(cwd,tag=''):
             global app,window,geom
             with trace.open('ab') as sink:
                 boundary=sink.tell()
-                app=sp.Popen([exe,cwd],cwd=cwd,stdin=tty_slave,stdout=sp.DEVNULL,stderr=sink,env=dict(os.environ,TABA_UI_PROBE='1'))
+                prefix = []
+                if cold_probe:
+                    prefix = ['strace','-qq','-f','--seccomp-bpf','--kill-on-exit','-T',
+                              '-P',shutil.which('rar'),'-e','trace=statx','-e','inject=statx:delay_enter=1900ms:when=1',
+                              '-o',root/'delay']
+                app=sp.Popen([*prefix,exe,'--gui','--',cwd],cwd=cwd,stdin=tty_slave,stdout=sp.DEVNULL,stderr=sink,env=dict(os.environ,TABA_UI_PROBE='1'))
             for _ in range(150):
                 assert app.poll() is None and server.poll() is None
                 wins=[i for i in screen.query_tree().children if i.get_attributes().map_state==X.IsViewable and i.get_geometry().width>=780 and i.get_geometry().height>=500]
@@ -290,9 +330,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if pixel[:3]!=form_pixel[:3]:return
                 time.sleep(.04)
             raise RuntimeError('创建表单仍在屏幕上')
+        marks={}
         def capture(label):
             time.sleep(.32)
             sp.run(['magick','import','-silent','-window',str(window.id),'-strip',out/f'{mode}-{label}.png'],check=True,timeout=8)
+            if scenario=='201':
+                frames=[l for l in trace.read_text(errors='replace').splitlines() if l.startswith('TABA_UI frame ')]
+                marks[label]=int(frames[-1].split(' marked=')[1].split()[0])
         def require_text(stage,geometry,expected,options=(),language='chi_sim',psm='7'):
             pixels=sp.check_output(['magick',out/f'{mode}-{stage}.png','-crop',geometry,'+repage',*options,'png:-'],timeout=8)
             text=sp.check_output(['tesseract','stdin','stdout','-l',language,'--psm',psm],input=pixels,timeout=10).decode()
@@ -309,8 +353,16 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             for _ in range(count):
                 xtest.fake_input(d,X.ButtonPress,1);xtest.fake_input(d,X.ButtonRelease,1);d.sync();clicks+=1;time.sleep(.06)
             time.sleep(.3)
+        def click_control(identifier,group='buttons'):
+            import re
+            layout=[line for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI layout ')][-1]
+            area=layout.split(group+'=',1)[1].split(' ',1)[0]
+            match=re.search(r'(?:^|[|])'+re.escape(identifier)+r'@(\d+),(\d+),(\d+),(\d+)[|]',area)
+            if not match:raise RuntimeError('控件未出现',identifier)
+            x,y,width,height=map(int,match.groups())
+            click(x+width//2,y+height//2)
         mouse=mode=='mouse'
-        mixed=mode=='mixed' and scenario=='driver'
+        mixed=mode=='mixed' and scenario in ('driver','appearance')
         if not mixed and mode not in ('keyboard','mouse'):raise RuntimeError('无效输入路线')
         def settings(label):
             if mouse:click(200,15);click(220,40)
@@ -337,6 +389,18 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if mouse:click(181,474);click(580,577)
                 else:key(*['Tab']*4,'space','Tab','Tab','Return')
             wait_frame('depth=1','field=-');capture('submitted');job,_=observe_job()
+            if live:
+                for _ in range(100):
+                    if observe_job()==(job,['running']):break
+                    time.sleep(.03)
+                assert observe_job()==(job,['running'])
+                key('F11','F12');wait_frame('depth=1','language=English','dark=true')
+                capture('running-en')
+                prefs=json.loads(config.read_bytes())
+                assert (prefs['theme'],prefs['language'])==('dark','en')
+                key('F12','F12');wait_frame('depth=1','language=Chinese','dark=true')
+                key('F11','F11');wait_frame('dark=false')
+                assert observe_job()==(job,['running'])
             if scenario=='141':
                 if mouse:click(355,388)
                 else:key('Tab','Tab','Return')
@@ -353,13 +417,14 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             wait_frame('depth=1');capture('reconnected')
             if scenario=='141':
                 verify_pause(job)
-                # 任务编号是变宽字体；裁剪需包含两侧分隔符，不能截断状态首字。
+                # 状态在可变宽度的任务编号之前，重连后同时核对子项状态。
                 # 即使截图断言失败，也通过原界面释放自己暂停的任务，避免孤立 worker。
                 try:
-                    require_text('reconnected','85x22+447+293',['已暂停'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
+                    require_text('reconnected','54x22+179+293',['已暂停'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
+                    require_text('reconnected','54x22+206+316',['已暂停'],['-resize','300%','-colorspace','gray','-contrast-stretch','1%x1%'])
                 finally:
                     if mouse:click(431,388)
-                    else:key('Tab','Tab','Tab','Return')
+                    else:key('Down','Tab','Tab','Return')
                 capture('resumed')
             verify_background(job)
             if mouse:click(208,388 if scenario=='141' else 401)
@@ -368,6 +433,9 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(800,388 if scenario=='141' else 401)
             else:key('Escape')
             checks=['create_reconnected','resume_after_exit'] if scenario=='141' else ['batch_reconnected']
+            if live:
+                assert observe_job()==(job,['completed'])
+                checks=dict(job=job,switched_while_running=True,reconnected=True,completed_bytes=blocks*len(block))
         elif scenario=='111':
             if mouse:click(110,218,2)
             else:key('Down','Return')
@@ -399,19 +467,98 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 else:key('Escape')
                 wait_frame('depth=0','loading=false')
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
+        elif scenario=='301':
+            checks=routes30['desktop'](work,out,mode,trace,click,click_control,key,write_path,wait_frame,capture)
+        elif scenario in ('recovery-multiple','salvage'):
+            if mouse:click(19,195)
+            else:key('space')
+            if cold_probe:
+                # Open while probing. A pending snapshot must stay inert even
+                # if the actual engine completes before the click.
+                boundary=trace.stat().st_size
+                if mouse:click(145,15)
+                else:key('F9','Right','Right')
+                wait_frame('menu=Some(Main(2))','repair_ready=false',after=boundary)
+                wait_frame('menu=Some(Main(2))','repair_ready=true',after=boundary)
+                if mouse:click_control('Repair','entries')
+                else:key('Return')
+                wait_frame('depth=0','menu=None','marked=1',after=boundary)
+                assert b'TABA_UI command Repair' not in trace.read_bytes()[boundary:]
+                assert b'(DELAYED)' in (root/'delay').read_bytes()
+            if multi:
+                # Wait on the real capability, not an elapsed startup delay.
+                # Disabled entries in an older menu snapshot never activate.
+                wait_frame('marked=1','repair_ready=true','depth=0','menu=None')
+            for cancel in (True,False):
+                if mouse:
+                    click(145,15);click_control('Repair' if multi else 'Salvage','entries')
+                elif multi:key('F9','Right','Right','Return')
+                else:
+                    alt=d.keysym_to_keycode(XK.string_to_keysym('Alt_L'))
+                    xtest.fake_input(d,X.KeyPress,alt);key('s');xtest.fake_input(d,X.KeyRelease,alt);d.sync();keys+=1
+                wait_frame('field=output');capture('scope-'+str(cancel))
+                boundary=trace.stat().st_size
+                if mouse:click_control('Close' if cancel else 'Ok')
+                else:key('Escape' if cancel else 'Return')
+                if cancel:
+                    wait_frame('depth=0',after=boundary);verify(True)
+            deadline=time.monotonic()+25
+            while not output.exists() and time.monotonic()<deadline:time.sleep(.1)
+            wait_frame('depth=1','busy=false','field=-',after=boundary)
+            capture('checked');checks=verify(False)
+            if mouse:click_control('Ok')
+            else:key('Escape')
+        elif scenario=='recovery':
+            if mouse:click(19,218)
+            else:key('Down','space')
+            for cancel in (True,False):
+                if mouse:click(145,15);click(183,41)
+                else:key('F9','Right','Right','Return')
+                wait_frame('field=output');capture('suggestion-'+str(cancel))
+                if mouse:click_control('Close' if cancel else 'Ok')
+                else:key('Escape' if cancel else 'Return')
+                if cancel:
+                    wait_frame('depth=0')
+                    verify_recovery(True)
+            deadline=time.monotonic()+20
+            while not (work/'Archive.part2.rar').exists() and time.monotonic()<deadline:time.sleep(.1)
+            wait_frame('depth=1','busy=false','field=-')
+            capture('recovered')
+            checks=verify_recovery(False)
+            if mouse:click_control('Ok')
+            else:key('Escape')
+        elif scenario=='202':
+            if mouse:click(19,194);click(145,15);click(899,589)
+            else:key('space','F9','Right','Right','Escape')
+            wait_frame('marked=1','repair_ready=true','depth=0','menu=None')
+            if mouse:click(145,15);click_control('Repair','entries')
+            else:key('F9','Right','Right','Return')
+            capture('repair')
+            if mouse:click(703,403)
+            else:key('Return')
+            deadline=time.monotonic()+20
+            while not (work/'broken.repaired.rar').exists() and time.monotonic()<deadline:time.sleep(.1)
+            time.sleep(.3);capture('result')
+            checks=verify_repaired()
+            if mouse:click(792,411)
+            else:key('Return')
         elif scenario=='201':
             cfg=root/'cfg/taba/settings.json'
             def menu(group,index):
+                position=index+int(group==2)
                 if mouse:
                     x=145 if group==2 else 200
-                    click(x,15);capture(f'menu-{group}-{index}');click(x+38,41+26*index)
-                else:key('F9',*['Right']*group,*['Down']*index,'Return')
+                    click(x,15);capture(f'menu-{group}-{index}');click(x+38,41+26*position)
+                else:key('F9',*['Right']*group,*['Down']*position,'Return')
             capture('start')
             if mouse:click(19,194);capture('one');click(882,14)
             else:key('space');capture('one');key('Menu')
             capture('context')
-            if mouse:click(156,406)
-            else:key(*['Down']*9,'Return')
+            if mouse:click(156,458)
+            else:key('Up','Right')
+            capture('selection-submenu')
+            if mouse:click(156,198)
+            else:key('Down','Return')
             capture('toggled')
             if mouse:click(120,194)
             else:key('Home','Down')
@@ -433,7 +580,12 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             menu(3,2);capture('reset')
             assert json.loads(cfg.read_bytes())['widths'][0]==36
             for stage,count in [('one',1),('toggled',0),('range',3),('inverted',1),('all',4),('clear',0)]:
-                require_text(stage,'95x22+4+608',[f'已选{count}项'],['-resize','300%'])
+                assert marks[stage]==count,(stage,marks[stage])
+                if count:
+                    require_text(stage,'95x22+4+636',[f'已选{count}项'],['-resize','300%'])
+                else:
+                    require_text(stage,'190x22+4+636',['0文件夹','4文件','4B'],['-resize','300%'])
+            (out/'selection.json').write_text(json.dumps(marks,indent=2)+'\n')
             commands=[line.split()[-1] for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI command ')]
             if commands[-9:]!=['Actions','Select','Anchor','Range','Invert','All','Clear','Layout','Reset']:raise RuntimeError('选区操作顺序不符')
             checks=['marked_one','context_toggle','column_width','layout_reset','selection_counts']
@@ -459,13 +611,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             else:key('Escape','F9',*['Down']*8,'Return')
             assert app.wait(timeout=5)==0
             launch(work,'restart-');capture('restart');settings('settings')
-            if mouse:click(817,324);click(340,375)
+            if mouse:click(817,293);click(340,344)
             else:key('Tab','Tab','Tab','Right')
             capture('selected')
-            if mouse:click(183,384)
+            if mouse:click(183,353)
             else:key('Tab','Tab','space')
             capture('remove')
-            if mouse:click(700,577)
+            if mouse:click(700,608)
             else:key('Tab','Return')
             wait_frame('depth=0');capture('deleted')
             if presets() or (work/'pick.zip').exists():raise RuntimeError('删除预设或取消建包失败')
@@ -512,7 +664,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
                 time.sleep(.35)
                 xtest.fake_input(d,X.MotionNotify,x=geom.x+462,y=geom.y+178);d.sync();time.sleep(.6)
-                click(555,178)
+                # KIO adjusts the first popup's width to the installed actions.
+                menus=[w.get_geometry() for w in screen.query_tree().children
+                       if w not in (main,picker) and w.get_attributes().map_state==X.IsViewable
+                       and w.get_geometry().width>100 and w.get_geometry().height>60]
+                if len(menus)<2:raise RuntimeError('未展开新建子菜单')
+                folder=max(menus,key=lambda g:g.x)
+                click(folder.x-geom.x+54,folder.y-geom.y+18)
             else:
                 shift=d.keysym_to_keycode(XK.string_to_keysym('Shift_L'))
                 xtest.fake_input(d,X.KeyPress,shift);key('Tab','Tab');xtest.fake_input(d,X.KeyRelease,shift);d.sync();keys+=1
@@ -791,8 +949,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     if mouse:click(85,15);capture('commands');click(121,216)
                     else:key('F9','Right',*['Down']*7,'Return')
                     wait_frame('depth=0','loading=false');capture('located')
-                    if mouse:click(145,15);capture('tools');click(182,216)
-                    else:key('F9','Right','Right',*['Down']*7,'Return')
+                    if mouse:click(145,15);capture('tools');click(182,242)
+                    else:key('F9','Right','Right',*['Down']*8,'Return')
                     search('filtered')
                 if mouse:click(19,194)
                 else:key('space')
@@ -977,6 +1135,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             checks.extend(['volume_test','volume_search','volume_selection','missing_volume','wrong_volume_password','volume_corruption','volume_restored'])
         elif scenario=='102':
             def command(menu,item):
+                item+=int(menu==2)
                 if mouse:click(24+57*menu,15);click(66+57*menu,41+26*item)
                 else:key('F9',*['Right']*menu,*['Down']*item,'Return')
             command(0,0);wait_frame('field=path');capture('open-dialog')
@@ -1008,8 +1167,33 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             else:key('Escape')
             for label,y,token in [('opened',183,'needle.txt'),('back',207,'outside.txt'),('next',183,'needle.txt'),('filtered',183,'needle.txt'),('unfiltered',207,'other.txt')]:
                 require_text(label,f'145x22+64+{y}',[token],['-resize','300%','-contrast-stretch','1%x1%'],'eng')
-            require_text('about','225x24+166+201',['Linux'],['-resize','300%'],'eng')
-            checks=['navigation_commands']
+            require_text('about','180x45+166+183',['Linux'],['-resize','300%','-contrast-stretch','1%x1%'],'eng','6')
+            def sample_background():
+                return window.get_image(502,410,1,1,X.ZPixmap,0xffffffff).data[:3].hex()
+            wait_frame('depth=0','dark=false','language=Chinese')
+            before=sample_background()
+            if mouse:
+                click(200,15)
+                click_control('CycleTheme','entries')
+            else:key('F11')
+            wait_frame('depth=0','dark=true','language=Chinese')
+            capture('theme')
+            after=sample_background()
+            assert before!=after and json.loads(config.read_bytes())['theme']=='dark'
+            if mouse:
+                click(200,15)
+                click_control('CycleLanguage','entries')
+            else:key('F12')
+            wait_frame('depth=0','dark=true','language=English')
+            capture('language')
+            opts=['-negate','-resize','400%','-contrast-stretch','1%x1%']
+            require_text('language','88x26+55+1',['Commands'],opts,'eng')
+            require_text('language','145x22+64+183',['needle.txt'],opts,'eng')
+            prefs=json.loads(config.read_bytes())
+            assert (prefs['theme'],prefs['language'])==('dark','en')
+            (out/'appearance.json').write_text(json.dumps(dict(
+                before=before,after=after,theme='dark',language='en',directory='inside')))
+            checks=['navigation_commands','theme','language']
         elif scenario=='131':
             for stage in ('cancel','resume'):
                 if mouse:click(42,53)
@@ -1159,6 +1343,108 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if choice==4:checks.append('four_layouts')
             if mouse:click(793,422)
             else:key('Escape')
+        elif scenario=='icon-theme':
+            import hashlib, re
+            def pixels():
+                time.sleep(.22)
+                return hashlib.sha256(window.get_image(20,184,68,373,X.ZPixmap,0xffffffff).data).hexdigest()
+            def icon_state():
+                lines=trace.read_text(errors='replace').splitlines()
+                last=next(line for line in reversed(lines) if line.startswith('TABA_UI layout '))
+                return {k:int(v) for k,v in re.findall(r'(top|cursor|cached|pending|loaded|system)=(\d+)',last)}
+            def stable_icons():
+                for _ in range(90):
+                    state=icon_state()
+                    if state['pending']==0 and 0<state['loaded']<state['cached']<=128:return state
+                    time.sleep(.05)
+                raise RuntimeError('Cache did not settle with a hit and a miss')
+            def change(theme):
+                tmp=icon_config.with_suffix('.next')
+                tmp.write_text('[Icons]\nTheme='+theme+'\n')
+                tmp.replace(icon_config)
+            key('Page_Down','space')
+            wait_frame('marked=1')
+            base=stable_icons()
+            assert base['top']>0
+            initial=pixels()
+            capture('before')
+            for theme in ['Papirus','breeze-dark','Papirus']:
+                change(theme)
+            for _ in range(24):
+                if pixels()!=initial and icon_state()['pending']==0:break
+            else:raise RuntimeError('Same icon pixels after atomic theme replacement')
+            after=stable_icons()
+            assert after['system'] == base['system'] + 1
+            def invalidations(state):
+                return sum(f"cached=0 pending=3 loaded=0 system={state['system']} " in line
+                           for line in trace.read_text(errors='replace').splitlines())
+            assert invalidations(after) >= 1
+            before_app = invalidations(after)
+            assert all(after[k]==base[k] for k in ('top','cursor'))
+            wait_frame('marked=1','dark=false')
+            capture('after')
+            key('F11')
+            wait_frame('marked=1','dark=true')
+            assert stable_icons()['system']==after['system']
+            assert invalidations(after)>before_app
+            icon_config.unlink()
+            for _ in range(60):
+                if icon_state()['system']>after['system']:break
+                time.sleep(.05)
+            else:raise RuntimeError('Missing theme was not detected')
+            final=stable_icons()
+            assert invalidations(final)>=1
+            wait_frame('marked=1','dark=true')
+            assert all(final[k]==base[k] for k in ('top','cursor'))
+            capture('fallback')
+            checks=dict(before=base,after=after,missing=final,changed_pixels=True)
+        elif scenario=='appearance':
+            import zipfile,hashlib
+            if not mixed:raise RuntimeError('外观测试需要 mixed 输入')
+            capture('start')
+            key('Return','Return','Down','Return','space','Down','space')
+            wait_frame('marked=2','loading=false','language=Chinese','dark=false')
+            capture('marked')
+            key('F11','F12')
+            wait_frame('marked=2','loading=false','language=English','dark=true')
+            capture('switched')
+            require_text('switched','140x25+0+634',['2selected','58B'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            key('F7')
+            wait_frame('depth=1','language=English','marked=2')
+            capture('integrity')
+            require_text('integrity','132x27+153+232',['Testarchive'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            key('Escape')
+            wait_frame('depth=0','marked=2')
+            xtest.fake_input(d,X.MotionNotify,x=geom.x+110,y=geom.y+218)
+            xtest.fake_input(d,X.ButtonPress,3);xtest.fake_input(d,X.ButtonRelease,3);d.sync();clicks+=1
+            wait_frame('marked=2','menu=Some(Context)');capture('context')
+            require_text('context','139x25+141+245',['Extract','(2)'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            require_text('context','176x25+141+271',['Testentirearchive'],['-negate','-resize','350%','-contrast-stretch','1%x1%'],'eng')
+            click_control('Extract','entries')
+            wait_frame('field=path','depth=1','marked=2')
+            ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))
+            xtest.fake_input(d,X.KeyPress,ctrl);key('a');xtest.fake_input(d,X.KeyRelease,ctrl);d.sync()
+            write_path('delivery')
+            key('F11','F12','F11','F12','F11','F12')
+            wait_frame('dark=true','language=English','field=path','marked=2')
+            capture('form')
+            boundary=trace.stat().st_size;key('Return')
+            wait_frame('busy=false','field=-','depth=1',after=boundary);capture('result')
+            with zipfile.ZipFile(fixture) as z:
+                expected={n:hashlib.sha256(z.read('Drivers/x64/'+n)).hexdigest() for n in ('打印机.cat','打印机.inf')}
+            files={p.relative_to(work/'delivery').as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in work.rglob('*') if p.is_file() and p!=work/fixture.name}
+            assert files==expected and (work/fixture.name).read_bytes()==fixture.read_bytes()
+            key('Escape','F8');wait_frame('language=English','depth=1');capture('tasks')
+            key('F12','F12');wait_frame('language=Chinese','depth=1');capture('tasks-zh')
+            key('Escape','F9',*['Down']*8,'Return')
+            assert app.wait(timeout=5)==0
+            prefs=json.loads(config.read_bytes())
+            assert (prefs['theme'],prefs['language'])==('dark','zh-CN')
+            launch(work,'restarted-')
+            wait_frame('language=Chinese','dark=true','active=true')
+            capture('restart')
+            checks=dict(sha256=files,selection=True,form=True,tasks=True,restart=True)
         elif sys.argv[4:]==['driver']:
 
             import zipfile, hashlib
@@ -1320,8 +1606,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             cfg=root/'cfg/taba/settings.json'
             for label,value in [('explicit',path),('missing','/usr/bin/notrar'),('reset','')]:
                 if mouse:
-                    if label!='explicit':click(805,480)
-                    click(390,480)
+                    if label!='explicit':click(805,449)
+                    click(390,449)
                 else:
                     key(*['Tab']*8)
                     if label!='explicit':
@@ -1331,13 +1617,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                             xtest.fake_input(d,X.KeyRelease,d.keysym_to_keycode(XK.string_to_keysym(name)))
                         keys+=2;d.sync();time.sleep(.1);key('BackSpace')
                 wait_frame('depth=1','field=rar','type=edit');write_path(value);capture(label+'-edit')
-                if mouse:click(700,577)
+                if mouse:click(700,608)
                 else:key('Return')
                 wait_frame('depth=0');capture(label+'-saved')
                 assert cfg.exists() and (json.loads(cfg.read_bytes()).get('rar_engine') or '')==value,label
                 settings(label)
                 if label=='missing':
-                    if mouse:click(792,577)
+                    if mouse:click(792,608)
                     else:key('Escape')
                     wait_frame('depth=0')
                     if mouse:click(110,194,2)
@@ -1375,16 +1661,22 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     if mouse:click(661,548)
                     else:key('Escape')
                     wait_frame('depth=0');settings('recheck')
-            if mouse:click(792,577)
+            if mouse:click(792,608)
             else:key('Escape')
         wait_frame('depth=0','loading=false','busy=false');capture('return')
         if not scenario:
             for stage,expected in [('auto',['RAR引擎可用','PATH']),('explicit',['RAR引擎可用','设置']),('missing',['RAR引擎不可用']),('recheck',['RAR引擎不可用']),('reset',['RAR引擎可用','PATH'])]:
-                require_text(stage,'628x52+165+150',expected,['-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%'],'chi_sim+eng','6')
+                # 只读引擎状态行，避免上方随机缓存目录被识别为状态的一部分。
+                require_text(stage,'625x24+166+142',expected,['-resize','300%'],'chi_sim+eng','7')
             checks=dict(explicit=True,missing=True,reset=True,automatic=True,rechecked=True,read_disabled=True,form_retained=True)
         if mouse:click(25,15);click(75,240)
         else:key('F9',*['Down']*8,'Return')
 
+        if scenario=='301':
+            wait_frame('depth=1','busy=false')
+            capture('clipboard-exit')
+            if mouse:click_control('Quit')
+            else:key('Left','Return')
         assert app.wait(timeout=4)==0
         if scenario=='161':
             if termios.tcgetattr(tty_slave)!=initial_tty:raise RuntimeError('启动终端属性改变')
@@ -1397,7 +1689,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     finally:
         if app:
             (out/'events.txt').write_bytes(b''.join(l for l in trace.read_bytes().splitlines(True) if l.startswith(b'TABA_UI ')))
-        for fd in (tty_master,tty_slave):
+        for fd in (tty_master,tty_slave,probe_fd):
             if fd is not None:os.close(fd)
         for p in [app,bus,server]:
             if p and p.poll() is None:

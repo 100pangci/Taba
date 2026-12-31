@@ -1,6 +1,7 @@
 """Render the Chinese audit table in registration order. No binary is inspected here."""
 
 import argparse
+import json
 import re
 from pathlib import Path
 
@@ -10,7 +11,7 @@ dest = ROOT / "docs/parity.md"
 # describe evidence boundaries, not dispatch. Keep this list aligned with manual.md.
 notes = {
     "Open": ("文件菜单", "输入路径或浏览，成功后换目录", "D1 / T边"),
-    "Enter": ("双击名称", "目录或压缩包进入，普通文件受限预览，.. 上一级", "D1 / T1"),
+    "Enter": ("双击名称", "进入目录和内包，支持的文档安全打开，其他文件预览，.. 上一级", "D1 / T1"),
     "Up": ("地址栏上一级", "存在父级或筛选，逐层返回并定位", "D1 / T1"),
     "Back": ("地址栏后退", "有后退历史，恢复上个位置", "D扩 / T扩"),
     "Next": ("地址栏前进", "有前进历史，恢复下一位置", "D扩 / T扩"),
@@ -21,6 +22,12 @@ notes = {
         "D扩 / T扩",
     ),
     "Refresh": ("地址栏刷新", "重建当前目录或包内索引，按 ID 恢复", "D扩 / T扩"),
+    "CopyFiles": ("文件菜单、右键", "只复制当前或勾选项，终端保留会话选区", "transfer"),
+    "PasteFiles": ("文件菜单、右键", "按目标建包、追加或从终端会话提取", "transfer"),
+    "OpenWith": ("文件菜单、右键", "选择文档处理器或终端编辑器，拒绝可执行内容", "verify_edits"),
+    "Edits": ("工具菜单", "检查、写回、重开、定位、另存或明确放弃编辑副本", "verify_edits"),
+    "Append": ("命令菜单、右键", "按当前包内目录预览并确认追加或替换，整链验证", "verify_update"),
+    "OpenArchive": ("文件菜单、右键", "以签名试读本地文件或唯一选中成员，失败保留原位置", "verify_nested"),
     "Exit": ("文件菜单", "空闲退出，活动任务先询问", "T扩 / T边"),
     "Add": ("工具栏", "磁盘勾选优先，否则当前项，创建新 ZIP、7z 或 Linux RAR", "R / D2 / T2"),
     "Extract": (
@@ -39,6 +46,8 @@ notes = {
     "Info": ("工具栏", "单个压缩包或包内，读索引和方法信息", "D2 / T2"),
     "Locate": ("命令菜单", "在过滤或搜索结果中，打开并定位父目录", "D3 / T3"),
     "Actions": ("右键或操作", "行菜单保留已有选区，空白给出目录动作", "D1 / T1 / T边"),
+    "Salvage": ("工具菜单、右键", "仅抢救可独立校验的 RAR 文件到新目录，保留未交付原因", "verify_salvage"),
+    "Repair": ("工具菜单、右键", "在磁盘上修复单卷或由 REV 重建，独立测试后交付到新文件或新目录", "R / verify_recovery"),
     "Tasks": (
         "底部任务或工具菜单",
         "查看前台记录或本机后台队列，按任务状态操作",
@@ -56,6 +65,8 @@ notes = {
     "Layout": ("选项菜单或表头", "排序、列宽、列显隐与水平偏移", "D扩 / T扩"),
     "Reset": ("选项菜单", "恢复显示与排序默认值", "D扩 / T扩"),
     "Mouse": ("选项菜单", "终端切换捕获，关闭后用键盘恢复", "T1 / T边"),
+    "CycleTheme": ("选项菜单", "切换本界面的主题，保留选择和表单草稿", "B102"),
+    "CycleLanguage": ("选项菜单", "切换显示语言，保持路径及协议不变", "B102"),
     "Help": ("帮助菜单", "显示操作、版本、鼠标计数和后端状态", "D扩 / T扩"),
     "About": ("帮助菜单", "显示 Taba 信息和引擎路径", "D扩 / T扩"),
 }
@@ -63,18 +74,21 @@ notes = {
 
 def render():
     src = (ROOT / "crates/taba-classic/src/command.rs").read_text(encoding="utf8")
-    registered = re.findall(r'^\s*(\w+),"([^"]+)",(\d),"([^"]*)",\[', src, re.M)
+    labels = json.loads((ROOT / "crates/taba-core/resources/i18n/zh-CN.json").read_text(encoding="utf8"))
+    registered = [(key, labels["cmd." + key], group, hint) for key, group, hint in
+                  re.findall(r'^\s*(\w+),(\d),"([^"]*)",\[', src, re.M)]
     menus = re.findall(
         '"([^"]+)"',
-        next(line for line in src.splitlines() if line.startswith("pub const MENUS")),
+        src.split("pub const MENUS:", 1)[1].split("];", 1)[0],
     )
+    menus = [labels[item] for item in menus]
     assert {r[0] for r in registered} == set(notes) and len(registered) == len(notes)
     lines = [
         """# Taba 命令与输入对照
 
 使用 `scripts/parity.py` 从 `taba-classic/src/command.rs` 生成本表。每一行都可以从括号里的主菜单进入。表中的“菜单”键盘路线是先按 F9，左右换组，上下选择后 Enter。终端列表也可按普通键 m。字段用 Tab 或 Shift+Tab 循环，左右箭头更改选项，Space 勾选或展开，Esc 逐层取消。
 
-Linux 复验步骤见[构建手册](manual.md)。下表的自动化索引来自 Phase 1，不代表 Linux 实机通过。
+Linux 复验步骤见[构建手册](manual.md)。表中的 C、D、T 索引沿用 Phase 1。B102 对应 Linux 验收流程 102。测试定义和实际发行包结果分别记录。
 
 **验证边界**　C 表示共享控制器用两种布局分别走命中和按键测试。D 表示 GPUI TestPlatform 的组件事件，目录选择器在回调边界提供测试结果。T 表示真正的控制台程序收到 Windows ConPTY 事件。编号对应复现场景，扩表示附加操作，边表示终端边界测试，R 表示核对请求与落盘。每行的实机状态针对最终发布文件在 Windows 桌面和 Windows Terminal 上的实体输入。ConPTY 与组件事件的结果另列在验收报告中。早期实际窗口的鼠标提取不能证明最后版本全部通过。
 
@@ -100,6 +114,7 @@ Linux 复验步骤见[构建手册](manual.md)。下表的自动化索引来自 
 - C 在 `every_command_activates_from_both_menus_and_both_input_routes` 真正激活并检查结果。`command_ids_and_shortcuts_are_unique` 验证 ID、快捷键及工具栏顺序。`matrix_covers_every_command_once` 验证每一行、入口及测试索引。
 - R 在 `identical_requests_and_disk_output_in_all_layouts` 比对解压、添加和删除的请求，检查实际文件。输入焦点、过期加载、双击捕获、表头与选区另有单测。
 - D1 对应 `desktop_pointer_route` 和 `desktop_keyboard_route`。D2、D3 和 D4 的删除分支对应 `*_package_search_remove`。D4 的加密、暂停、取消与冲突对应 `*_encryption_conflict_cancel`。D扩对应 `*_menus_and_recovery`、`*_address_history`、`*_large_scope`、`*_implicit_parents` 和 `help_reports_pointer_delivery_and_size`。T1–T4 对应 `scripts/interactive.py`，T边对应 `scripts/terminal_edges.py`。D4 另有 `*_seven_delete_and_zip_aes` 与 `*_overwrite_requires_consent`、`*_changed_target_and_cancelled_conflict`，T4 另有 `scripts/extra_routes.py`。T扩由 `scripts/extra_routes.py`、`scripts/range_bench.py` 和 `scripts/terminal_edges.py` 核对。T 边界还覆盖 `bench.py` 中 10 万条目读取时查看任务、取消和切换目录。扩展测试按场景覆盖操作，每个入口的实体输入仍需单独核验。
+- B102 在 `scripts/gui_engine25.py` 与 `scripts/engine_ui25.py` 分别通过菜单点击和 F11、F12 操作，核对界面变化、所处目录和保存的偏好。
 - 对比脚本 `scripts/cross.py` 另查文件集合、空目录和内容哈希。`scripts/accept.ps1` 从新解开的便携目录执行。更多步骤见[复验手册](manual.md)。
 
 ## 载体差异

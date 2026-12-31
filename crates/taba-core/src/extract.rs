@@ -1,7 +1,9 @@
+mod members;
 use crate::{
     engine::{FileItem, Mode, Run},
     *,
 };
+pub use members::{MemberPlan, MemberPolicy};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -35,31 +37,36 @@ pub fn validate_index_with_control(archive: &Archive, c: &Control) -> Result<()>
     check_index(archive, Some(c))
 }
 pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Result<()> {
+    check_paths(
+        archive.entries.iter().map(|e| (e, e.path.as_str())),
+        control,
+    )
+}
+fn check_paths<'a>(
+    entries: impl Iterator<Item = (&'a Entry, &'a str)>,
+    control: Option<&Control>,
+) -> Result<()> {
     let mut budget = IndexBudget::default();
     let mut paths = HashMap::<String, (&str, bool, bool)>::new();
-    for e in &archive.entries {
+    for (e, output) in entries {
         if e.index.is_multiple_of(256)
             && let Some(c) = control
         {
             c.check()?;
         }
-        IndexBudget::path_depth(&e.path)?;
+        IndexBudget::path_depth(output)?;
         if e.link {
-            return Err(Error::new(Code::UnsafePath, "包内含链接或特殊条目，拒绝写入").at(&e.path));
+            return Err(Error::msg(Code::UnsafePath, "extract.link").at(output));
         }
-        relative(&e.path)?;
-        let mut name = e.path.as_str();
+        relative(output)?;
+        let mut name = output;
         let mut exact = true;
         while !name.is_empty() {
             let dir = !exact || e.dir();
             let k = key(name);
             if let Some((previous, was_dir, explicit)) = paths.get_mut(&k) {
                 if *previous != name || *was_dir != dir || (exact && *explicit) {
-                    return Err(Error::new(
-                        Code::Ambiguous,
-                        "重名、大小写或文件与目录存在歧义，拒绝写入",
-                    )
-                    .at(name));
+                    return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(name));
                 }
                 *explicit |= exact;
                 break;
@@ -72,6 +79,71 @@ pub(crate) fn check_index(archive: &Archive, control: Option<&Control>) -> Resul
     }
     Ok(())
 }
+pub(crate) fn ambiguous_names(a: &Archive, c: &Control) -> Result<HashSet<String>> {
+    let mut names = HashMap::new();
+    let mut bad = HashSet::new();
+    let mut budget = IndexBudget::default();
+    for entry in &a.entries {
+        c.check()?;
+        if entry.link {
+            bad.insert(key(&entry.path));
+        }
+        let mut path = entry.path.as_str();
+        let mut explicit = true;
+        loop {
+            budget.charge(path.len())?;
+            let name = key(path);
+            let dir = entry.dir() || !explicit;
+            let (original, is_dir, seen) = names.entry(name.clone()).or_insert((path, dir, false));
+            if *original != path || *is_dir != dir || *seen && explicit {
+                bad.insert(name);
+            }
+            *seen |= explicit;
+            if let Some((ancestor, _)) = path.rsplit_once('/') {
+                path = ancestor;
+                explicit = false;
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(bad)
+}
+
+/// A safe file can be requested explicitly from an installer that also
+/// contains links or repeated private resources. Never relax a whole-tree
+/// request, or silently filter a problematic member out of a selection.
+fn check_scope(a: &Archive, s: &Selection, c: Option<&Control>) -> Result<()> {
+    let Err(original) = check_index(a, c) else {
+        return Ok(());
+    };
+    if s.entries.is_empty() || !matches!(original.code, Code::Ambiguous | Code::UnsafePath) {
+        return Err(original);
+    }
+    let local = Control::default();
+    let ambiguous = ambiguous_names(a, c.unwrap_or(&local))?;
+    let mut problem = None;
+    visit_selection(a, s, c, |id, _| {
+        if problem.is_some() {
+            return;
+        }
+        let entry = &a.entries[id as usize];
+        if entry.link || relative(&entry.path).is_err() {
+            problem = Some(Error::msg(Code::UnsafePath, "extract.link").at(&entry.path));
+            return;
+        }
+        let mut path = entry.path.as_str();
+        while !path.is_empty() {
+            if ambiguous.contains(&key(path)) {
+                problem = Some(Error::msg(Code::Ambiguous, "extract.ambiguity").at(path));
+                return;
+            }
+            path = parent_entry(path);
+        }
+    })?;
+    problem.map_or(Ok(()), Err)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MappingSummary {
     pub count: usize,
@@ -108,6 +180,7 @@ fn summarize(
     if selection.entries.is_empty() && selection.base.is_empty() {
         return Ok(MappingSummary::all(archive));
     }
+    check_scope(archive, selection, control)?;
     let mut summary = MappingSummary::default();
     visit_selection(archive, selection, control, |_, path| {
         summary.count += 1;
@@ -125,7 +198,7 @@ pub(crate) fn map_with_control(
     selection: &Selection,
     c: Option<&Control>,
 ) -> Result<Vec<Mapping>> {
-    check_index(archive, c)?;
+    check_scope(archive, selection, c)?;
     let mut mapped = Vec::new();
     visit_selection(archive, selection, c, |index, path| {
         mapped.push(Mapping {
@@ -190,12 +263,10 @@ pub(crate) fn visit_selection(
         }
     }
     if !valid_base {
-        return Err(Error::new(Code::MissingEntry, "包内起点不是有效目录").at(base));
+        return Err(Error::msg(Code::MissingEntry, "extract.base").at(base));
     }
     if let Some(missing) = selected.iter().find(|p| !found.contains(p.as_str())) {
-        return Err(
-            Error::new(Code::MissingEntry, "起点下没有此条目，请使用完整相对名称").at(missing),
-        );
+        return Err(Error::msg(Code::MissingEntry, "extract.relative").at(missing));
     }
     Ok(())
 }
@@ -250,18 +321,46 @@ pub(crate) fn place_new(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
-/// Keep in-place writers out while allowing ReplaceFileW to detach the
-/// named file. Check identity on the actual handle, then again by name.
+/// Pin the original without becoming a writer. On Windows deny in-place
+/// writes while allowing ReplaceFileW to detach the named file.
 pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
     #[cfg(target_os = "linux")]
     let file = {
+        use std::os::fd::AsRawFd;
         if before.readonly {
-            return Err(Error::new(Code::ReadOnly, "目标为只读，不能替换").at(to));
+            return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
         }
-        // rename 只检查目录写权限；另以读写方式打开原件，确认模式位和 ACL 允许更新。
-        let file = linux::open(to, libc::O_RDWR | libc::O_NONBLOCK)?;
+        let file = linux::open(to, libc::O_RDONLY | libc::O_NONBLOCK)?;
         if file.metadata()?.permissions().readonly() {
-            return Err(Error::new(Code::ReadOnly, "目标为只读，不能替换").at(to));
+            return Err(Error::msg(Code::ReadOnly, "extract.readonly").at(to));
+        }
+        // Opening for write, even momentarily, can break the read lease
+        // of a different Taba process publishing this same inode. Check
+        // effective access on the pinned file before taking the lock.
+        // SAFETY: file owns a live fd and the empty path is NUL-terminated.
+        if unsafe {
+            libc::faccessat(
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                libc::W_OK,
+                libc::AT_EMPTY_PATH | libc::AT_EACCESS,
+            )
+        } != 0
+        {
+            let err = std::io::Error::last_os_error();
+            if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+                return Err(Error::io(err, to));
+            }
+            // Older kernels without AT_EMPTY_PATH still support access
+            // through the same pinned descriptor, never a second pathname.
+            let fd = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                .expect("numeric descriptor");
+            // SAFETY: both the descriptor and pathname remain live.
+            if unsafe { libc::faccessat(libc::AT_FDCWD, fd.as_ptr(), libc::W_OK, libc::AT_EACCESS) }
+                != 0
+            {
+                return Err(Error::io(std::io::Error::last_os_error(), to));
+            }
         }
         file
     };
@@ -284,13 +383,45 @@ pub(crate) fn read_for_replacement(to: &Path, before: &Stamp) -> Result<File> {
     }
     Ok(file)
 }
+/// A verified rollback can change ctime even when it returns the exact
+/// original. Only the exchange that proved this may authorize a retry.
+pub(crate) struct ArchiveSwap {
+    digest: [u8; 32],
+    pub restored: std::cell::Cell<Option<Stamp>>,
+}
+
+impl ArchiveSwap {
+    pub(crate) fn new(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            restored: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Prior<'a> {
+    File([u8; 32]),
+    Archive(&'a ArchiveSwap),
+}
+
+impl Prior<'_> {
+    pub(crate) fn digest(self) -> [u8; 32] {
+        match self {
+            Self::File(digest) => digest,
+            Self::Archive(swap) => swap.digest,
+        }
+    }
+}
 pub(crate) fn replace(
     from: &Path,
     to: &Path,
     before: &Stamp,
     saved: &Path,
+    prior: Prior<'_>,
     #[cfg(target_os = "linux")] verified: &File,
-) -> Result<()> {
+    #[cfg(target_os = "linux")] rolled_back: &mut Option<Stamp>,
+) -> Result<Stamp> {
     // Cooperating writers acquire this lock before the final stamp check.
     let lease = read_for_replacement(to, before)?;
     lease.try_lock().map_err(|_| Error::conflict(to))?;
@@ -302,6 +433,9 @@ pub(crate) fn replace(
         use crate::paths::win_path as wide;
         use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
+        if hash_open(&lease, &Control::default())? != prior.digest() || stamp(to)? != *before {
+            return Err(Error::conflict(to));
+        }
         if unsafe {
             ReplaceFileW(
                 wide(to).as_ptr(),
@@ -319,19 +453,34 @@ pub(crate) fn replace(
             }
             return Err(Error::io(e, to));
         }
-        if stamp(saved)?.id != before.id {
-            return Err(Error::new(
-                Code::Changed,
-                "提交时原件被其他进程替换，请从恢复目录核对原件",
-            )
-            .at(to));
+        let backup = stamp(saved)?;
+        if backup.id != before.id {
+            return Err(Error::msg(Code::Changed, "extract.recovery").at(to));
         }
+        Ok(backup)
     }
     #[cfg(target_os = "linux")]
-    linux::publish(from, to, verified, Some((before, saved)), None)?;
+    {
+        // Only the elected writer probes actual write access. Rename
+        // checks the parent, not the permissions on the original itself.
+        // Close the writable handle before checking for other writers.
+        {
+            let probe = linux::open(to, libc::O_RDWR | libc::O_NONBLOCK)?;
+            if file_identity(&probe, to)? != before.id {
+                return Err(Error::conflict(to));
+            }
+        }
+        let old = linux::Swap {
+            before,
+            saved,
+            rolled_back,
+            prior,
+            lease: &lease,
+        };
+        linux::publish(from, to, verified, Some(old), None)?.ok_or_else(|| Error::conflict(to))
+    }
     #[cfg(not(any(windows, target_os = "linux")))]
-    return Err(Error::new(Code::Unsupported, "此系统不支持安全替换"));
-    Ok(())
+    Err(Error::msg(Code::Unsupported, "extract.platform"))
 }
 fn conflict_detail(
     path: &Path,
@@ -342,21 +491,19 @@ fn conflict_detail(
     dir: bool,
 ) -> Collision {
     let describe = |is_dir: bool, n: Option<u64>, t: Option<u64>| {
-        format!(
-            "{}  {}",
-            if is_dir {
-                "文件夹".into()
-            } else {
-                n.map(size).unwrap_or("–".into())
-            },
-            t.map(timestamp).unwrap_or("–".into())
-        )
+        let time = t.map(timestamp).unwrap_or_else(|| "–".into());
+        if is_dir {
+            CollisionInfo::Folder(time)
+        } else {
+            let bytes = n.map(size).unwrap_or_else(|| "–".into());
+            CollisionInfo::Text(format!("{bytes}  {time}"))
+        }
     };
     Collision {
         path: path.display().to_string(),
         source: format!(
             "{} » /{}",
-            archive.path.display(),
+            archive.logical_name(),
             e.map_or(rel, |e| e.path.as_str())
         ),
         incoming: describe(dir, e.and_then(|v| v.size), e.and_then(|v| v.modified)),
@@ -400,7 +547,7 @@ impl Delivery {
         if let Some(id) = self.directory_id
             && stamp(&self.out)?.id != id
         {
-            return Err(Error::new(Code::Changed, "交付目录已被替换").at(&self.out));
+            return Err(Error::msg(Code::Changed, "extract.directory").at(&self.out));
         }
         let compatible = match (&self.old, existing(&self.out)?) {
             (None, None) => true,
@@ -492,10 +639,10 @@ fn resolve(
                         return Err(Error::conflict(&out));
                     }
                     if archive.stamps.iter().any(|v| v.id == s.id && v.id != 0) {
-                        return Err(Error::new(Code::UnsafePath, "禁止覆盖来源压缩包").at(out));
+                        return Err(Error::msg(Code::UnsafePath, "extract.self").at(out));
                     }
                     if s.readonly {
-                        return Err(Error::new(Code::ReadOnly, "目标为只读，请改名或跳过").at(out));
+                        return Err(Error::msg(Code::ReadOnly, "extract.rename").at(out));
                     }
                     old = Some(s);
                 }
@@ -536,7 +683,18 @@ pub(crate) fn unpack(
     password: Option<&str>,
     c: &Control,
 ) -> Result<()> {
+    unpack_with(archive, ids, stage, password, c, false)
+}
+pub(crate) fn unpack_with(
+    archive: &Archive,
+    ids: &[u32],
+    stage: &Stage,
+    password: Option<&str>,
+    c: &Control,
+    salvage: bool,
+) -> Result<()> {
     let mut items = Vec::new();
+    let mut unknown = Vec::new();
     let mut total = 0_u64;
     for (i, &id) in ids.iter().enumerate() {
         if i % 256 == 0 {
@@ -546,15 +704,18 @@ pub(crate) fn unpack(
         if e.dir() {
             continue;
         }
-        let bytes = e
-            .size
-            .ok_or_else(|| Error::new(Code::Limit, "展开大小未知，无法安全提取").at(&e.path))?;
+        let bytes = match e.size {
+            Some(bytes) => bytes,
+            None if archive.format == Format::Nsis && !salvage => {
+                unknown.push(items.len());
+                0
+            }
+            None => return Err(Error::msg(Code::Limit, "extract.unknown").at(&e.path)),
+        };
         total = total
             .checked_add(bytes)
             .filter(|v| *v <= 1_u64 << 40)
-            .ok_or_else(|| {
-                Error::new(Code::Limit, "单次展开上限为 1 TiB，请减少选择范围").at(&archive.path)
-            })?;
+            .ok_or_else(|| Error::msg(Code::Limit, "extract.limit").at(&archive.path))?;
         items.push(FileItem {
             index: id,
             dir: false,
@@ -569,15 +730,29 @@ pub(crate) fn unpack(
     if items.is_empty() {
         return Ok(());
     }
-    items.sort_unstable_by_key(|v| v.index);
     check_space(stage.path(), total)?;
-    archive.check_source()?;
-    c.stage("解压并校验", Some(total))?;
+    if !unknown.is_empty() {
+        let available = stage.reserve(None)?;
+        let limit = available.saturating_sub(total) / unknown.len() as u64;
+        if limit == 0 {
+            return Err(Error::msg(Code::Limit, "extract.unknown"));
+        }
+        for &index in &unknown {
+            items[index].size = limit;
+        }
+    }
+    items.sort_unstable_by_key(|v| v.index);
+    archive.check_source_with(c)?;
+    c.begin("stage.extract", unknown.is_empty().then_some(total))?;
     Run {
-        mode: Mode::Extract,
+        mode: if salvage {
+            Mode::SalvageExtract
+        } else {
+            Mode::Extract
+        },
         format: archive.format,
-        parts: &archive.parts,
-        stamps: &archive.stamps,
+        parts: archive.sdk_parts().0,
+        stamps: archive.sdk_parts().1,
         test_entries: &[],
         items: &items,
         password,
@@ -590,8 +765,14 @@ pub(crate) fn unpack(
         c.check()?;
         let owned = stage.open_owned(&it.disk, it.mtime > 0)?;
         let m = owned.metadata().map_err(|e| Error::io(e, &it.disk))?;
-        if !m.is_file() || m.len() != it.size {
-            return Err(Error::new(Code::Corrupt, "展开长度与索引不符").at(&it.path));
+        let known = archive.entries[it.index as usize].size;
+        if !m.is_file() || m.len() > it.size || known.is_some_and(|len| len != m.len()) {
+            return Err(Error::msg(Code::Corrupt, "extract.length").at(&it.path));
+        }
+        if known.is_none() {
+            total = total
+                .checked_add(m.len())
+                .ok_or_else(|| Error::msg(Code::Limit, "extract.limit"))?;
         }
         if it.mtime > 0 {
             let time = filetime::FileTime::from_unix_time(
@@ -603,7 +784,10 @@ pub(crate) fn unpack(
         drop(owned);
         stage.seal(&it.disk)?;
     }
-    archive.check_source()
+    if !unknown.is_empty() {
+        stage.measured(total)?;
+    }
+    archive.check_source_with(c)
 }
 pub fn extract(
     archive: &Archive,
@@ -611,26 +795,46 @@ pub fn extract(
     password: Option<&str>,
     c: &Control,
 ) -> Result<Report> {
-    c.stage("检查输出映射", None)?;
-    let mapped = map_with_control(archive, &req.selection, Some(c))?;
+    extract_with_policy(archive, req, None, password, c)
+}
+pub fn extract_with_policy(
+    archive: &Archive,
+    req: &ExtractRequest,
+    policy: Option<MemberPolicy>,
+    password: Option<&str>,
+    c: &Control,
+) -> Result<Report> {
+    c.begin("stage.mapping", None)?;
+    let mut report = Report {
+        warnings: archive.warnings,
+        ..Default::default()
+    };
+    let mapped = if let Some(policy) = policy {
+        if req.selection != Selection::all() {
+            return Err(Error::option("extract.policy_scope"));
+        }
+        let plan = policy.plan(archive, c)?;
+        report.skipped = plan
+            .skipped
+            .into_iter()
+            .map(|e| format!("#{} {}", e.index, e.path))
+            .collect();
+        plan.mapped
+    } else {
+        map_with_control(archive, &req.selection, Some(c))?
+    };
     if password.is_none()
         && (archive.header_encrypted
             || mapped
                 .iter()
                 .any(|m| archive.entries[m.index as usize].encrypted))
     {
-        return Err(
-            Error::new(Code::PasswordRequired, "所选条目需要密码，请输入后重试").at(&archive.path),
-        );
+        return Err(Error::msg(Code::PasswordRequired, "extract.password").at(&archive.path));
     }
     let root = normal(&req.dest)?;
-    archive.check_source()?;
+    archive.check_source_with(c)?;
     let base = nearest(&root)?;
     let _guard = DirGuard::take(&base, false)?;
-    let mut report = Report {
-        warnings: archive.warnings,
-        ..Default::default()
-    };
     // A pending decision may follow successful skips. Carry those decisions
     // into all later error paths, including preflight and staging cancellation.
     let result = (|| {
@@ -640,7 +844,7 @@ pub fn extract(
         _guard.verify(&base)?;
         Stage::write(&base, |stage| {
             unpack(archive, &ids, stage, password, c)?;
-            c.stage("复核交付目标", Some(output.len() as u64))?;
+            c.begin("stage.recheck", Some(output.len() as u64))?;
             for (pos, d) in output.iter().enumerate() {
                 c.update(|p| {
                     p.item.clone_from(&d.relative);
@@ -652,9 +856,9 @@ pub fn extract(
                     return Err(e);
                 }
             }
-            c.stage("提交文件", Some(output.len() as u64))?;
+            c.begin("stage.file", Some(output.len() as u64))?;
             c.check()?;
-            archive.check_source()?;
+            archive.check_source_with(c)?;
             #[cfg(target_os = "linux")]
             _guard.verify(&base)?;
             let _root_guard = DirGuard::take(&root, true)?;
@@ -677,7 +881,8 @@ pub fn extract(
                         let _parents = DirGuard::take(d.out.parent().unwrap(), false)?;
                         let temp = stage.path().join(d.id.unwrap().to_string());
                         if let Some(old) = &d.old {
-                            stage.swap(&temp, &d.out, old, &backup)?;
+                            let digest = source_digest(&d.out, old, c)?;
+                            stage.swap(&temp, &d.out, old, &backup, Prior::File(digest))?;
                         } else {
                             stage.publish_to(&temp, &d.out, Some(&_parents))?;
                         }
@@ -692,7 +897,15 @@ pub fn extract(
                 }
                 if d.id.is_some() {
                     report.completed.push(d.relative.clone());
-                    if let Some(from) = &d.rename {
+                    if let Some(id) = d.id
+                        && policy.is_some()
+                        && archive.entries[id as usize].path != d.relative
+                    {
+                        report.renamed.push((
+                            format!("#{id} {}", archive.entries[id as usize].path),
+                            d.relative.clone(),
+                        ));
+                    } else if let Some(from) = &d.rename {
                         report.renamed.push((from.clone(), d.relative.clone()));
                     }
                 }

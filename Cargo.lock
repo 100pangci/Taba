@@ -7285,6 +7285,7 @@ dependencies = [
 name = "taba-classic"
 version = "0.1.0"
 dependencies = [
+ "notify",
  "serde",
  "serde_json",
  "sha2",
@@ -7308,6 +7309,7 @@ dependencies = [
  "serde_json",
  "taba-classic",
  "taba-core",
+ "taba-desktop",
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
@@ -7320,10 +7322,12 @@ name = "taba-core"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "crc32fast",
  "encoding_rs",
  "filetime",
  "fs2",
  "libc",
+ "linux-raw-sys",
  "natord",
  "serde",
  "serde_json",
@@ -7338,17 +7342,22 @@ dependencies = [
 name = "taba-desktop"
 version = "0.1.0"
 dependencies = [
- "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit",
  "gpui_platform_windows",
+ "image",
+ "libc",
  "raw-window-handle",
+ "roxmltree",
  "sha2",
  "taba-classic",
  "taba-core",
  "tempfile",
+ "wayland-client",
  "windows 0.101.0",
+ "windows-core 0.101.0",
+ "x11rb",
 ]
 
 [[package]]

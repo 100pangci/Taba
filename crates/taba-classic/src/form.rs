@@ -117,6 +117,16 @@ impl Editor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    SaveCopy,
+    WriteBack,
+    Later,
+    Discard,
+    Decode,
+    Inspect,
+    Clean,
+    Reopen,
+    Reveal,
+    Rescue,
     SavePreset,
     Advanced,
     Apply,
@@ -163,49 +173,62 @@ impl Button {
         }
     }
     pub fn name(self) -> &'static str {
+        Language::Chinese.text(self.label_id())
+    }
+    pub fn label_id(self) -> &'static str {
         match self {
-            Self::SavePreset => "另存为预设…",
-            Self::Advanced => "字典、分卷与密码…",
-            Self::Apply => "应用",
-            Self::Ok => "确定",
-            Self::Close => "取消",
-            Self::Browse => "浏览…",
-            Self::ChooseFile => "选文件…",
-            Self::Up => "上一级",
+            Self::SaveCopy => "edit.save",
+            Self::WriteBack => "edit.write",
+            Self::Later => "edit.later",
+            Self::Discard => "edit.discard",
+            Self::Decode => "zip.preview",
+            Self::Inspect => "edit.inspect",
+            Self::Clean => "edit.clean",
+            Self::Reopen => "cmd.OpenWith",
+            Self::Reveal => "cmd.Locate",
+            Self::Rescue => "cmd.Salvage",
+            Self::SavePreset => "button.save",
+            Self::Advanced => "button.advanced",
+            Self::Apply => "button.apply",
+            Self::Ok => "button.ok",
+            Self::Close => "button.cancel",
+            Self::Browse => "button.browse",
+            Self::ChooseFile => "button.choose",
+            Self::Up => "cmd.Up",
             Self::Roots => {
                 #[cfg(target_os = "linux")]
                 {
-                    "位置"
+                    "button.roots"
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    "盘符"
+                    "button.drives"
                 }
             }
-            Self::New => "新建目录",
-            Self::Go => "转到",
-            Self::OpenFolder => "进入",
-            Self::Skip => "跳过",
-            Self::Rename => "自动改名",
-            Self::Overwrite => "覆盖",
-            Self::Pause => "暂停",
-            Self::Resume => "继续",
-            Self::Cancel => "取消任务",
-            Self::Quit => "取消并退出",
-            Self::Hide => "返回列表",
-            Self::Show => "显示密码",
-            Self::Details => "详情",
-            Self::Explain => "错误详情",
-            Self::Expand => "展开清单",
-            Self::Collapse => "收起清单",
-            Self::Copy => "复制",
-            Self::Confirm => "确认删除",
-            Self::Clear => "清空",
-            Self::Refresh => "刷新",
-            Self::ClearRecord => "清除记录…",
-            Self::Retry => "重试",
-            Self::Password => "密码",
-            Self::Resolve => "冲突",
+            Self::New => "form.newdir",
+            Self::Go => "nav.go",
+            Self::OpenFolder => "button.enter",
+            Self::Skip => "form.skip",
+            Self::Rename => "form.rename",
+            Self::Overwrite => "form.replace",
+            Self::Pause => "button.pause",
+            Self::Resume => "button.resume",
+            Self::Cancel => "button.stop",
+            Self::Quit => "button.quit",
+            Self::Hide => "button.hide",
+            Self::Show => "button.show",
+            Self::Details => "button.details",
+            Self::Explain => "button.error",
+            Self::Expand => "button.expand",
+            Self::Collapse => "button.collapse",
+            Self::Copy => "nav.copy",
+            Self::Confirm => "button.confirm",
+            Self::Clear => "nav.clear",
+            Self::Refresh => "cmd.Refresh",
+            Self::ClearRecord => "button.record",
+            Self::Retry => "button.retry",
+            Self::Password => "form.password",
+            Self::Resolve => "button.resolve",
         }
     }
 }
@@ -266,7 +289,7 @@ impl Field {
         Self {
             id,
             disabled: None,
-            label: b.name().into(),
+            label: b.label_id().into(),
             value: Value::Link(b),
         }
     }
@@ -295,17 +318,39 @@ impl Field {
             _ => 0,
         }
     }
+    pub fn choice_label<'a>(&self, lang: Language, n: usize, item: &'a str) -> &'a str {
+        match self.id {
+            "member" => item,
+            "preset" if n > 0 => item,
+            "language" if n > 0 => item,
+            _ => lang.text(item),
+        }
+    }
     pub fn render(&self, show: bool) -> String {
         match &self.value {
             Value::Edit(v) => v.display(show),
-            Value::Option(opts, n) => format!("‹ {} ›", opts[*n]),
-            Value::Check(v) => format!("[{}] {}", if *v { "x" } else { " " }, self.label),
+            Value::Option(opts, n) => format!(
+                "‹ {} ›",
+                self.choice_label(Language::Chinese, *n, &opts[*n])
+            ),
+            Value::Check(v) => format!(
+                "[{}] {}",
+                if *v { "x" } else { " " },
+                Language::Chinese.text(&self.label)
+            ),
             Value::Link(b) => b.name().into(),
             Value::Line(text) => text.clone(),
         }
     }
 }
 pub enum Sheet {
+    CopyRange(u64, u64),
+    CopyConfirm(u64, u64, Arc<std::collections::HashSet<String>>),
+    TransferExit,
+    TransferExport(Arc<transfer::FileSet>),
+    Document(DocumentDialog),
+    Salvage(PathBuf),
+    Repair(PathBuf),
     Message,
     Help,
     Open,
@@ -375,20 +420,132 @@ pub enum Sheet {
         child: String,
     },
 }
+pub(crate) struct RecoveryHint {
+    pub target: Option<PathBuf>,
+    pub plan: Option<Arc<rar::RecoveryPlan>>,
+}
+pub(crate) struct Suggestion(pub Control, pub mpsc::Receiver<Result<RecoveryHint>>);
+impl Drop for Suggestion {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+/// Keep the key and parameters for each dynamic line. A filename equal
+/// to a translated label is still just data.
+#[derive(Clone, Debug)]
+pub(crate) enum Argument {
+    Raw(String),
+    Error(Box<Error>),
+    Series(Vec<Message>, &'static str),
+    Compression(Box<Compression>),
+    Collision(CollisionInfo),
+    WorkerStage(String),
+    WorkerError(String),
+    Text(&'static str),
+    Count(&'static str, usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Message {
+    key: &'static str,
+    arguments: Vec<(&'static str, Argument)>,
+}
+
+impl Message {
+    pub(crate) fn value(value: Argument) -> Self {
+        Self::new("display.value", [("value", value)])
+    }
+    pub(crate) fn raw(text: impl Into<String>) -> Self {
+        Self::value(Argument::Raw(text.into()))
+    }
+    pub(crate) fn text(key: &'static str) -> Self {
+        Self::new(key, [])
+    }
+    pub(crate) fn error(error: Error) -> Self {
+        Self::value(Argument::Error(Box::new(error)))
+    }
+    pub(crate) fn pair(key: &'static str, value: impl ToString) -> Self {
+        Self::new(
+            "display.pair",
+            [
+                ("label", Argument::Text(key)),
+                ("value", Argument::Raw(value.to_string())),
+            ],
+        )
+    }
+    pub(crate) fn new<const N: usize>(
+        key: &'static str,
+        arguments: [(&'static str, Argument); N],
+    ) -> Self {
+        Self {
+            key,
+            arguments: arguments.into(),
+        }
+    }
+    pub(crate) fn render(&self, lang: Language) -> String {
+        let values: Vec<_> = self
+            .arguments
+            .iter()
+            .map(|(name, value)| {
+                let text = match value {
+                    Argument::Raw(s) => std::borrow::Cow::Borrowed(s.as_str()),
+                    Argument::Error(e) => std::borrow::Cow::Owned(lang.diagnostic(e)),
+                    Argument::WorkerStage(stage) => {
+                        std::borrow::Cow::Borrowed(lang.history_label(stage))
+                    }
+                    Argument::WorkerError(err) => {
+                        std::borrow::Cow::Owned(lang.history_diagnostic(err))
+                    }
+                    Argument::Collision(info) => std::borrow::Cow::Owned(info.render(lang)),
+                    Argument::Compression(c) => std::borrow::Cow::Owned(c.describe_in(lang)),
+                    Argument::Series(parts, separator) => std::borrow::Cow::Owned(
+                        parts
+                            .iter()
+                            .map(|m| m.render(lang))
+                            .collect::<Vec<_>>()
+                            .join(separator),
+                    ),
+                    Argument::Text(id) => std::borrow::Cow::Borrowed(lang.text(id)),
+                    Argument::Count(id, n) => std::borrow::Cow::Owned(lang.count(id, *n)),
+                };
+                (*name, text)
+            })
+            .collect();
+        let args: Vec<_> = values.iter().map(|(k, s)| (*k, s.as_ref())).collect();
+        lang.format(self.key, &args)
+    }
+}
+
 pub struct Dialog {
+    pub(crate) suggestion: Option<Suggestion>,
+    pub(crate) recovery: Option<Arc<rar::RecoveryPlan>>,
+    pub(crate) target_edited: bool,
+    pub(crate) binding: Binding,
+    pub(crate) settings_base: Option<Arc<Preferences>>,
+    pub(crate) backend_lookup: Option<(usize, mpsc::Receiver<(bool, PathBuf)>)>,
     /// Captured when the form opens. A background navigation cannot change
     /// how relative destination names are resolved at submission.
     pub directory: PathBuf,
     pub token: u64,
     pub title: String,
+    pub(crate) title_message: Option<Message>,
+    pub(crate) queue_children: Option<(String, usize)>,
+    pub(crate) messages: Vec<(usize, Message)>,
     pub sheet: Sheet,
     pub lines: Vec<String>,
+    pub(crate) display_lines: usize,
+    pub(crate) flow: scene::Flow,
+    pub(crate) rar_pending: bool,
     pub fields: Vec<Field>,
     pub buttons: Vec<Button>,
     pub focus: usize,
     pub top: usize,
     pub show: bool,
+    /// Last rendered inline message. The typed source survives language
+    /// changes and is also used by the full diagnostic view.
     pub error: String,
+    pub(crate) problem: Option<(Language, Message)>,
+    pub(crate) invalid_field: Option<&'static str>,
     pub chosen: usize,
     pub browse_key: &'static str,
     pub continuation: Option<(Control, Option<Secret>)>,
@@ -401,39 +558,172 @@ pub struct Dialog {
     pub reveal_until: Option<Instant>,
 }
 impl Dialog {
+    pub(crate) fn salvage(source: PathBuf, binding: Binding) -> Self {
+        let target = source.with_extension("salvaged");
+        let mut d = Dialog::named(
+            Sheet::Salvage(source.clone()),
+            "salvage.title",
+            &[Button::Ok, Button::Close],
+        );
+        d.message(Message::new(
+            "display.source",
+            [("path", Argument::Raw(source.display().to_string()))],
+        ));
+        d.message(Message::text("salvage.prompt"));
+        d.fields = vec![Field::text(
+            "output",
+            "salvage.dest",
+            target.display().to_string(),
+        )];
+        d.binding = binding;
+        d
+    }
+    pub(crate) fn recovery_hint(&mut self, hint: Result<RecoveryHint>) {
+        self.lines.truncate(1);
+        self.messages.retain(|(index, _)| *index == 0);
+        match hint {
+            Ok(RecoveryHint { target, plan }) => {
+                if !self.target_edited
+                    && self.get("output").is_empty()
+                    && let Some(path) = target
+                    && let Some(editor) = self.fields[0].editor()
+                {
+                    editor.set(path.display().to_string());
+                }
+                if let Some(plan) = plan {
+                    self.message(Message::new(
+                        "recovery.summary",
+                        [
+                            ("total", Argument::Raw(plan.data_count.to_string())),
+                            ("valid", Argument::Raw(plan.valid_data.to_string())),
+                            ("size", Argument::Raw(size(plan.required_bytes))),
+                        ],
+                    ));
+                    for (label, names) in [
+                        ("recovery.missing", &plan.missing),
+                        ("recovery.corrupt", &plan.damaged),
+                        ("recovery.available", &plan.usable),
+                        ("recovery.unusable", &plan.unusable),
+                    ] {
+                        if !names.is_empty() {
+                            self.message(Message::pair(label, names.join(", ")));
+                        }
+                    }
+                    if !plan.single() {
+                        self.fields[0].label = "recovery.destination".into();
+                        self.message(Message::text("recovery.group_hint"));
+                    } else {
+                        self.message(Message::text("form.rev"));
+                    }
+                    if plan.output_exists {
+                        self.message(Message::text("recovery.output_conflict"));
+                    }
+                    if let Err(err) = plan.check() {
+                        self.message(Message::error(err));
+                    }
+                    self.recovery = Some(plan);
+                } else {
+                    self.message(Message::text("form.single"));
+                }
+            }
+            Err(e) => self.message(Message::error(e)),
+        }
+    }
+    pub(crate) fn set_problem(&mut self, lang: Language, message: Message) {
+        self.error = message.render(lang);
+        self.problem = Some((lang, message));
+    }
+    pub(crate) fn clear_problem(&mut self) {
+        self.problem = None;
+        self.error.clear();
+    }
+    pub(crate) fn render_problem(&mut self, lang: Language) {
+        if let Some((previous, message)) = &mut self.problem
+            && *previous != lang
+        {
+            self.error = message.render(lang);
+            *previous = lang;
+        }
+    }
+    pub(crate) fn title(&mut self, message: Message) {
+        self.title = message.render(Language::Chinese);
+        self.title_message = Some(message);
+    }
+    pub(crate) fn message(&mut self, message: Message) {
+        // Preserve the full, unwrapped base text for non-rendering consumers.
+        // The scene re-renders the parameters when the user changes language.
+        if message.key == "display.value"
+            && matches!(message.arguments.first(), Some((_, Argument::Raw(_))))
+        {
+            let Some((_, Argument::Raw(value))) = message.arguments.into_iter().next() else {
+                unreachable!()
+            };
+            self.lines.push(value);
+        } else {
+            let base = message.render(Language::Chinese);
+            self.messages.push((self.lines.len(), message));
+            self.lines.push(base);
+        }
+    }
+    pub(crate) fn set_message(&mut self, row: usize, message: Message) {
+        self.lines[row] = message.render(Language::Chinese);
+        match self
+            .messages
+            .binary_search_by_key(&row, |(index, _)| *index)
+        {
+            Ok(i) => self.messages[i].1 = message,
+            Err(i) => self.messages.insert(i, (row, message)),
+        }
+    }
+    pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
+        self.messages
+            .binary_search_by_key(&row, |(i, _)| *i)
+            .ok()
+            .map(|index| self.messages[index].1.render(lang))
+    }
     pub(crate) fn selectable_records(&self) -> bool {
         matches!(self.sheet, Sheet::History)
             || (matches!(self.sheet, Sheet::Tasks) && self.buttons.contains(&Button::Details))
     }
-    pub(crate) fn wrap_lines(&mut self, terminal: bool) {
-        let width = if terminal { 66 } else { 75 };
-        if !self.lines.iter().any(|line| line.width() > width) {
-            return;
-        }
-        self.lines = std::mem::take(&mut self.lines)
-            .into_iter()
-            .flat_map(|line| {
-                if line.width() > width {
-                    crate::actions::wrap(&line, width)
-                } else {
-                    vec![line]
-                }
-            })
-            .collect();
+    /// Scrolling is in rendered lines. Selection in history, task and folder
+    /// lists stays indexed by the original logical records.
+    pub(crate) fn scroll_last(&self) -> usize {
+        self.display_lines.max(self.lines.len()).saturating_sub(1)
+    }
+    /// Keep the ID for rendering in the active language. The original text
+    /// remains available to callers which read the dialog without rendering it.
+    pub(crate) fn named(sheet: Sheet, id: &'static str, buttons: &[Button]) -> Self {
+        let mut dialog = Self::new(sheet, Language::Chinese.text(id), buttons);
+        dialog.title_message = Some(Message::new(id, []));
+        dialog
     }
     pub fn new(sheet: Sheet, title: impl Into<String>, buttons: &[Button]) -> Self {
         Self {
             directory: PathBuf::new(),
             token: 0,
             title: title.into(),
+            title_message: None,
+            queue_children: None,
+            messages: Vec::new(),
             sheet,
             lines: Vec::new(),
+            display_lines: 0,
+            flow: scene::Flow::default(),
+            rar_pending: false,
+            suggestion: None,
+            recovery: None,
+            target_edited: false,
+            binding: Binding::default(),
+            settings_base: None,
+            backend_lookup: None,
             fields: Vec::new(),
             buttons: buttons.to_vec(),
             focus: 0,
             top: 0,
             show: false,
             error: String::new(),
+            problem: None,
+            invalid_field: None,
             chosen: 0,
             browse_key: "path",
             continuation: None,

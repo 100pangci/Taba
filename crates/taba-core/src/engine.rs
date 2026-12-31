@@ -1,7 +1,6 @@
 //! 7-Zip never chooses a destination. It receives numbered staging files and exact indices.
 use crate::*;
 use std::{
-    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -11,18 +10,120 @@ const BACKEND_FILE: &str = "engine/7z.dll";
 #[cfg(not(windows))]
 const BACKEND_FILE: &str = "engine/7z.so";
 
-#[cfg(target_os = "linux")]
-pub fn seven_probe() -> serde_json::Value {
-    unsafe extern "C" {
-        fn taba_probe(path: *const std::ffi::c_char) -> u32;
+const PROBE_OK: u32 = 1 << 31;
+const HANDLERS: [u8; Format::ALL.len()] = {
+    let mut ids = [0; Format::ALL.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = Format::ALL[i] as u8;
+        i += 1;
     }
-    let path = backend_path();
-    let bits = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_or(0, |p| unsafe { taba_probe(p.as_ptr()) });
-    let available = |bit: u32| bits & bit != 0;
-    serde_json::json!({"path":path,"installed": bits != 0,
-        "read":{"zip":available(1),"7z":available(2),"rar":available(4),"rar5":available(8)},
-        "create":{"zip":available(16),"7z":available(32),"rar":false}})
+    ids
+};
+/// Ask the deployed engine for the handlers it really has. The probe uses the
+/// same factory as the reader and the writer, so its answer matches the
+/// files this build can open.
+mod probe {
+    use super::HANDLERS;
+    use std::path::Path;
+    #[cfg(target_os = "linux")]
+    pub fn bits(path: &Path) -> u32 {
+        unsafe extern "C" {
+            fn taba_probe(path: *const std::ffi::c_char, ids: *const u8, len: u32) -> u32;
+        }
+        let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+            return 0;
+        };
+        unsafe { taba_probe(text.as_ptr(), HANDLERS.as_ptr(), HANDLERS.len() as u32) }
+    }
+    #[cfg(windows)]
+    pub fn bits(path: &Path) -> u32 {
+        unsafe extern "C" {
+            fn taba_probe(path: *const u16, ids: *const u8, len: u32) -> u32;
+        }
+        let wide = crate::paths::win_path(path);
+        unsafe { taba_probe(wide.as_ptr(), HANDLERS.as_ptr(), HANDLERS.len() as u32) }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn bits(_path: &Path) -> u32 {
+        0
+    }
+}
+
+/// Which formats the deployed engine can read and write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatSupport {
+    pub zip: bool,
+    pub seven: bool,
+    pub rar: bool,
+    pub rar5: bool,
+    mask: u32,
+}
+impl FormatSupport {
+    pub fn of(&self, format: Format) -> bool {
+        Format::ALL
+            .iter()
+            .position(|f| *f == format)
+            .is_some_and(|i| self.mask & (1 << i) != 0)
+    }
+    pub fn any(&self) -> bool {
+        self.mask != 0
+    }
+}
+
+/// The capabilities of the engine deployed next to the program. The probe
+/// runs once per process; a replaced engine file is picked up by the next
+/// start.
+#[derive(Clone, Debug)]
+pub struct EngineSupport {
+    pub path: PathBuf,
+    /// The engine answered the probe. A missing engine is reported by the
+    /// reader itself, so an unanswered probe never blocks a working read.
+    pub installed: bool,
+    pub read: FormatSupport,
+    pub create: FormatSupport,
+}
+impl EngineSupport {
+    pub fn can_read(&self, format: Format) -> bool {
+        self.installed && self.read.of(format)
+    }
+    pub fn can_create(&self, format: Format) -> bool {
+        self.installed && self.create.of(format)
+    }
+}
+static SUPPORT: std::sync::OnceLock<EngineSupport> = std::sync::OnceLock::new();
+
+/// The capabilities of the deployed engine, probed once per process.
+pub fn engine_support() -> &'static EngineSupport {
+    SUPPORT.get_or_init(|| {
+        let path = backend_path();
+        let bits = probe::bits(&path);
+        let support = |mask: u32| FormatSupport {
+            zip: mask & 1 != 0,
+            seven: mask & 2 != 0,
+            rar: mask & 4 != 0,
+            rar5: mask & 8 != 0,
+            mask,
+        };
+        EngineSupport {
+            path,
+            installed: bits & PROBE_OK != 0,
+            read: support(bits & ((1 << HANDLERS.len()) - 1)),
+            create: support((bits >> 28) & 3),
+        }
+    })
+}
+
+/// Report the deployed engine for the settings screen and the console.
+pub fn seven_probe() -> serde_json::Value {
+    let support = engine_support();
+    let mut read = serde_json::Map::new();
+    let mut create = serde_json::Map::new();
+    for f in Format::ALL {
+        read.insert(f.tag().into(), support.can_read(f).into());
+        create.insert(f.tag().into(), support.can_create(f).into());
+    }
+    serde_json::json!({"path":support.path,"installed":support.installed,"read":read,"create":create})
 }
 
 pub fn backend_path() -> PathBuf {
@@ -44,7 +145,7 @@ pub fn backend_path() -> PathBuf {
     // 只加载随程序部署的库，不向上搜索可能由其他用户写入的目录。
     dir.join(BACKEND_FILE)
 }
-#[derive(Default)]
+#[derive(Default, Clone, Debug)]
 pub(crate) struct FileItem {
     pub disk: PathBuf,
     pub path: String,
@@ -63,6 +164,9 @@ pub(crate) enum Mode {
     Test,
     Create,
     Retain,
+    SalvageList,
+    SalvageExtract,
+    Update,
 }
 pub(crate) struct Run<'a> {
     pub mode: Mode,
@@ -79,16 +183,57 @@ pub(crate) struct Run<'a> {
 #[derive(Default)]
 pub(crate) struct Index {
     budget: IndexBudget,
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
     headers: bool,
-    warnings: u64,
+    pub(crate) warnings: u64,
     metadata_lock: bool,
+    comments: bool,
+    solid: bool,
+}
+#[cfg(any(windows, target_os = "linux"))]
+fn backend_error(code: i32, index: u32, missing: Error) -> Error {
+    let (kind, text) = match code {
+        1 => return Error::cancelled(),
+        2 => (Code::PasswordRequired, "engine.password"),
+        3 => (Code::WrongPassword, "engine.wrong"),
+        4 => (Code::Corrupt, "engine.checksum"),
+        5 => (Code::Unsupported, "engine.method"),
+        6 => return missing,
+        7 => (Code::InvalidOption, "engine.options"),
+        8 => (Code::Limit, "engine.limit"),
+        11 => (Code::UnsafePath, "engine.filename"),
+        12 => (Code::Changed, "engine.changed"),
+        14 => (Code::Permission, "engine.busy"),
+        15 => (Code::Space, "engine.space"),
+        16 => (Code::MissingVolume, "engine.incomplete"),
+        17 => (Code::Ambiguous, "engine.group"),
+        _ => (Code::Io, "engine.io"),
+    };
+
+    if index == u32::MAX {
+        Error::msg(kind, text)
+    } else {
+        Error::localized(kind, "error.indexed", [("index", (index + 1).to_string())])
+            .label("error", text)
+    }
 }
 impl Run<'_> {
     pub fn execute(&self, c: &Control) -> Result<Index> {
         c.check()?;
         if let Some(p) = self.password {
             validate_password(p)?;
+        }
+        // The engine file can be replaced by the user. A writer the engine
+        // does not have must not start compressing.
+        if matches!(self.mode, Mode::Create | Mode::Update)
+            && matches!(self.format, Format::Zip | Format::Seven)
+            && !engine_support().can_create(self.format)
+        {
+            return Err(Error::localized(
+                Code::Unsupported,
+                "error.create_format",
+                [("format", self.format.name().to_string())],
+            ));
         }
         #[cfg(windows)]
         {
@@ -100,20 +245,60 @@ impl Run<'_> {
         }
         #[cfg(all(not(windows), not(target_os = "linux")))]
         {
-            Err(Error::new(
-                Code::Unsupported,
-                "本版仅提供 Windows x64 与 Linux 的 7-Zip 接口",
-            ))
+            Err(Error::msg(Code::Unsupported, "engine.platform"))
+        }
+    }
+}
+fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
+    let base = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| validate_component(name).is_ok())
+        .unwrap_or("内容");
+    for (index, entry) in entries.iter_mut().enumerate() {
+        if entry.path.is_empty() {
+            let name = if index == 0 {
+                base.to_owned()
+            } else {
+                format!("{base}-{}", index + 1)
+            };
+            entry.path.clone_from(&name);
+            entry.raw_path = name;
         }
     }
 }
 pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive> {
+    list_with(path, password, c, false)
+}
+pub(crate) fn list_with(
+    path: &Path,
+    password: Option<&str>,
+    c: &Control,
+    salvage: bool,
+) -> Result<Archive> {
     let path = normal(path)?;
     if existing(&path)?.is_none() {
-        return Err(Error::new(Code::NotFound, "找不到压缩包").at(path));
+        return Err(Error::msg(Code::NotFound, "engine.missing").at(path));
     }
-    c.stage("检查来源和分卷", None)?;
-    let parts = volumes(&path, c)?;
+    c.begin("stage.check", None)?;
+    let parts = if salvage {
+        crate::rar_group::group_with(&path, c, true)?.unwrap_or_else(|| vec![path.clone()])
+    } else {
+        volumes(&path, c)?
+    };
+    let hint = parts[0].clone();
+    list_parts(parts, &hint, password, c, salvage)
+}
+
+/// Nested readers use exactly one file owned by the caller. Its numeric
+/// scratch name is never used to infer a type, stream name or volume group.
+pub(crate) fn list_parts(
+    parts: Vec<PathBuf>,
+    hint: &Path,
+    password: Option<&str>,
+    c: &Control,
+    salvage: bool,
+) -> Result<Archive> {
     let path = parts[0].clone();
     let stamps = parts
         .iter()
@@ -122,25 +307,76 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
             stamp(p)
         })
         .collect::<Result<Vec<_>>>()?;
-    c.stage("读取索引", None)?;
-    let mut signature = [0u8; 8];
-    let mut source = File::open(&path).map_err(|e| Error::io(e, &path))?;
-    let _ = source.read(&mut signature)?;
-    let format = if signature.starts_with(b"Rar!\x1a\x07\x01") {
-        Format::Rar5
-    } else if signature.starts_with(b"Rar!\x1a\x07\x00") {
-        Format::Rar
-    } else if signature.starts_with(b"7z\xbc\xaf\x27\x1c") {
-        Format::Seven
-    } else if signature.starts_with(b"PK") {
-        Format::Zip
-    } else if Format::for_path(&path).is_some() {
-        return Err(Error::new(Code::Corrupt, "无效的压缩包头，文件可能损坏或格式不符").at(&path));
-    } else {
-        return Err(Error::new(Code::Unsupported, "仅支持 ZIP、7z 和 RAR / RAR5").at(&path));
+    c.begin("stage.index", None)?;
+    // TAR's ustar marker is at byte 257, unlike the other short signatures.
+    let mut signature = [0u8; 512];
+    let mut source = open_snapshot(&path, &stamps[0])?;
+    let read = source.read(&mut signature)?;
+    let mut candidate = Format::detect(&signature[..read]);
+    if candidate.is_none() && signature.starts_with(b"MZ") {
+        // 只读取有界前缀，绝不运行自解压文件。
+        let mut prefix = signature[..read].to_vec();
+        source.take(4 * 1024 * 1024).read_to_end(&mut prefix)?;
+        candidate = prefix.windows(16).find_map(|w| {
+            if w == b"\xef\xbe\xad\xdeNullsoftInst" {
+                Some(Format::Nsis)
+            } else if w.starts_with(b"7z\xbc\xaf\x27\x1c") {
+                Some(Format::Seven)
+            } else if w.starts_with(b"Rar!\x1a\x07") {
+                Format::detect(w)
+            } else if w.starts_with(b"PK\x03\x04") {
+                Some(Format::Zip)
+            } else {
+                None
+            }
+        });
+    } else if candidate.is_none() && stamps[0].size >= 32774 {
+        use std::io::{Seek, SeekFrom};
+        source.seek(SeekFrom::Start(32768))?;
+        let mut descriptors = Vec::new();
+        source.take(32 * 2048).read_to_end(&mut descriptors)?;
+        for sector in descriptors.chunks(2048) {
+            match sector.get(1..6) {
+                Some(b"NSR02" | b"NSR03") => {
+                    candidate = Some(Format::Udf);
+                    break;
+                }
+                Some(b"CD001") => candidate = Some(Format::Iso),
+                _ => (),
+            }
+        }
+    }
+    let format = match candidate {
+        Some(f) => f,
+        None if Format::for_path(hint).is_some() => {
+            return Err(Error::msg(Code::Corrupt, "engine.header").at(&path));
+        }
+        None => {
+            return Err(Error::msg(Code::Unsupported, "engine.signature").at(&path));
+        }
     };
-    let index = Run {
-        mode: Mode::List,
+    if salvage && !matches!(format, Format::Rar | Format::Rar5) {
+        return Err(Error::msg(Code::Unsupported, "salvage.rar"));
+    }
+    // The engine file can be replaced by the user. Ask it before the call so
+    // a missing handler is named instead of a generic failure.
+    if !engine_support().installed {
+        return Err(Error::msg(Code::MissingEngine, "engine.unavailable").at(backend_path()));
+    }
+    if !engine_support().can_read(format) {
+        return Err(Error::localized(
+            Code::Unsupported,
+            "error.read_format",
+            [("format", format.name().to_string())],
+        )
+        .at(&path));
+    }
+    let mut index = Run {
+        mode: if salvage {
+            Mode::SalvageList
+        } else {
+            Mode::List
+        },
         format,
         parts: &parts,
         stamps: &stamps,
@@ -152,7 +388,47 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         settings: None,
     }
     .execute(c)?;
-    let arc = Archive {
+    if matches!(
+        format,
+        Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+    ) {
+        fill_single_stream_names(&mut index.entries, hint);
+    }
+    // PE stubs, app packages, JAR signatures and APK metadata must never
+    // be stripped by the ordinary ZIP/7z writers, even under a renamed file.
+    index.metadata_lock |= signature.starts_with(b"MZ")
+        || Format::executable_hint(hint)
+        || Format::package_hint(hint)
+        || format == Format::Zip
+            && index.entries.iter().any(|e| {
+                let n = e.path.to_ascii_uppercase();
+                n == "ANDROIDMANIFEST.XML"
+                    || n == "APPXMANIFEST.XML"
+                    || n == "APPXSIGNATURE.P7X"
+                    || n.starts_with("_XMLSIGNATURES/")
+                    || n.starts_with("META-INF/SIG-")
+                    || n.starts_with("META-INF/")
+                        && (n.ends_with("SIGNATURES.XML") || n.ends_with(".P7S"))
+                    || n.starts_with("META-INF/")
+                        && [".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF"]
+                            .iter()
+                            .any(|ext| n.ends_with(ext))
+            });
+    let directory_id = stamp(
+        path.parent()
+            .ok_or_else(|| Error::option("modify.source"))?,
+    )?
+    .id;
+    let mut arc = Archive {
+        manual_names: None,
+        backing: None,
+        parent: None,
+        chain: Vec::new(),
+        suggested: if hint == path {
+            suggest_dest(hint)
+        } else {
+            PathBuf::new()
+        },
         path,
         format,
         parts,
@@ -160,19 +436,27 @@ pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive>
         entries: index.entries,
         header_encrypted: index.headers,
         warnings: index.warnings,
-        metadata_lock: index.metadata_lock,
+        // Retaining members of a solid 7z remains supported by the SDK.
+        // Replacing or appending in a solid block has separate constraints.
+        metadata_lock: index.metadata_lock || index.comments,
+        protected: index.metadata_lock || (index.comments && format != Format::Zip),
+        solid: index.solid,
+        directory_id,
     };
-    arc.check_source()?;
-    Ok(arc)
+    if format == Format::Zip && !salvage {
+        crate::update::recover_names(&mut arc, c)?;
+    }
+    arc.check_source_with(c)?;
+    crate::compound::open(arc, hint, c)
 }
 pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()> {
-    archive.check_source()?;
-    c.stage("测试压缩包", None)?;
+    archive.check_source_with(c)?;
+    c.begin("form.test", None)?;
     Run {
         mode: Mode::Test,
         format: archive.format,
-        parts: &archive.parts,
-        stamps: &archive.stamps,
+        parts: archive.sdk_parts().0,
+        stamps: archive.sdk_parts().1,
         test_entries: &archive.entries,
         items: &[],
         password,
@@ -181,7 +465,7 @@ pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()
         settings: None,
     }
     .execute(c)?;
-    archive.check_source()
+    archive.check_source_with(c)
 }
 #[cfg(windows)]
 mod win {
@@ -261,6 +545,7 @@ mod win {
     }
     struct Context<'a> {
         c: &'a Control,
+        single_stream: bool,
         data: Mutex<Index>,
         items: &'a [FileItem],
         test_entries: &'a [Entry],
@@ -300,14 +585,18 @@ mod win {
     extern "C" fn notify(user: *mut c_void, k: u32, i: u32, n: u64) -> i32 {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
-            if matches!(k, 8..=10) {
+            if matches!(k, 8..=12) {
                 let mut v = ctx.data.lock().unwrap();
                 if k == 8 {
                     v.headers = true;
                 } else if k == 9 {
-                    v.warnings = n;
+                    v.warnings |= n;
                 } else {
-                    v.metadata_lock = true
+                    match k {
+                        11 => v.comments = true,
+                        12 => v.solid = true,
+                        _ => v.metadata_lock = true,
+                    }
                 }
             }
             ctx.c
@@ -316,7 +605,7 @@ mod win {
                     2 => p.done = n,
                     3 => {
                         let item = match ctx.mode {
-                            Mode::Create => ctx.items.get(i as usize),
+                            Mode::Create | Mode::Update => ctx.items.get(i as usize),
                             _ => ctx
                                 .items
                                 .binary_search_by_key(&i, |v| v.index)
@@ -340,11 +629,15 @@ mod win {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
             let r = unsafe { &*raw };
-            if r.path_len == 0 || r.path_len > 32767 {
+            if (r.path_len == 0 && !ctx.single_stream) || r.path_len > 32767 {
                 return 1;
             }
-            let Ok(name) = String::from_utf16(unsafe {
-                std::slice::from_raw_parts(r.path, r.path_len as usize)
+            let Ok(name) = (if r.path_len == 0 {
+                Ok(String::new())
+            } else {
+                String::from_utf16(unsafe {
+                    std::slice::from_raw_parts(r.path, r.path_len as usize)
+                })
             }) else {
                 return 1;
             };
@@ -359,6 +652,11 @@ mod win {
             // The SDK already strips the directory terminator. A second
             // trailing slash would conceal an empty component.
             let path = name.replace('\\', "/");
+            // Refuse unreachable nesting while the index is built, so a
+            // hostile archive cannot be opened at all.
+            if IndexBudget::path_depth(&path).is_err() {
+                return 8;
+            }
             let method = if r.method.is_null() {
                 String::new()
             } else {
@@ -398,13 +696,7 @@ mod win {
     }
     pub(super) fn execute(job: &Run<'_>, c: &Control) -> Result<Index> {
         let path = backend_path();
-        let missing = || {
-            Error::new(
-                Code::MissingEngine,
-                "未找到可用的 7-Zip x64 引擎，请恢复便携包内的 engine\\7z.dll",
-            )
-            .at(&path)
-        };
+        let missing = || Error::msg(Code::MissingEngine, "engine.dll").at(&path);
         if !path.is_absolute() || !path.is_file() {
             return Err(missing());
         }
@@ -420,10 +712,7 @@ mod win {
         let target = job.output.map(output_path).transpose()?;
         let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
         if parts.len() != job.stamps.len() {
-            return Err(Error::new(
-                Code::Changed,
-                "分卷清单已变化，请重新打开压缩包",
-            ));
+            return Err(Error::msg(Code::Changed, "engine.volumes"));
         }
         let sources = parts
             .iter()
@@ -434,7 +723,7 @@ mod win {
             .items
             .iter()
             .map(|i| {
-                let file = if job.mode == Mode::Extract {
+                let file = if matches!(job.mode, Mode::Extract | Mode::SalvageExtract) {
                     output_path(&i.disk)?
                 } else {
                     disk(&i.disk)
@@ -450,11 +739,16 @@ mod win {
                 file: FileSpec::new(d.as_ptr(), i.size, i.mtime, i.source_id),
                 path: p.as_ptr(),
                 index: i.index,
-                dir: i.dir as u32,
+                dir: u32::from(i.dir)
+                    | (u32::from(job.mode == Mode::Update && !i.disk.as_os_str().is_empty()) << 1),
             })
             .collect::<Vec<_>>();
         let ctx = Context {
             c,
+            single_stream: matches!(
+                job.format,
+                Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+            ),
             data: Mutex::default(),
             items: job.items,
             test_entries: job.test_entries,
@@ -480,12 +774,7 @@ mod win {
             row,
             created,
             mode: job.mode as u32,
-            format: match job.format {
-                Format::Zip => 1,
-                Format::Seven => 7,
-                Format::Rar => 3,
-                Format::Rar5 => 0xcc,
-            },
+            format: job.format as u32,
             part_count: if native { 1 } else { sources.len() as u32 },
             volume_count: if native { sources.len() as u32 } else { 0 },
             volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
@@ -502,38 +791,15 @@ mod win {
         // All buffers and the context outlive this blocking call. The DLL is unloaded after callbacks return.
         let code = unsafe { taba_seven(&r, &mut index) };
         c.check()?;
-        let (kind, text) = match code {
-            0 => return Ok(ctx.data.into_inner().unwrap()),
-            1 => return Err(Error::cancelled()),
-            2 => (Code::PasswordRequired, "需要密码，请输入后重试"),
-            3 => (Code::WrongPassword, "密码错误或加密数据损坏，请核对后重试"),
-            4 => (Code::Corrupt, "数据或校验码损坏，请检查源文件"),
-            5 => (Code::Unsupported, "引擎不支持此压缩方法"),
-            6 => return Err(missing()),
-            7 => (
-                Code::InvalidOption,
-                "7-Zip 拒绝了参数组合，请检查格式、字典及密码",
-            ),
-            8 => (Code::Limit, "超出内存、条目数量或输出大小限制"),
-            11 => (Code::UnsafePath, "文件名无法安全解析或含有重解析点"),
-            12 => (Code::Changed, "来源文件在操作期间发生变化"),
-            14 => (Code::Permission, "文件被占用或权限不足"),
-            15 => (Code::Space, "目标空间不足"),
-            16 => (Code::MissingVolume, "缺少必需分卷，请核对首卷和后续卷"),
-            17 => (Code::Ambiguous, "引擎实际读取的卷数与候选组不符"),
-            _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
-        };
-        let msg = if index == u32::MAX {
-            text.to_string()
-        } else {
-            format!("{text} (条目 #{})", index + 1)
-        };
+        if code == 0 {
+            return Ok(ctx.data.into_inner().unwrap());
+        }
         let object = if job.mode == Mode::Create {
             job.items.get(index as usize).map(|v| v.disk.as_path())
         } else {
             job.parts.first().map(|p| p.as_path())
         };
-        Err(Error::new(kind, msg).at(object.or(job.output).unwrap_or(&path)))
+        Err(backend_error(code, index, missing()).at(object.or(job.output).unwrap_or(&path)))
     }
 }
 
@@ -616,6 +882,7 @@ mod unix {
     }
     struct Context<'a> {
         c: &'a Control,
+        single_stream: bool,
         data: Mutex<Index>,
         items: &'a [FileItem],
         test_entries: &'a [Entry],
@@ -663,14 +930,18 @@ mod unix {
     extern "C" fn notify(user: *mut c_void, k: u32, i: u32, n: u64) -> i32 {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
-            if matches!(k, 8..=10) {
+            if matches!(k, 8..=12) {
                 let mut v = ctx.data.lock().unwrap();
                 if k == 8 {
                     v.headers = true;
                 } else if k == 9 {
-                    v.warnings = n;
+                    v.warnings |= n;
                 } else {
-                    v.metadata_lock = true
+                    match k {
+                        11 => v.comments = true,
+                        12 => v.solid = true,
+                        _ => v.metadata_lock = true,
+                    }
                 }
             }
             ctx.c
@@ -679,7 +950,7 @@ mod unix {
                     2 => p.done = n,
                     3 => {
                         let item = match ctx.mode {
-                            Mode::Create => ctx.items.get(i as usize),
+                            Mode::Create | Mode::Update => ctx.items.get(i as usize),
                             _ => ctx
                                 .items
                                 .binary_search_by_key(&i, |v| v.index)
@@ -703,12 +974,14 @@ mod unix {
         catch_unwind(AssertUnwindSafe(|| {
             let ctx = unsafe { &*user.cast::<Context<'_>>() };
             let r = unsafe { &*raw };
-            if r.path_len == 0 || r.path_len > 32767 {
+            if (r.path_len == 0 && !ctx.single_stream) || r.path_len > 32767 {
                 return 1;
             }
-            let Some(name) =
+            let Some(name) = (if r.path_len == 0 {
+                Some(String::new())
+            } else {
                 utf32(unsafe { std::slice::from_raw_parts(r.path, r.path_len as usize) })
-            else {
+            }) else {
                 return 1;
             };
             if name.contains('\0') {
@@ -720,6 +993,11 @@ mod unix {
                 Kind::File
             };
             let path = name.replace('\\', "/");
+            // Refuse unreachable nesting while the index is built, so a
+            // hostile archive cannot be opened at all.
+            if IndexBudget::path_depth(&path).is_err() {
+                return 8;
+            }
             let method = if r.method.is_null() {
                 String::new()
             } else {
@@ -759,13 +1037,7 @@ mod unix {
     }
     pub(super) fn execute(job: &Run<'_>, c: &Control) -> Result<Index> {
         let path = backend_path();
-        let missing = || {
-            Error::new(
-                Code::MissingEngine,
-                "未找到可用的 7-Zip 引擎，请恢复便携包内的 engine/7z.so",
-            )
-            .at(&path)
-        };
+        let missing = || Error::msg(Code::MissingEngine, "engine.so").at(&path);
         if !path.is_absolute() || !path.is_file() {
             return Err(missing());
         }
@@ -781,10 +1053,7 @@ mod unix {
         let target = job.output.map(output_path).transpose()?;
         let parts = job.parts.iter().map(|p| disk(p)).collect::<Vec<_>>();
         if parts.len() != job.stamps.len() {
-            return Err(Error::new(
-                Code::Changed,
-                "分卷清单已变化，请重新打开压缩包",
-            ));
+            return Err(Error::msg(Code::Changed, "engine.volumes"));
         }
         let sources = parts
             .iter()
@@ -795,7 +1064,7 @@ mod unix {
             .items
             .iter()
             .map(|i| {
-                let file = if job.mode == Mode::Extract {
+                let file = if matches!(job.mode, Mode::Extract | Mode::SalvageExtract) {
                     output_path(&i.disk)?
                 } else {
                     disk(&i.disk)
@@ -811,11 +1080,16 @@ mod unix {
                 file: FileSpec::new(d.as_ptr(), i.size, i.mtime, i.source_id),
                 path: p.as_ptr(),
                 index: i.index,
-                dir: i.dir as u32,
+                dir: u32::from(i.dir)
+                    | (u32::from(job.mode == Mode::Update && !i.disk.as_os_str().is_empty()) << 1),
             })
             .collect::<Vec<_>>();
         let ctx = Context {
             c,
+            single_stream: matches!(
+                job.format,
+                Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd
+            ),
             data: Mutex::default(),
             items: job.items,
             test_entries: job.test_entries,
@@ -841,12 +1115,7 @@ mod unix {
             row,
             created,
             mode: job.mode as u32,
-            format: match job.format {
-                Format::Zip => 1,
-                Format::Seven => 7,
-                Format::Rar => 3,
-                Format::Rar5 => 0xcc,
-            },
+            format: job.format as u32,
             part_count: if native { 1 } else { sources.len() as u32 },
             volume_count: if native { sources.len() as u32 } else { 0 },
             volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
@@ -861,37 +1130,14 @@ mod unix {
         let mut index = u32::MAX;
         let code = unsafe { taba_seven(&r, &mut index) };
         c.check()?;
-        let (kind, text) = match code {
-            0 => return Ok(ctx.data.into_inner().unwrap()),
-            1 => return Err(Error::cancelled()),
-            2 => (Code::PasswordRequired, "需要密码，请输入后重试"),
-            3 => (Code::WrongPassword, "密码错误或加密数据损坏，请核对后重试"),
-            4 => (Code::Corrupt, "数据或校验码损坏，请检查源文件"),
-            5 => (Code::Unsupported, "引擎不支持此压缩方法"),
-            6 => return Err(missing()),
-            7 => (
-                Code::InvalidOption,
-                "7-Zip 拒绝了参数组合，请检查格式、字典及密码",
-            ),
-            8 => (Code::Limit, "超出内存、条目数量或输出大小限制"),
-            11 => (Code::UnsafePath, "文件名无法安全解析或含有重解析点"),
-            12 => (Code::Changed, "来源文件在操作期间发生变化"),
-            14 => (Code::Permission, "文件被占用或权限不足"),
-            15 => (Code::Space, "目标空间不足"),
-            16 => (Code::MissingVolume, "缺少必需分卷，请核对首卷和后续卷"),
-            17 => (Code::Ambiguous, "引擎实际读取的卷数与候选组不符"),
-            _ => (Code::Io, "后端读写失败，请检查路径、权限与磁盘空间"),
-        };
-        let msg = if index == u32::MAX {
-            text.to_string()
-        } else {
-            format!("{text} (条目 #{})", index + 1)
-        };
+        if code == 0 {
+            return Ok(ctx.data.into_inner().unwrap());
+        }
         let object = if job.mode == Mode::Create {
             job.items.get(index as usize).map(|v| v.disk.as_path())
         } else {
             job.parts.first().map(|p| p.as_path())
         };
-        Err(Error::new(kind, msg).at(object.or(job.output).unwrap_or(&path)))
+        Err(backend_error(code, index, missing()).at(object.or(job.output).unwrap_or(&path)))
     }
 }

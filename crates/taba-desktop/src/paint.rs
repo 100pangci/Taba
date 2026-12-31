@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::{Sizable, input::Input as TextBox};
-use taba_classic::{Decoration, Role, Target, Tile};
+use taba_classic::{Cmd, Decoration, Role, Target, Tile};
 #[cfg(windows)]
 const UI_FONT: &str = "Microsoft YaHei UI";
 #[cfg(windows)]
@@ -9,12 +9,30 @@ const SYMBOL_FONT: &str = "Segoe UI Symbol";
 const UI_FONT: &str = "Noto Sans CJK SC";
 #[cfg(not(windows))]
 const SYMBOL_FONT: &str = UI_FONT;
-fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
-    let fg = if emphasized { 0x195a97 } else { 0xffffff };
-    let bg = if (checked || partial) && !emphasized {
-        0x1762ac
+pub(super) fn ui_font(cx: &App) -> &'static str {
+    // Some Linux renderers choose the thinnest face from a variable CJK
+    // collection. Prefer the static regular family when it is installed.
+    #[cfg(target_os = "linux")]
+    if cx
+        .text_system()
+        .all_font_names()
+        .iter()
+        .any(|name| name == "Source Han Sans CN")
+    {
+        return "Source Han Sans CN";
+    }
+    #[cfg(windows)]
+    let _ = cx;
+    UI_FONT
+}
+fn checkbox(p: &taba_classic::Palette, checked: bool, partial: bool, emphasized: bool) -> Div {
+    let fg = if emphasized { p.accent } else { p.on_accent };
+    let bg = if emphasized {
+        p.on_accent
+    } else if checked || partial {
+        p.accent
     } else {
-        0xffffff
+        p.input
     };
     div()
         .flex_none()
@@ -24,7 +42,7 @@ fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
         .justify_center()
         .rounded(px(2.))
         .border_1()
-        .border_color(rgb(if emphasized { 0xffffff } else { 0x7794af }))
+        .border_color(rgb(if emphasized { p.on_accent } else { p.border }))
         .bg(rgb(bg))
         .font_family(SYMBOL_FONT)
         .text_color(rgb(fg))
@@ -38,38 +56,28 @@ fn checkbox(checked: bool, partial: bool, emphasized: bool) -> Div {
             ""
         })
 }
-fn colors(role: Role) -> (u32, u32) {
-    use Role::*;
-    match role {
-        Bar | Tool(_) | Menu => (0x233344, 0xf4f6f9),
-        ToolOff(_) | Off => (0x778390, 0xf4f6f9),
-        Head => (0x30455a, 0xe7edf4),
-        Divider => (0xb8c6d4, 0xd0dbe7),
-        Button => (0x183751, 0xeff4fa),
-        Primary | Active => (0xffffff, 0x1762ac),
-        Warn => (0xa22b24, 0xfff1ed),
-        Input | Editing | Base | Row | Text | Popup => (0x1b2c3c, 0xffffff),
-        Cursor => (0x124475, 0xe1effe),
-        Selected => (0xffffff, 0x245f9f),
-        Marked => (0x133f6e, 0xc8e2ff),
-        Folder => (0x16588d, 0xffffff),
-        Muted => (0x607185, 0xffffff),
-        Status => (0x203d57, 0xe7eff7),
-        Hint => (0x475f75, 0xf5f8fb),
-        Error => (0x9d2b1e, 0xfff1e6),
-        Title | Top => (0xffffff, 0x194b7b),
-        Scroll => (0x506174, 0xf1f3f6),
-        Thumb => (0x30465a, 0x9dabb9),
-        Progress => (0x124e35, 0xd4f1e1),
-        Shade => (0, 0),
-    }
-}
 impl Desktop {
-    fn tile(&self, t: &Tile) -> AnyElement {
+    fn tile(&self, t: &Tile, active: bool) -> AnyElement {
         use Role::*;
         let a = t.area;
-        let role = t.role;
-        let (fg, bg) = colors(role);
+        let role = match t.role {
+            Selected if !active => Marked,
+            Cursor if !active => Row,
+            other => other,
+        };
+        let p = self.theme.palette(false);
+        let show_tip =
+            self.ui.dialogs.is_empty() && self.ui.menu.is_none() && self.ui.capture.is_none();
+        let (fg, mut bg) = p.colors(role);
+        if let Target::Row(i) | Target::Mark(i) = t.target
+            && matches!(role, Row | Folder)
+            && self.hover_row == Some(i)
+            && active
+            && self.ui.menu.is_none()
+            && self.ui.dialogs.is_empty()
+        {
+            bg = p.hover;
+        }
         let mut node = div()
             .absolute()
             .left(px(a.x as f32))
@@ -83,17 +91,141 @@ impl Desktop {
             .bg(rgb(bg))
             .whitespace_nowrap();
         if role == Shade {
-            return node.bg(rgba(0x0b203447)).into_any_element();
+            return node.bg(rgba(p.shade)).into_any_element();
+        }
+        if let Target::Field(i) = t.target
+            && let Some(dialog) = self.ui.dialogs.last()
+            && let Some(field) = dialog.fields.get(i)
+            && role == Text
+        {
+            if matches!(dialog.sheet, taba_classic::Sheet::Settings)
+                && matches!(field.id, "format" | "recovery" | "theme")
+            {
+                node = node
+                    .border_t_1()
+                    .border_color(rgb(p.divider))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.focus));
+            }
+            if dialog.focus == i {
+                node = node.font_weight(FontWeight::SEMIBOLD);
+            }
         }
         if role == Editing
             && let Some((_, _, edit)) = &self.edit
         {
             return node
+                .border_b_2()
+                .border_color(rgb(p.focus))
                 .px_1()
                 .child(TextBox::new(edit).small())
                 .into_any_element();
         }
+        if let Target::Command(
+            cmd @ (Cmd::Back | Cmd::Next | Cmd::Up | Cmd::Refresh | Cmd::History),
+        ) = t.target
+        {
+            let name = cmd.localized(self.language);
+            let tip = if let Some(reason) = self.ui.reason(cmd) {
+                format!("{name}  ·  {}", reason)
+            } else {
+                format!("{}  {}", name, cmd.displayed_keys(false))
+            };
+            return node
+                .id(cmd.id())
+                .justify_center()
+                .when(role != Off, |s| {
+                    s.cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)))
+                        .active(|s| s.bg(rgb(p.pressed)))
+                })
+                .when(show_tip, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                    })
+                })
+                .child(
+                    img(self.icons.menu[&cmd].clone())
+                        .size(px(16.))
+                        .opacity(if role == Off { 0.45 } else { 1. }),
+                )
+                .into_any_element();
+        }
+        let icon_button = match t.target {
+            Target::Horizontal(n) => Some(if n < 0 { "nav.left" } else { "nav.right" }),
+            Target::ScrollBy(n) => Some(if n < 0 {
+                "nav.scroll_up"
+            } else {
+                "nav.scroll_down"
+            }),
+            Target::Page(n) => Some(if n < 0 {
+                "nav.page_up"
+            } else {
+                "nav.page_down"
+            }),
+            Target::Cancel => Some("button.close"),
+            _ => None,
+        };
+        if let Some(id) = icon_button {
+            let name = self.language.text(id).to_owned();
+            let dialog = matches!(t.target, Target::Page(_) | Target::Cancel);
+            return node
+                .id(id)
+                .justify_center()
+                .when(role == Off, |node| node.opacity(0.55))
+                .when(role != Off, |node| {
+                    node.cursor_pointer()
+                        .hover(|s| s.bg(rgb(if role == Title { p.accent } else { p.hover })))
+                        .active(|s| s.bg(rgb(if role == Title { p.selected } else { p.pressed })))
+                })
+                .when(show_tip || dialog, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(name.clone()).build(w, c)
+                    })
+                })
+                .child(t.text.clone())
+                .into_any_element();
+        }
         match t.decoration {
+            Decoration::Number => {
+                return node
+                    .pr(px(10.))
+                    .justify_end()
+                    .child(t.text.clone())
+                    .into_any_element();
+            }
+            Decoration::MenuEntry(cmd) => {
+                let (label, hint) = t.text.rsplit_once("  ").unwrap_or((&t.text, ""));
+                let images = if role == Active {
+                    &self.icons.active
+                } else {
+                    &self.icons.menu
+                };
+                let label = label.trim_start_matches(['›', '·', ' ']);
+                let show_hint =
+                    matches!(self.ui.menu, Some(taba_classic::Menu::Main(_))) || role == Off;
+                // A thin rule groups selection tools without inserting a hit target.
+                if matches!(cmd, Cmd::Select | Cmd::Find)
+                    && self.ui.menu == Some(taba_classic::Menu::Context)
+                {
+                    node = node.border_t_1().border_color(rgb(p.divider));
+                }
+                return node
+                    .cursor_pointer()
+                    .px(px(9.))
+                    .gap(px(8.))
+                    .child(
+                        img(images[&cmd].clone())
+                            .size(px(16.))
+                            .flex_none()
+                            .opacity(if role == Off { 0.5 } else { 1. }),
+                    )
+                    .child(div().min_w_0().flex_1().truncate().child(label.to_owned()))
+                    .when(show_hint, |v| {
+                        v.child(div().text_size(px(12.)).truncate().child(hint.to_owned()))
+                    })
+                    .into_any_element();
+            }
             Decoration::Mark {
                 selected,
                 partial,
@@ -117,7 +249,7 @@ impl Desktop {
                             .text_size(px(16.))
                             .child(flag),
                     )
-                    .child(checkbox(selected, partial, role == Selected))
+                    .child(checkbox(p, selected, partial, role == Selected))
                     .into_any_element();
             }
             Decoration::File(glyph) => {
@@ -125,9 +257,13 @@ impl Desktop {
                     .px(px(5.))
                     .gap(px(6.))
                     .child(
-                        img(self.icons[7 + glyph as usize].clone())
-                            .flex_none()
-                            .size(px(16.)),
+                        img(self
+                            .file_icons
+                            .get(&t.text, glyph)
+                            .unwrap_or(&self.icons.files[&glyph])
+                            .clone())
+                        .flex_none()
+                        .size(px(16.)),
                     )
                     .child(div().min_w_0().truncate().child(t.text.clone()))
                     .into_any_element();
@@ -135,12 +271,12 @@ impl Desktop {
             Decoration::Check(checked) => {
                 let focused = role == Active;
                 return node
-                    .bg(rgb(if focused { 0x1762ac } else { 0xffffff }))
+                    .bg(rgb(if focused { p.accent } else { p.input }))
                     .cursor_pointer()
                     .px(px(8.))
                     .gap(px(9.))
-                    .child(checkbox(checked, false, focused))
-                    .child(t.text.clone())
+                    .child(checkbox(p, checked, false, focused))
+                    .child(div().min_w_0().truncate().child(t.text.clone()))
                     .into_any_element();
             }
             Decoration::Choice => {
@@ -148,11 +284,12 @@ impl Desktop {
                     .cursor_pointer()
                     .px(px(8.))
                     .border_1()
-                    .border_color(rgb(0xb1c2d4))
+                    .border_color(rgb(if role == Active { p.focus } else { p.border }))
                     .rounded(px(2.))
+                    .gap(px(5.))
                     .justify_between()
-                    .child(t.text.clone())
-                    .child("▾")
+                    .child(div().min_w_0().truncate().child(t.text.clone()))
+                    .child(div().flex_none().child("▾"))
                     .into_any_element();
             }
             _ => (),
@@ -168,10 +305,10 @@ impl Desktop {
                 .top_0()
                 .h_full()
                 .w(px(a.w as f32 * ratio as f32))
-                .bg(rgb(0x82cda4));
+                .bg(rgb(p.fill));
             return node
                 .border_1()
-                .border_color(rgb(0x85bfa2))
+                .border_color(rgb(p.fill))
                 .rounded(px(2.))
                 .justify_center()
                 .child(fill)
@@ -187,9 +324,9 @@ impl Desktop {
             node = node
                 .border_1()
                 .border_color(rgb(if matches!(role, Primary | Active) {
-                    0x15508b
+                    p.focus
                 } else {
-                    0xc7d3df
+                    p.divider
                 }))
                 .rounded(px(3.));
         }
@@ -203,17 +340,20 @@ impl Desktop {
                         | taba_classic::Button::Quit
                 )
             ) {
-                node = node.bg(rgb(0xA22B24)).border_color(rgb(0x7F231D));
+                node = node
+                    .bg(rgb(p.alert))
+                    .text_color(rgb(p.error))
+                    .border_color(rgb(p.error));
             }
         }
         if matches!(t.target, Target::Item(_)) {
             node = node.cursor_pointer();
             if role == Text {
-                node = node.hover(|s| s.bg(rgb(0xe1effe)));
+                node = node.hover(|s| s.bg(rgb(p.hover)));
             }
         }
         if matches!(role, Popup) {
-            node = node.border_1().border_color(rgb(0x738ba4)).shadow_lg()
+            node = node.border_1().border_color(rgb(p.border)).shadow_lg()
         }
         if matches!(role, Title | Selected | Primary) {
             node = node.font_weight(FontWeight::SEMIBOLD)
@@ -237,27 +377,55 @@ impl Desktop {
             node = node.cursor_pointer()
         }
         if matches!(role, Menu | Button | Head | Tool(_)) {
-            node = node.hover(|style| style.bg(rgb(0xdceafa)))
+            node = node.hover(|style| style.bg(rgb(p.hover)));
+            if self
+                .ui
+                .capture
+                .as_ref()
+                .is_some_and(|c| !c.moved && c.target == t.target)
+            {
+                node = node.bg(rgb(p.pressed));
+            }
         }
         if role == Divider {
             node = node.cursor(CursorStyle::ResizeLeftRight)
         }
-        if matches!(t.target, Target::Row(_) | Target::Mark(_)) && role == Role::Row {
-            node = node.hover(|s| s.bg(rgb(0xf0f6fe)))
-        }
         if let Decoration::Tool(i, disabled) = t.decoration {
-            node = node
+            let reason = self.ui.reason(i).unwrap_or_default();
+            let tip = format!(
+                "{}  {}  {}",
+                i.localized(self.language),
+                i.displayed_keys(false),
+                reason
+            );
+            return node
                 .flex_col()
                 .gap(px(2.))
                 .justify_center()
                 .items_center()
-                .border_r_1()
-                .border_color(rgb(0xdce3eb))
+                .when(matches!(i, Cmd::Test | Cmd::Delete | Cmd::Info), |node| {
+                    node.border_r_1().border_color(rgb(p.divider))
+                })
                 .child(
-                    img(self.icons[i].clone())
+                    img(self.icons.tools[&i].clone())
                         .size(px(32.))
                         .opacity(if disabled { 0.47 } else { 1. }),
-                );
+                )
+                .child(div().min_w_0().truncate().child(t.text.clone()))
+                .id(i.id())
+                .when(show_tip, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(tip.trim_end().to_owned()).build(w, c)
+                    })
+                })
+                .into_any_element();
+        }
+        if role == Divider {
+            node = node
+                .bg(rgb(p.header))
+                .justify_center()
+                .px_0()
+                .child(div().w(px(1.)).h(px(17.)).bg(rgb(p.border)));
         }
         node.child(div().min_w_0().truncate().child(t.text.clone()))
             .into_any_element()
@@ -274,7 +442,7 @@ impl Render for Desktop {
                 _ => "other",
             };
             eprintln!(
-                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?}",
+                "TABA_UI frame active={} loading={} busy={} focus={:?} depth={} field={} type={} layout={:?} dark={} language={:?} marked={} menu={:?} item={} repair_ready={} revealed={}",
                 window.is_window_active(),
                 self.ui.is_loading(),
                 self.ui.busy(),
@@ -288,12 +456,26 @@ impl Render for Desktop {
                     .and_then(|d| d.fields.iter().find_map(|f| match &f.value {
                         taba_classic::Value::Option(_, i) if f.id == "layout" => Some(*i),
                         _ => None,
-                    }))
+                    })),
+                self.theme.dark(false),
+                self.language,
+                self.ui.browser.pos.marked.len(),
+                self.ui.menu,
+                self.ui.menu_item,
+                self.ui.reason(Cmd::Repair).is_none(),
+                self.ui.dialogs.last().is_some_and(|d| d.show)
             );
         }
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
         if w != self.scene.w || h != self.scene.h || self.scale != window.scale_factor() {
+            if self.scale != window.scale_factor() {
+                let next = icons::Icons::new(cx, self.theme, window.scale_factor());
+                std::mem::replace(&mut self.icons, next).release(window);
+                if let Some((_, other)) = self.other_icons.take() {
+                    other.release(window);
+                }
+            }
             self.scale = window.scale_factor();
             self.ui.capture = None;
             self.ui.last_click = None;
@@ -307,6 +489,46 @@ impl Render for Desktop {
             self.title = title;
         }
         self.scene = Scene::build(&mut self.ui, w, h);
+        self.file_icons
+            .prepare(&self.scene, self.theme, self.scale, window);
+        if std::env::var_os("TABA_UI_PROBE").is_some() {
+            let (cached, pending, loaded) = self.file_icons.stats();
+            let mut menu = String::new();
+            let mut buttons = String::new();
+            for tile in &self.scene.tiles {
+                if let Target::Button(button) = tile.target {
+                    use std::fmt::Write;
+                    let rect = tile.area;
+                    let _ = write!(
+                        buttons,
+                        "{button:?}@{},{},{},{}|",
+                        rect.x, rect.y, rect.w, rect.h
+                    );
+                }
+                if let Decoration::MenuEntry(cmd) = tile.decoration {
+                    use std::fmt::Write;
+                    let rect = tile.area;
+                    let _ = write!(
+                        menu,
+                        "{}@{},{},{},{}|",
+                        cmd.id(),
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h
+                    );
+                }
+            }
+            // Use only stable identifiers and counts. Never log text, paths or input.
+            eprintln!(
+                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} system={} buttons={buttons} entries={menu}",
+                window.scale_factor(),
+                self.ui.browser.count(),
+                self.ui.browser.pos.cursor,
+                self.ui.browser.pos.top,
+                self.file_icons.system_revision()
+            );
+        }
         if !self.ui.is_loading()
             && let Some(start) = self.startup.take()
         {
@@ -326,11 +548,11 @@ impl Render for Desktop {
                 }).detach();
             });
         }
-        div()
+        let surface = div()
             .relative()
             .size_full()
             .overflow_hidden()
-            .font_family(UI_FONT)
+            .font_family(self.ui_font)
             .text_size(px(14.))
             .line_height(px(21.))
             .track_focus(&self.focus)
@@ -383,7 +605,99 @@ impl Render for Desktop {
                         c,
                     )
                 }
-            }))
-            .children(self.scene.tiles.iter().map(|tile| self.tile(tile)))
+            }));
+        // CF_HDROP on Windows. Direct, non-proxy Xdnd on Xwayland.
+        // Native Wayland always uses its own data device.
+        let surface = if self
+            .files
+            .as_ref()
+            .is_some_and(files::Bridge::accepts_shell)
+        {
+            surface
+                .on_drag_move(cx.listener(
+                    |this, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, _| {
+                        if let Some(files) = &this.files {
+                            files.shell_hover(e.event.position.x.into(), e.event.position.y.into());
+                        }
+                    },
+                ))
+                .on_drop(
+                    cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                        if let Some(files) = &this.files {
+                            let pos = window.mouse_position();
+                            files.shell_hover(pos.x.into(), pos.y.into());
+                            files.shell_drop(paths.paths().to_vec());
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_file_drop_exit(cx.listener(|this, _: &gpui::FileDropEvent, _, _| {
+                    if let Some(files) = &this.files {
+                        files.shell_exit();
+                    }
+                }))
+        } else {
+            surface
+        };
+        surface
+            .children(
+                self.scene
+                    .tiles
+                    .iter()
+                    .map(|tile| self.tile(tile, window.is_window_active())),
+            )
+            .when_some(
+                self.files.as_ref().and_then(files::Bridge::zone),
+                |root, zone| {
+                    use taba_classic::DropZone;
+                    let p = self.theme.palette(false);
+                    let allow = self.ui.can_receive_files(zone);
+                    let target = match zone {
+                        DropZone::Open => "transfer.open",
+                        DropZone::Create => "transfer.create",
+                        DropZone::Append => "transfer.append",
+                        DropZone::Disk => "transfer.auto",
+                    };
+                    let message = if allow {
+                        self.ui.language().text(target).to_owned()
+                    } else if zone == DropZone::Append {
+                        self.ui
+                            .reason(Cmd::Append)
+                            .unwrap_or_else(|| self.ui.language().text("error.busy").into())
+                    } else {
+                        self.ui.language().text("error.busy").to_owned()
+                    };
+                    let accent = if allow { p.accent } else { p.error };
+                    let offset = self.scene.list.y as f32;
+                    let (top, height) = if matches!(zone, DropZone::Open | DropZone::Create) {
+                        (2., offset - 4.)
+                    } else {
+                        (offset, h as f32 - offset - 3.)
+                    };
+                    root.child(
+                        div()
+                            .absolute()
+                            .top(px(top))
+                            .left(px(3.))
+                            .right(px(3.))
+                            .h(px(height.max(1.)))
+                            .border_2()
+                            .border_color(rgb(accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .shadow_lg()
+                                    .bg(rgb(accent))
+                                    .text_color(rgb(p.on_accent))
+                                    .child(message),
+                            ),
+                    )
+                },
+            )
     }
 }

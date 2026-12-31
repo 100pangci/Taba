@@ -43,12 +43,14 @@ def collect():
         )
     )
     deps = {}
-    for pkg in ("taba-desktop", "taba-console"):
+    # 统一入口由 taba-console 的 gui 特性引入 taba-desktop。
+    for pkg in ("taba-console", "taba-desktop"):
         for row in cargo(
             "tree",
             "--locked",
             "-p",
             pkg,
+            *(["--features", "gui"] if pkg == "taba-console" else ()),
             "-e",
             "normal,build",
             "--prefix",

@@ -14,22 +14,24 @@ import time
 base=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out',type=Path)
-parser.add_argument('--package',choices=['full','terminal','both'],default='both')
+parser.add_argument('--package',choices=['full','terminal'],default='full')
 parser.add_argument('--suite',choices=['all','core','ui','mixed'],default='all')
 parser.add_argument('--route',choices=['gui-mouse','gui-keys','tui-mouse','tui-keys'])
 parser.add_argument('--scenario',choices=[str(i) for i in range(1,17)],type=lambda v:str(int(v)))
 parser.add_argument('--phase26',action='store_true')
 args=parser.parse_args()
+if args.package=='terminal':
+    if (args.route or '').startswith('gui'):parser.error('终端包没有桌面模式')
+    dist=Path(os.environ.get('TABA_DIST_DIR',base/'dist'))
+    if dist.name!='headless':os.environ['TABA_DIST_DIR']=str(dist/'headless')
+interfaces=('tui','gui') if args.package=='full' else ('tui',)
 if args.suite=='mixed' and (not args.phase26 or args.route or args.scenario):parser.error('混合输入使用单独的 Phase 2.6 专项入口')
 if not __debug__:parser.error('验收禁止使用 Python 优化模式')
-if args.route and args.route.startswith('gui'):
-    if args.package=='terminal':parser.error('独立终端包没有 GUI')
-    args.package='full'
 if args.phase26 and args.suite!='core':
     for module in ['pyte','Xlib']:
-        if module=='Xlib' and (args.package=='terminal' or (args.route or '').startswith('tui')):continue
+        if module=='Xlib' and ('gui' not in interfaces or (args.route or '').startswith('tui')):continue
         if sp.run([sys.executable,'-I','-c','import '+module],capture_output=True).returncode:print('缺少界面依赖：',module,file=sys.stderr)
-    if args.package!='terminal' and not (args.route or '').startswith('tui'):
+    if 'gui' in interfaces and not (args.route or '').startswith('tui'):
         tools=['magick','Xwayland']
         if args.scenario in (None,'1','2','3','4','5','6','7','8','11','13','14','16'):
             tools.append('tesseract')
@@ -51,26 +53,25 @@ env={k:v for k,v in os.environ.items() if k not in ('DISPLAY','WAYLAND_DISPLAY',
 results=[]
 ui_processes=[]
 def sha(path):return hashlib.file_digest(path.open('rb'),'sha256').hexdigest()
-def exercise(label,script,*params,timeout=300,ui=False):
-    log=work/(label+'.log')
-    path=out/(label+'.json')
-    start=time.monotonic()
-    with log.open('wb') as f:
-        try:
-            p=sp.run([sys.executable,'-I',base/'scripts'/script,*params],cwd=base,env=None if ui else env,timeout=timeout,stdout=f,stderr=sp.STDOUT)
-            code=p.returncode
-        except sp.TimeoutExpired:code=124
-    if code==0 and not ui:
-        try:data=json.loads(log.read_bytes())
-        except ValueError:data={};code=1
-        data['elf']=sha(exe);data['package_sha256']=digest
-        path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
-    results.append(dict(label=label,exit=code,seconds=round(time.monotonic()-start,3),package_sha256=digest,elf=sha(exe)))
-    print(label,code,'日志：',log,flush=True)
-    (out/('runs.json' if args.suite!='ui' else 'ui-runs.json')).write_text(json.dumps(results,indent=2)+'\n')
+def verify_full(kind):
+    def exercise(label,script,*params,timeout=300,ui=False):
+        log=work/(label+'.log')
+        path=out/(label+'.json')
+        start=time.monotonic()
+        with log.open('wb') as f:
+            try:
+                p=sp.run([sys.executable,'-I',base/'scripts'/script,*params],cwd=base,env=None if ui else env,timeout=timeout,stdout=f,stderr=sp.STDOUT)
+                code=p.returncode
+            except sp.TimeoutExpired:code=124
+        if code==0 and not ui:
+            try:data=json.loads(log.read_bytes())
+            except ValueError:data={};code=1
+            data['elf']=sha(exe);data['package_sha256']=digest
+            path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
+        results.append(dict(label=label,exit=code,seconds=round(time.monotonic()-start,3),package_sha256=digest,elf=sha(exe)))
+        print(label,code,'日志：',log,flush=True)
+        (out/('runs.json' if args.suite!='ui' else 'ui-runs.json')).write_text(json.dumps(results,indent=2)+'\n')
 
-for kind in ('full','terminal'):
-    if args.package not in ('both',kind):continue
     name=sp.check_output([sys.executable,'-I',base/'scripts/distribution.py','--stem',kind],text=True).strip()
     package=Path(os.environ.get('TABA_DIST_DIR',base/'dist'))/(name+'.tar.gz')
     digest=sha(package)
@@ -82,8 +83,8 @@ for kind in ('full','terminal'):
             assert Path(m.name).name.lower() not in ('rar','rarreg.key','settings.json','jobs-v1','rar.key')
         tf.extractall(dest,filter='data')
     app=dest/name;exe=app/'taba'
-    assert (app/'taba-desktop').exists()==(kind=='full')
-    assert set(p.name for p in app.iterdir())=={'engine','taba','README.md','third-party'}|({'taba-desktop'} if kind=='full' else set())
+    assert set(p.name for p in app.iterdir())=={'engine','taba','README.md','third-party'}
+    gui_flag=['--has-gui'] if 'gui' in interfaces else []
     files={}
     for p in app.rglob('*'):
         if p.is_file():
@@ -93,7 +94,8 @@ for kind in ('full','terminal'):
     app.chmod(0o555)
     (out/(kind+'-files.json')).write_text(json.dumps({'package':package.name,'sha256':digest,'files':files},ensure_ascii=False,indent=2)+'\n')
     if args.suite=='mixed':
-        for ui,binary in [('tui',exe)]+([('gui',app/'taba-desktop')] if kind=='full' else []):
+        for ui in interfaces:
+            binary=exe
             folder=out/kind/ui
             folder.mkdir(parents=True)
             script='gui_engine25.py' if ui=='gui' else 'mixed26.py'
@@ -109,7 +111,7 @@ for kind in ('full','terminal'):
             results.append(row)
             (folder/'run.json').write_text(json.dumps(row,indent=2))
             (out/'mixed.json').write_text(json.dumps(results,indent=2))
-        continue
+        return
     if args.suite!='ui':
         env['TABA_REQUIRE_RAR']='1'
         exercise(kind+'-cli','verify_linux.py',exe)
@@ -117,21 +119,21 @@ for kind in ('full','terminal'):
         if args.phase26:
             exercise(kind+'-space','space26.py',exe)
             exercise(kind+'-cross','cross26.py',exe)
-        if kind=='full':
-            for label,script in [('worker','verify_worker.py'),('rar-pause','rar_pause_linux.py'),('rar-faults','rar_faults_linux.py'),('ssh','ssh_linux.py')]:
-                exercise(label,script,exe)
+        for label,script in [('worker','verify_worker.py'),('rar-pause','rar_pause_linux.py'),('rar-faults','rar_faults_linux.py'),('ssh','ssh_linux.py')]:
+            exercise(label,script,exe)
     if args.suite!='core':
         uiargs=['--package-sha',digest] if args.phase26 else []
         if args.route:uiargs+=['--route',args.route]
         if args.scenario:uiargs+=['--scenario',args.scenario]
         if args.phase26:
-            for ui in (['tui','gui'] if kind=='full' else ['tui']):
+            for ui in interfaces:
                 if args.route and not args.route.startswith(ui):continue
                 label=kind+'-'+ui
                 with (work/(label+'.log')).open('wb') as log:
-                    proc=sp.Popen([sys.executable,'-I',base/'scripts/routes25.py',app,out/kind,'--only',ui,*uiargs],stdout=log,stderr=sp.STDOUT)
-                ui_processes.append((proc,dict(label=label,package_sha256=digest,elf=sha(app/'taba-desktop' if ui=='gui' else exe)),time.monotonic()))
-        else:exercise(kind+'-ui','routes25.py',app,out/kind,*uiargs,timeout=3600,ui=True)
+                    proc=sp.Popen([sys.executable,'-I',base/'scripts/routes25.py',app,out/kind,'--only',ui,*gui_flag,*uiargs],stdout=log,stderr=sp.STDOUT)
+                ui_processes.append((proc,dict(label=label,package_sha256=digest,elf=sha(exe)),time.monotonic()))
+        else:exercise(kind+'-ui','routes25.py',app,out/kind,*uiargs,*gui_flag,timeout=3600,ui=True)
+verify_full(args.package)
 for proc,row,start in ui_processes:
     row['exit']=proc.wait();row['seconds']=round(time.monotonic()-start,3)
     results.append(row)
@@ -141,13 +143,12 @@ if args.phase26 and args.suite in ('all','ui') and args.scenario in (None,'2'):
                   '--package',args.package,'--out',out/'mixed'])
     results.append(dict(label='mixed',exit=mixed.returncode))
 if args.suite not in ('core','mixed'):
-    audit=sp.run([sys.executable,'-I',base/'scripts/matrix25.py',out]+(['--phase26'] if args.phase26 else []))
+    audit=sp.run([sys.executable,'-I',base/'scripts/matrix25.py',out,'--package',args.package]+(['--phase26'] if args.phase26 else []))
     if args.phase26 and args.scenario:
         if not (out/'matrix.json').exists():sys.exit(1)
         cells=json.loads((out/'matrix.json').read_text())['cells']
-        columns={kind+'/'+route for kind in ('full','terminal') if args.package in ('both',kind)
-                 for route in ('gui-mouse','gui-keys','tui-mouse','tui-keys')
-                 if (kind=='full' or route.startswith('tui')) and (not args.route or args.route==route)}
+        columns={args.package+'/'+route for ui in interfaces for route in (ui+'-mouse',ui+'-keys')
+                 if not args.route or args.route==route}
         chosen=[cell for cell in cells if cell['column'] in columns and cell['id']==int(args.scenario)]
         if len(chosen)!=len(columns) or {c['column'] for c in chosen}!=columns:sys.exit(1)
         print('仅所选场景：',[(c['column'],c['id'],c['status']) for c in chosen])

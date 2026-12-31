@@ -24,6 +24,7 @@ impl Ui {
         self.refresh_mapping_with_limit(8_192)
     }
     pub(super) fn refresh_mapping_with_limit(&mut self, sync_limit: usize) {
+        let lang = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -39,48 +40,104 @@ impl Ui {
         d.mapping_read = None;
         d.previewed = None;
         d.top = 0;
+        let special = scopes.iter().any(|s| matches!(s.scope, Scope::Resolve(_)));
         let Some(choice) = scopes.get_mut(index) else {
-            d.error = "此范围没有可操作条目".into();
+            d.set_problem(lang, Message::text("hint.range"));
             return;
         };
         let s = &choice.selection;
-        let name = choice.label();
-        d.lines = vec![
-            arc.path.display().to_string(),
-            format!("起点 /{}   ·   {name}", s.base),
-        ];
+        d.messages.clear();
+        let scope_id = choice.label_id();
+        d.lines = vec![arc.logical_name()];
+        let scope_line = |summary: Option<&MappingSummary>| {
+            Message::new(
+                "display.range",
+                [
+                    ("base", Argument::Raw(s.base.clone())),
+                    ("name", Argument::Text(scope_id)),
+                    (
+                        "count",
+                        summary.map_or_else(
+                            || Argument::Raw(String::new()),
+                            |sum| {
+                                Argument::Series(
+                                    vec![
+                                        Message::raw("   "),
+                                        Message::value(Argument::Count("entries", sum.count)),
+                                    ],
+                                    "",
+                                )
+                            },
+                        ),
+                    ),
+                ],
+            )
+        };
+        if special && choice.scope == Scope::Archive {
+            let range = scope_line(None);
+            d.message(range);
+            d.message(Message::text("extract.choose_policy"));
+            return;
+        }
+        let policy = if let Scope::Resolve(p) = choice.scope {
+            Some(p)
+        } else {
+            None
+        };
         if choice.summary.is_none() {
-            if arc.entries.len() > sync_limit {
+            if policy.is_some() || arc.entries.len() > sync_limit {
                 let (tx, result) = mpsc::channel();
                 let control = Control::default();
                 let (c, source, selection) = (control.clone(), arc.clone(), s.clone());
-                self.readers.push(std::thread::spawn(move || {
-                    let _ = tx.send(mapping_summary_with_control(&source, &selection, &c));
-                }));
+                self.readers.latest(ReadKind::Mapping, move || {
+                    if c.check().is_err() {
+                        return;
+                    }
+                    let result = if let Some(p) = policy {
+                        p.plan(&source, &c).map(|plan| plan.summary())
+                    } else {
+                        mapping_summary_with_control(&source, &selection, &c)
+                    };
+                    let _ = tx.send(result);
+                });
                 d.mapping_read = Some(MappingRead {
                     index,
                     control,
                     result,
                 });
-                d.lines
-                    .push("正在核对输出范围…  可编辑目的地、切换范围或取消。".into());
+                let range = scope_line(None);
+                d.message(range);
+                d.message(Message::text("hint.check"));
                 return;
             }
             match mapping_summary(arc, s) {
                 Ok(v) => choice.summary = Some(v),
                 Err(e) => {
-                    d.error = e.to_string();
+                    let range = scope_line(None);
+                    d.message(range);
+                    d.set_problem(lang, Message::error(e));
                     return;
                 }
             }
         }
         if let Some(summary) = &choice.summary {
-            d.lines[1].push_str(&format!("   {} 项", summary.count));
-            d.lines
-                .push(format!("输出  {}", summary.examples.join("  /  ")));
-            if arc.warnings != 0 {
-                d.lines
-                    .push(format!("包头警告 0x{:X}，请核对提取结果。", arc.warnings));
+            let examples = summary.examples.join("  /  ");
+            let warnings = arc.warnings;
+            let range = scope_line(Some(summary));
+            d.message(range);
+            d.message(Message::new(
+                if policy.is_some() {
+                    "extract.policy_preview"
+                } else {
+                    "display.output"
+                },
+                [("examples", Argument::Raw(examples))],
+            ));
+            if warnings != 0 {
+                d.message(Message::new(
+                    "archive.extract_warning",
+                    [("code", Argument::Raw(format!("{warnings:X}")))],
+                ));
             }
             d.previewed = Some(index);
         }
@@ -91,6 +148,7 @@ impl Ui {
             .is_some_and(|d| d.mapping_read.is_some())
     }
     pub(super) fn poll_mapping(&mut self) {
+        let lang = self.language();
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -102,7 +160,7 @@ impl Ui {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(Error::new(Code::Internal, "范围核对意外中断，请重新选择"))
+                Err(Error::msg(Code::Internal, "task.mapping_error"))
             }
         };
         d.mapping_read = None;
@@ -114,11 +172,10 @@ impl Ui {
                 Ok(v) => {
                     scopes[index].summary = Some(v);
                     self.refresh_mapping();
-                    self.dialogs.last_mut().unwrap().wrap_lines(self.terminal);
                 }
                 Err(e) => {
                     d.lines.truncate(2);
-                    d.error = e.to_string()
+                    d.set_problem(lang, Message::error(e))
                 }
             }
             // Reflow may move fields or buttons beneath a held mouse button.

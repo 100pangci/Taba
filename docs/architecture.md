@@ -1,6 +1,29 @@
+# Phase 3.0-C 归档上下文与提交
+
+## 从选择到执行
+
+`taba-classic` 的菜单快照保存命令 ID、目录代次、选择版本、光标与引擎身份。列表线程在 `nav.rs` 读取来源身份。`preflight.rs` 把实际复核与批量路径生成放在后台，迟到结果不能改用新的光标。Esc 先撤销当前意图。进入系统调用的线程可能要等文件系统返回，来源校验最多保留两个线程。`readers.rs` 按界面组件合并已失效的读取，重复进入同一路径给其他目标留出读取机会。已提交的任务和队列控制命令有独立的执行、取消和回执流程。
+
+`Place` 表示最外层源、归档链、层内目录。每个 `Member` 由完整相对路径和索引确定。`nested.rs` 只解出要打开的内包，校验后保留到父归档的引用。历史位置与排序可以独立于解码副本恢复。每进程最多同时试开 4 个内包，包含根的深度上限为 8。复合流、内包和文件传输共享 `stage.rs` 的字节预算与 64 份预留上限，SDK 同时约束实际写入与扩容。
+
+## 暂存文件的归属
+
+| 用途 | 保留与清理 |
+| --- | --- |
+| 浏览内层 | 最后一个引用释放后后台清理。崩溃后只回收具有完整记录、身份不变且可取得独占锁的只读层。 |
+| 外部编辑 | `edit` 将文档与恢复记录一并发布。编辑器退出没有清理权限。每次写回或放弃绑定最近一次检查的内容摘要。 |
+| 文件传输 | `transfer/outgoing.rs` 发布所选内容，桌面后端持有引用。失去所有权后留出接收时间，再核对占用、清单与文件身份。 |
+| 写入与恢复 | `stage.rs` 只清理登记的对象。出现无法确认的版本、陌生文件或仍在写入的旧件时，保留恢复目录。不会从浏览或传输清理器进入这里。 |
+
+## 更新、恢复与部分成功
+
+- 编辑写回、追加、拖入和粘贴共用 `UpdatePlan`。计划固定源包身份、摘要、归档链、目标索引与外部输入。层内构建由 `update/zip.rs` 或 SDK 完成，`update/verify.rs` 逐项比较候选与原件，逐层向外传递已校验的候选。只有最外层改变正式文件名。提交后重新打开正式路径，再更新编辑记录。
+- Linux 在交换前检查占用，交换后锁定并复核旧文件，清理时再次排除写入者。回滚只允许同一对文件。Windows 使用限制共享写入的句柄及 ReplaceFileW。中断恢复步骤见[维护手册](manual.md#向已有包写入)。
+- `rar_group` 负责核对卷组，`rar/repair.rs` 在私有副本上运行获准的官方工具。整组结果通过独立测试后由 `delivery.rs` 向不存在的目录发布。`salvage.rs` 只在显式请求时交付可验证文件，并保留部分成功清单。参见[恢复和抢救](recovery.md)。
+
 # Phase 2 Linux 平台
 
-Linux 仍由两个渲染器共享 Classic，精简 CLI 只依赖 core 与命令解析。`build.rs` 从仓库源码构建 7-Zip 动态库；Rust `engine.rs` 与 C++ `seven.cpp` 的 FFI 布局必须同时变更。引擎按条目索引写入编号暂存文件，输出名交由核心决定。RAR 编码与读取能力分离，不能从可创建推导出可修改。
+Linux 完整包的两个渲染器共享 Classic，脚本命令直接使用 core 与命令解析。`build.rs` 从仓库源码构建 7-Zip 动态库；Rust `engine.rs` 与 C++ `seven.cpp` 的 FFI 布局必须同时变更。引擎按条目索引写入编号暂存文件，输出名交由核心决定。RAR 编码与读取能力分离，不能从可创建推导出可修改。
 
 `queue/mod.rs` 的 Plan 只描述创建、测试或提取。提交前固定绝对路径、来源身份与物理卷，条目选择保存名称摘要，重开核对索引后再恢复原名。`queue/service.rs` 用本机 Unix socket、SO_PEERCRED、版本化长度帧和独立口令帧；单写者文件锁保护状态，临时文件同步、原子替换、目录同步后回执。空闲约 30 秒退出。每包有独立 Control，密码等待不占执行线程，冲突保留原决策现场。客户端查询完整快照，无需重放终端文本。进程消失后不接管旧 PID，不能确认的写入保留现场；重试是新任务，不是续压。
 
@@ -11,12 +34,12 @@ Linux 提交前通过私有目录描述符复核目标，采用同盘拒绝覆�
 # Taba 架构与维护入口
 
 ```text
-taba-desktop.exe    → taba-desktop (GPUI, gpui-component) → taba-classic ┐
-taba.exe tui        → taba-console::tui (Ratatui, Crossterm) ────────────┤
-taba.exe <command>  → taba-console::cli (Clap) ──────────────────────────┴→ taba-core → 7z.dll
+taba --gui          → taba-console::launch → taba-desktop (GPUI, gpui-component) → taba-classic ┐
+taba --tui / tui    → taba-console::tui (Ratatui, Crossterm) ──────────────────────────────────┤
+taba <command>      → taba-console::cli (Clap) ────────────────────────────────────────────────┴→ taba-core → 7z.dll
 ```
 
-四个 Cargo 包，三个入口。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。独立 CLI 关闭默认特性后同时去掉 Classic、Ratatui 和 Crossterm。两个可执行文件各自加载同目录下的 `engine/7z.dll`，不互相启动。没有进程间服务。
+四个 Cargo 包，一个可执行文件，三个入口。`taba --gui` 需要完整包的 `gui` 特性，`taba-desktop` 作为库被 `taba-console` 引入。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。每个平台只分发一个完整包。可执行文件加载同目录下的 `engine/7z.dll`。没有进程间服务。
 
 ## 从两次勾选到文件提交
 

@@ -103,7 +103,7 @@ def source_files():
     build = load(EVIDENCE / "build/manifest.json")
     wanted = dict(build["source"])
     for name, sha in run["zip_files"].items():
-        if name not in ("taba.exe", "taba-desktop.exe"):
+        if name not in ("taba.exe",):
             wanted[name] = sha
     for group in (build, run):
         for name, sha in group["evidence"].items():
