@@ -1,5 +1,5 @@
 """在单独的 rootful Xwayland 内驱动真实 GPUI 窗口，绝不向宿主会话注入事件。"""
-import os, sys, tempfile, subprocess as sp, time, secrets, struct, select, json, zipfile
+import os, sys, tempfile, subprocess as sp, time, secrets, struct, json, zipfile
 import runpy
 from pathlib import Path
 from Xlib import X, XK
@@ -24,8 +24,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     os.close(w)
     app=None
     try:
-        assert select.select([r],[],[],10)[0]
-        n=os.read(r,32).strip();os.close(r);assert n.isdigit()
+        try:
+            desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
+            n = desktop['display_number'](r)
+        finally:
+            os.close(r)
         name=':'+n.decode();assert name!=os.environ.get('DISPLAY')
         auth=root/'client-auth'
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
@@ -35,7 +38,6 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         config=root/'cfg/taba/settings.json'
         config.parent.mkdir(exist_ok=True,parents=True)
         config.write_text(json.dumps({'language':'zh-CN','theme':'light'}))
-        desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
         d = desktop['private_display'](name, server)
         screen = d.screen().root
         trace = root / 'events'

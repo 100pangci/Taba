@@ -1,10 +1,40 @@
 """The package test harness may only retry a still-live, private X server."""
+import os
 from pathlib import Path
 import runpy
 import unittest
 from unittest.mock import Mock, patch
 
 from Xlib import display, error
+
+
+class DisplayNumber(unittest.TestCase):
+    def read_number(self, data, *, keep_open=False):
+        read = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))['display_number']
+        r, w = os.pipe()
+        try:
+            os.write(w, data)
+            if not keep_open:
+                os.close(w)
+                w = None
+            # Force short reads even when the kernel coalesces two writes.
+            real_read = os.read
+            with patch.object(os, 'read', side_effect=lambda fd, size: real_read(fd, 1)):
+                return read(r, timeout=0 if keep_open else 1)
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+
+    def test_digits_and_terminator_arrive_separately(self):
+        self.assertEqual(self.read_number(b'123\n'), b'123')
+
+    def test_truncated_invalid_and_hung_server(self):
+        for data in (b'', b'2', b'\n', b' 1\n', b':1\n', b'2' * 32 + b'\n'):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.read_number(data)
+        with self.assertRaises(TimeoutError):
+            self.read_number(b'42', keep_open=True)
 
 
 class PrivateDisplay(unittest.TestCase):

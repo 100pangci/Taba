@@ -1,7 +1,7 @@
 """在单独的 rootful Xwayland 内驱动真实 GPUI 窗口，绝不向宿主会话注入事件。"""
 import fcntl
 import runpy
-import os, sys, subprocess as sp, time, secrets, struct, select, json, shutil
+import os, sys, subprocess as sp, time, secrets, struct, json, shutil
 from pathlib import Path
 from Xlib import X, XK
 from Xlib.ext import xtest
@@ -252,8 +252,11 @@ with workspace(exe, 'taba-x-') as tmp:
     app=bus=None
     tty_master=tty_slave=probe_fd=None
     try:
-        assert select.select([r],[],[],10)[0]
-        n=os.read(r,32).strip();os.close(r);assert n.isdigit()
+        try:
+            desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
+            n = desktop['display_number'](r)
+        finally:
+            os.close(r)
         name=':'+n.decode();assert name!=os.environ.get('DISPLAY')
         auth=root/'client-auth'
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
@@ -271,7 +274,6 @@ with workspace(exe, 'taba-x-') as tmp:
             bus=sp.Popen(['dbus-daemon','--session','--nofork','--print-address=1'],stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
             os.environ['DBUS_SESSION_BUS_ADDRESS']=bus.stdout.readline().decode().strip()
             if not os.environ['DBUS_SESSION_BUS_ADDRESS']:raise RuntimeError('隔离总线启动失败')
-        desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
         d = desktop['private_display'](name, server)
         screen = d.screen().root
         trace=root/'events'

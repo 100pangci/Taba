@@ -34,6 +34,26 @@ def wait(check, label, timeout=10):
     raise AssertionError('timeout ' + label)
 
 
+def display_number(fd, timeout=10):
+    # Xwayland can write the digits and newline separately. Closing on
+    # the first read would make its second write fail with EPIPE.
+    deadline = time.monotonic() + timeout
+    data = b''
+    while len(data) < 32:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError('private display number not received')
+        chunk = os.read(fd, 32 - len(data))
+        if not chunk:
+            break
+        data += chunk
+        if b'\n' in data:
+            if data.endswith(b'\n') and data[:-1].isdigit():
+                return data[:-1]
+            break
+    raise ValueError('invalid or incomplete private display number')
+
+
 def private_display(name, server):
     if not re.fullmatch(r':[0-9]+', name):
         raise ValueError('a local display number is required')
@@ -193,13 +213,13 @@ class Desktop:
         try:
             server = (['Xvfb', '-screen', '0', '1440x900x24', '-dpi', '96']
                       if self.xvfb else ['/usr/bin/Xwayland', '-geometry', '1800x1050'])
-            self.xserver = self.spawn([*server, '-displayfd', str(w), '-nolisten', 'tcp',
-                                       '-auth', auth, '-noreset'], pass_fds=(w,),
-                                      env=self.env if self.xvfb else dict(os.environ))
-            os.close(w)
-            assert select.select([r], [], [], 10)[0]
-            number = os.read(r, 32).strip()
-            assert number.isdigit()
+            try:
+                self.xserver = self.spawn([*server, '-displayfd', str(w), '-nolisten', 'tcp',
+                                           '-auth', auth, '-noreset'], pass_fds=(w,),
+                                          env=self.env if self.xvfb else dict(os.environ))
+            finally:
+                os.close(w)
+            number = display_number(r)
         finally:
             os.close(r)
         self.name = ':' + number.decode()
