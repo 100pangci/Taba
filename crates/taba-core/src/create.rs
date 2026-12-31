@@ -36,6 +36,17 @@ pub(crate) fn gather_named(
     output: &Path,
     c: &Control,
 ) -> Result<Vec<FileItem>> {
+    inventory(paths, names, Some(output), c)
+}
+
+/// Enumerate input paths for creation or file management. Only creation has
+/// a single output file to exclude. Transfers check every planned destination.
+pub(crate) fn inventory(
+    paths: &[PathBuf],
+    names: Option<&[String]>,
+    output: Option<&Path>,
+    c: &Control,
+) -> Result<Vec<FileItem>> {
     if paths.is_empty() || names.is_some_and(|labels| labels.len() != paths.len()) {
         return Err(Error::option("create.source"));
     }
@@ -51,9 +62,10 @@ pub(crate) fn gather_named(
             .and_then(|n| n.to_str())
             .ok_or_else(|| Error::option("create.drive").at(&p))?
             .to_string();
-        if key(&p.to_string_lossy()) == key(&output.to_string_lossy())
-            || key(&output.to_string_lossy())
-                .starts_with(&format!("{}/", key(&p.to_string_lossy())))
+        if let Some(output) = output
+            && (key(&p.to_string_lossy()) == key(&output.to_string_lossy())
+                || key(&output.to_string_lossy())
+                    .starts_with(&format!("{}/", key(&p.to_string_lossy()))))
         {
             return Err(Error::msg(Code::UnsafePath, "create.inside").at(output));
         }

@@ -1,4 +1,5 @@
 {
+  "manage.shared_decoder": "The tabs decode names in this archive layer differently. Use matching ZIP name encodings or copy to disk first.",
   "modify.same": "Choose a different name.",
   "modify.descendant": "Cannot move a directory into itself or one of its descendants.",
   "nav.invalid_pattern": "Invalid search pattern ({error})",

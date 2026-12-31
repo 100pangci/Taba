@@ -443,6 +443,42 @@ pub fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Rename one file or directory without replacing an existing destination.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path, expected: u128) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::rename_no_replace(from, to, expected)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+        if stamp(from)?.id != expected {
+            return Err(Error::msg(Code::Changed, "paths.identity").at(from));
+        }
+        if unsafe {
+            MoveFileExW(
+                win_path(from).as_ptr(),
+                win_path(to).as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            let error = std::io::Error::last_os_error();
+            if to.exists() {
+                return Err(Error::conflict(to));
+            }
+            return Err(Error::io(error, to));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (from, to, expected);
+        Err(Error::msg(Code::Unsupported, "paths.platform").at(to))
+    }
+}
+
 /// Open a regular file without following links or waiting on a FIFO.
 /// Compare the identity on the actual read handle to the caller's snapshot.
 pub fn open_snapshot(path: &Path, before: &Stamp) -> Result<File> {
@@ -724,6 +760,21 @@ pub(crate) mod linux {
         }
         let d = parent(path)?;
         child(d.leaf(), leaf(path)?, path, flags)
+    }
+    pub(crate) fn rename_no_replace(from: &Path, to: &Path, expected: u128) -> Result<()> {
+        let source = parent(from)?;
+        let destination = parent(to)?;
+        let original = child(source.leaf(), leaf(from)?, from, libc::O_PATH)?;
+        if file_identity(&original, from)? != expected {
+            return Err(Error::msg(Code::Changed, "paths.identity").at(from));
+        }
+        move_at(&source, from, &destination, to, libc::RENAME_NOREPLACE)?;
+        let moved = child(destination.leaf(), leaf(to)?, to, libc::O_PATH)?;
+        if file_identity(&moved, to)? != expected {
+            let _ = move_at(&destination, to, &source, from, libc::RENAME_NOREPLACE);
+            return Err(Error::conflict(to));
+        }
+        Ok(())
     }
     pub(crate) fn remove(path: &Path, id: u128, dir: bool) -> Result<()> {
         let d = parent(path)?;

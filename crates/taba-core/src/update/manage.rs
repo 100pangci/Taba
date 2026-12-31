@@ -152,7 +152,16 @@ impl ArchiveChange {
 
     /// Publish the verified archive change through the shared layered commit.
     pub fn commit(&self, a: &Archive, c: &Control) -> Result<Report> {
-        self.plan.commit_checked(a, false, c, || Ok(()), |_, _| {})
+        self.commit_checked(a, c, || Ok(()))
+    }
+
+    pub(crate) fn commit_checked(
+        &self,
+        a: &Archive,
+        c: &Control,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<Report> {
+        self.plan.commit_checked(a, false, c, check, |_, _| {})
     }
 
     /// Rename: destination paths of all affected explicit members. Remove:

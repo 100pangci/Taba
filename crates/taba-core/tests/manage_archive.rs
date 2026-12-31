@@ -914,3 +914,57 @@ fn rename_cannot_normalize_an_untrusted_unicode_path_field() {
     assert_eq!(result.unwrap_err().code, Code::ReadOnly);
     assert_eq!(fs::read(&path).unwrap(), bytes);
 }
+
+#[test]
+fn same_archive_move_replays_the_verified_source_decoder_before_removal() {
+    use taba_core::manage::{Location, Plan};
+    let root = sandbox();
+    let source = root.path().join("ab12");
+    let target = root.path().join("target");
+    let path = root.path().join("manual-move.zip");
+    fs::write(&source, b"manual body").unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep.txt"), b"keep").unwrap();
+    let c = Control::default();
+    create(&path, &[source, target], &CreateOptions::default(), &c).unwrap();
+    fs::write(&path, legacy_gbk_zip(&path, "ab12", b"\xd6\xd0\xce\xc4")).unwrap();
+    let a = Arc::new(list(&path, None, &c).unwrap())
+        .zip_names("gbk", &c)
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let auto = Arc::new(list(&path, None, &c).unwrap());
+    assert_ne!(a.entries, auto.entries);
+    for cut in [false, true] {
+        let rejected = Plan::transfer(
+            Location::Archive(a.clone(), String::new()),
+            vec!["中文".into()],
+            Location::Archive(auto.clone(), "target".into()),
+            cut,
+            &c,
+        )
+        .unwrap_err();
+        assert_eq!(rejected.code, Code::Conflict);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    let plan = Plan::transfer(
+        Location::Archive(a.clone(), String::new()),
+        vec!["中文".into()],
+        Location::Archive(a, "target".into()),
+        true,
+        &c,
+    )
+    .unwrap();
+    let result = plan.commit(false, &c).unwrap();
+    assert_eq!(result.completed, ["中文"]);
+    let current = Arc::new(list(&path, None, &c).unwrap())
+        .zip_names("gbk", &c)
+        .unwrap();
+    assert!(!current.entries.iter().any(|e| e.path == "中文"));
+    assert!(
+        current
+            .entries
+            .iter()
+            .any(|e| e.path == "target/中文" && e.size == Some(11))
+    );
+    assert!(current.entries.iter().any(|e| e.path == "target/keep.txt"));
+}
