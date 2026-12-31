@@ -1575,5 +1575,8 @@
   "queue.action_required": "请先选择完成动作",
   "queue.power_scope": "此队列全部成功后，倒计时 {seconds} 秒，再执行{action}。可在任务管理操作中撤销。请先保存其他工作。",
   "queue.export_note": "输入新文件的路径。文件已存在时不会覆盖。",
-  "service.receipt": "提交回执未能核实。请先在 F8 或 jobs list 中查找请求号 {id}，核对目标后再决定是否重试。"
+  "service.receipt": "提交回执未能核实。请先在 F8 或 jobs list 中查找请求号 {id}，核对目标后再决定是否重试。",
+  "queue.review": "待核对路径",
+  "queue.verification": "本次恢复已核实 {checked} 项，未定位 {missing} 项。",
+  "queue.damaged_log": "交付清单缺失或不完整。请核对整个目标目录。"
 }

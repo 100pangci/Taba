@@ -398,7 +398,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                                 "method",
                                 "advanced",
                                 "preset",
-                                #[cfg(target_os = "linux")]
+                                #[cfg(any(windows, target_os = "linux"))]
                                 "background",
                                 "delete_sources",
                                 "import_preset",
@@ -443,13 +443,13 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "browse",
                             "scope",
                             "conflict",
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(windows, target_os = "linux"))]
                             "background",
                             "smart",
                         ],
                     ),
                     Test | Preview => {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if cmd == Test {
                             fields(&ui, &["background"]);
                             if mouse {
@@ -1298,7 +1298,7 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
         assert_eq!(extract.snapshot().phase, Phase::Cancelled);
         assert!(!ui.exit);
         ui.execute(Cmd::Test);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         ui.press(Button::Ok);
         let cancelled = wait_password(&mut ui, true);
         ui.request_exit();
@@ -1841,7 +1841,7 @@ fn task_history_scrolls_to_the_same_entry_and_retains_full_details() {
         let mut ui = x64(root.path(), terminal);
         for _ in 0..22 {
             ui.key("f7", false);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             ui.press(Button::Ok);
             settle(&mut ui);
             ui.key("enter", false);
@@ -2473,7 +2473,7 @@ fn batch_layouts_match_the_core_queue_names() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn preset_round_trip_and_temporary_edits() {
     let temp = sandbox();
@@ -3141,6 +3141,70 @@ fn task_commands_keep_the_selected_identity_when_countdown_and_sort_order_change
         ui.queue_completion = None;
         ui.queue_sync_dialog();
         assert_eq!(ui.queue_selected().unwrap().child_id.as_deref(), Some("1"));
+        keys(&mut ui, "a escape");
+        assert!(ui.queue_manager_open);
+        assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Tasks));
+        keys(&mut ui, "escape");
+        assert!(ui.dialogs.is_empty());
+        assert!(!ui.queue_manager_open);
+        keys(&mut ui, "m");
+        assert_eq!(ui.menu, Some(Menu::Main(0)));
+    }
+}
+
+#[test]
+fn task_recovery_keeps_manual_review_paths_in_the_child_details() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        let mut reply = serde_json::json!({
+            "parallelism": 2,
+            "jobs": [{
+                "job_id": "restored",
+                "status": "partial",
+                "restored": true,
+                "children": [{
+                    "id": 1, "status": "partial", "source": "sample.zip",
+                    "result": {"completed": 1, "skipped": 1},
+                    "verification": {"confirmed": 7, "unresolved": 13, "incomplete": true},
+                    "review": ["manual/one.txt", "manual/two.txt"]
+                }]
+            }]
+        });
+        ui.queue_jobs = queue_ui::QueueDashboard::from_json(&reply).unwrap().jobs;
+        ui.queue_manager_open = true;
+        ui.push(Dialog::new(
+            Sheet::Tasks,
+            "后台任务",
+            &[Button::Refresh, Button::Details, Button::Ok],
+        ));
+        ui.queue_sync_dialog();
+        ui.dialogs.last_mut().unwrap().focus_button(Button::Details);
+        keys(&mut ui, "down enter");
+        let view = ui.dialogs.last().unwrap();
+        assert!(
+            view.lines
+                .iter()
+                .any(|line| line.contains("manual/one.txt"))
+        );
+        assert!(
+            view.lines
+                .iter()
+                .any(|line| line.contains("manual/two.txt"))
+        );
+        assert!(!view.buttons.contains(&Button::Retry));
+        assert!(
+            view.lines
+                .iter()
+                .any(|line| line.contains("7") && line.contains("13"))
+        );
+        assert!(
+            view.messages
+                .iter()
+                .any(|(_, m)| m.key() == "queue.damaged_log")
+        );
+        reply["jobs"][0]["children"][0]["review"][1] = serde_json::json!(1);
+        assert!(queue_ui::QueueDashboard::from_json(&reply).is_err());
     }
 }
 

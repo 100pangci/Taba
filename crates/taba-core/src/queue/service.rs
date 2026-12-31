@@ -255,6 +255,10 @@ struct Item {
     // 恢复时按实际文件身份核对出的待复核路径；仅在内存中，不写回敏感名称。
     #[serde(skip)]
     review: Vec<String>,
+    // Recomputed against this disk on each restore, separate from the
+    // historical report and the reason the original operation stopped.
+    #[serde(skip)]
+    verification: Option<(usize, usize, bool)>,
     #[serde(skip)]
     scope: schedule::Scope,
 }
@@ -296,6 +300,10 @@ impl Item {
         let mut v = json!({"id":self.id,"source":self.plan.source,"dest":self.plan.dest,"status":self.status,"request_id":self.request_id,"error":self.error,"result":self.result,"bytes":self.bytes,"retryable":self.retryable() && self.retried_as.is_none(),"retried_as":self.retried_as});
         if !self.review.is_empty() {
             v["review"] = json!(self.review);
+        }
+        if let Some((confirmed, unresolved, incomplete)) = self.verification {
+            v["verification"] =
+                json!({"confirmed":confirmed,"unresolved":unresolved,"incomplete":incomplete});
         }
         if let Some((c, _)) = &self.active {
             let p = c.snapshot();
@@ -864,6 +872,7 @@ fn handle(mut r: Request, pass: Option<Secret>, store: &mut Store, dir: &Path) -
                 started: false,
                 active: None,
                 review: Vec::new(),
+                verification: None,
                 scope: Default::default(),
             })
             .collect();

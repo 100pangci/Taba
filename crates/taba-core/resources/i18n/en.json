@@ -1575,5 +1575,8 @@
   "queue.action_required": "Choose a completion action first",
   "queue.power_scope": "After all items succeed, wait {seconds} seconds and perform {action}. You can cancel in Task actions. Save your other work first.",
   "queue.export_note": "Choose a new file. Existing files will not be overwritten.",
-  "service.receipt": "Could not verify the submission. Look up request {id} in F8 or jobs list and check the output before retrying."
+  "service.receipt": "Could not verify the submission. Look up request {id} in F8 or jobs list and check the output before retrying.",
+  "queue.review": "Path to review",
+  "queue.verification": "This recovery verified {checked} items and could not locate {missing}.",
+  "queue.damaged_log": "The delivery log is missing or incomplete. Check the entire destination."
 }

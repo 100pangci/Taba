@@ -15,6 +15,8 @@ pub(crate) struct QueueChild {
     pub request_id: Option<String>,
     pub error: Option<String>,
     pub result: Option<Json>,
+    pub review: Vec<String>,
+    pub verification: Option<(u64, u64, bool)>,
     pub stage: Option<String>,
     pub phase: Option<String>,
     pub stage_id: Option<String>,
@@ -113,12 +115,28 @@ impl QueueChild {
         let status = str_value(v.get("status")).unwrap_or_default();
         Some(Self {
             id,
+            verification: match v.get("verification") {
+                None => None,
+                Some(check) => Some((
+                    check["confirmed"].as_u64()?,
+                    check["unresolved"].as_u64()?,
+                    check["incomplete"].as_bool()?,
+                )),
+            },
             source,
             dest,
             status,
             request_id: str_value(v.get("request_id")),
             error: str_value(v.get("error")),
             result: v.get("result").filter(|r| !r.is_null()).cloned(),
+            review: match v.get("review") {
+                None => Vec::new(),
+                Some(items) => items
+                    .as_array()?
+                    .iter()
+                    .map(|value| value.as_str().map(taba_core::safe_text))
+                    .collect::<Option<Vec<_>>>()?,
+            },
             stage: str_value(v.get("stage")),
             phase: str_value(v.get("phase")),
             stage_id: str_value(v.get("stage_id")),
@@ -170,7 +188,7 @@ impl QueueJob {
 }
 
 impl QueueDashboard {
-    fn from_json(v: &Json) -> Result<Self> {
+    pub(super) fn from_json(v: &Json) -> Result<Self> {
         let rows = v
             .get("jobs")
             .and_then(Json::as_array)
@@ -355,7 +373,8 @@ fn queue_key_action(
 ) -> Option<QueueKeyAction> {
     if manager_open {
         match key {
-            "escape" | "m" => Some(QueueKeyAction::History),
+            "m" => Some(QueueKeyAction::History),
+            "escape" => Some(QueueKeyAction::Enter(Button::Ok)),
             "enter" => Some(QueueKeyAction::Enter(
                 focused_button.unwrap_or(Button::Details),
             )),
@@ -489,6 +508,13 @@ fn child_summary(job: &QueueJob, child: &QueueChild, lang: Language) -> String {
         child.id,
         lang.text(status_id(job.item_status(child))),
     );
+    if !child.review.is_empty() {
+        s.push_str(&format!(
+            "  ·  {} {}",
+            lang.text("queue.review"),
+            child.review.len()
+        ));
+    }
     if matches!(child.status.as_str(), "running" | "paused" | "pausing") {
         if let (Some(done), Some(total)) = (child.done, child.total)
             && total > 0
@@ -1828,6 +1854,21 @@ impl Ui {
                     if let Some(result) = &child.result {
                         view.message(Message::pair("queue.result", result));
                     }
+                    if let Some((confirmed, missing, incomplete)) = child.verification {
+                        view.message(Message::new(
+                            "queue.verification",
+                            [
+                                ("checked", Raw(confirmed.to_string())),
+                                ("missing", Raw(missing.to_string())),
+                            ],
+                        ));
+                        if incomplete {
+                            view.message(Message::text("queue.damaged_log"));
+                        }
+                    }
+                    for path in &child.review {
+                        view.message(Message::pair("queue.review", path));
+                    }
                 } else {
                     view.queue_children = Some((job.job_id.clone(), view.lines.len()));
                     for child in &job.children {
@@ -1967,7 +2008,7 @@ mod tests {
         );
         assert_eq!(
             queue_key_action("escape", true, None),
-            Some(QueueKeyAction::History)
+            Some(QueueKeyAction::Enter(Button::Ok))
         );
         assert_eq!(
             queue_key_action("enter", true, Some(Button::ViewOptions)),

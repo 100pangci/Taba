@@ -81,8 +81,9 @@ impl Store {
                     || recorded
                         && (i.pending()
                             || i.retryable()
-                            || (i.status == "partial" && i.result.is_null()))
+                            || (i.status == "partial" && (i.uncertain || i.result.is_null())))
                 {
+                    let already_partial_uncertain = i.status == "partial" && i.uncertain;
                     let (rows, damaged) = journal::load(dir, &job.job_id, i.id);
                     if damaged {
                         db.invalid_records += 1
@@ -92,28 +93,31 @@ impl Store {
                         .map(|r| scan_files(&r, matches!(i.plan.op, Operation::Extract { .. })))
                         .unwrap_or_default();
                     let rec = reconcile(&rows, &files, &inodes, &mut remaining);
+                    i.verification = Some((rec.confirmed, rec.unresolved, damaged || missing));
                     i.review = rec.review;
                     if i.status != "partial" || !i.uncertain {
                         i.status = "partial".into();
                         i.uncertain = true;
                         changed = true;
                     }
-                    // v1 workers persist a language-invariant message. Clients only
-                    // localize this historical field at presentation time.
-                    let error = Language::Chinese.format(
-                        "error.stopped",
-                        &[
-                            ("done", &rec.confirmed.to_string()),
-                            (
-                                "pending",
-                                &(i.review.len() + rec.unresolved + usize::from(damaged))
-                                    .to_string(),
-                            ),
-                        ],
-                    );
-                    if i.error.as_deref() != Some(error.as_str()) {
-                        i.error = Some(error);
-                        changed = true;
+                    if !already_partial_uncertain || i.error.is_none() {
+                        // v1 workers persist a language-invariant message. Clients only
+                        // localize this historical field at presentation time.
+                        let error = Language::Chinese.format(
+                            "error.stopped",
+                            &[
+                                ("done", &rec.confirmed.to_string()),
+                                (
+                                    "pending",
+                                    &(i.review.len() + rec.unresolved + usize::from(damaged))
+                                        .to_string(),
+                                ),
+                            ],
+                        );
+                        if i.error.as_deref() != Some(error.as_str()) {
+                            i.error = Some(error);
+                            changed = true;
+                        }
                     }
                     if i.request_id.is_some() {
                         i.request_id = None;
@@ -243,6 +247,8 @@ fn legacy_indices(parent: &[Item], retry: &[Item]) -> Option<(Vec<usize>, bool)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::fs;
 
     fn request(action: &str, id: &str, child: &str) -> Request {
         Request {
@@ -342,5 +348,105 @@ mod tests {
         let found = handle(request("receipt", "lost", &hash), None, &mut db, dir).unwrap();
         assert_eq!(found["job_id"], accepted["job_id"]);
         assert_eq!(db.jobs.len(), 1);
+    }
+
+    #[test]
+    fn uncertain_partial_with_result_rechecks_missing_and_rewritten_outputs_on_every_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let archive = dir.join("source.zip");
+        let output = dir.join("out");
+        fs::write(&archive, b"synthetic archive identity").unwrap();
+        fs::create_dir(&output).unwrap();
+        let plan = Plan::read(
+            archive,
+            Some(&ExtractRequest {
+                selection: Selection::all(),
+                dest: output.clone(),
+                conflict: Conflict::Fail,
+            }),
+        )
+        .unwrap();
+
+        let job_id = "a".repeat(32);
+        let rewritten = output.join("rewritten.bin");
+        let missing = output.join("missing.bin");
+        let first_source = dir.join("first.source");
+        let second_source = dir.join("second.source");
+        fs::write(&first_source, b"first published bytes").unwrap();
+        fs::write(&second_source, b"second published bytes").unwrap();
+        let log = journal::open(dir, &job_id, 1).unwrap();
+        journal::scoped(log, &Control::default(), || {
+            journal::deliver(&first_source, &rewritten, || {
+                fs::copy(&first_source, &rewritten)?;
+                Ok(())
+            })?;
+            journal::deliver(&second_source, &missing, || {
+                fs::copy(&second_source, &missing)?;
+                Ok(())
+            })
+        })
+        .unwrap();
+        fs::write(&rewritten, b"rewritten by another operation").unwrap();
+        fs::remove_file(&missing).unwrap();
+
+        let result = json!({"completed":2,"skipped":0,"failed":1});
+        let reason = Some("original partial failure".to_owned());
+        let job = Job {
+            version: 3,
+            job_id: job_id.clone(),
+            key: "synthetic-partial".into(),
+            fingerprint: "synthetic-fingerprint".into(),
+            attempt: 1,
+            parent: None,
+            retried_from: vec![],
+            boot_id: None,
+            recovery: None,
+            restored: false,
+            retry_index_pending: false,
+            reservations: Default::default(),
+            created: 1,
+            paused: false,
+            children: vec![Item {
+                id: 1,
+                plan,
+                status: "partial".into(),
+                error: reason.clone(),
+                request_id: None,
+                result: result.clone(),
+                bytes: 0,
+                retried_as: None,
+                uncertain: true,
+                started: true,
+                password: None,
+                active: None,
+                review: vec![],
+                verification: None,
+                scope: Default::default(),
+            }],
+        };
+        job.save(dir).unwrap();
+
+        let (rows, damaged) = journal::load(dir, &job_id, 1);
+        assert!(!damaged);
+        let (files, inodes) = scan_files(&output, true);
+        let rec = reconcile(&rows, &files, &inodes, &mut (128 * 1024 * 1024));
+        assert_eq!(rec.review, [rewritten.display().to_string()]);
+        assert_eq!(rec.unresolved, 1);
+
+        for _ in 0..2 {
+            let mut restored = Store::restore(dir).unwrap();
+            let child = &restored.jobs[&job_id].children[0];
+            assert_eq!(child.review, [rewritten.display().to_string()]);
+            assert_eq!(child.result, result);
+            assert_eq!(child.error, reason);
+            assert_eq!(
+                child.view()["verification"],
+                json!({
+                    "confirmed": 0, "unresolved": 1, "incomplete": false
+                })
+            );
+            assert!(handle(request("retry", &job_id, "1"), None, &mut restored, dir).is_err());
+        }
     }
 }

@@ -345,7 +345,7 @@ impl Harness<'_> {
         } else {
             self.key(key)
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if cmd == Cmd::Test
             && self.inspect(|v| v.ui.dialogs.last().is_some_and(|d| d.title == "完整性测试"))
         {
@@ -1181,9 +1181,9 @@ fn overwrite_dialog(cx: &mut TestAppContext, mouse: bool) {
         h.click(Target::Field(3));
         h.click(Target::Option(4));
     } else {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         h.key("shift-tab shift-tab shift-tab left left");
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         h.key("shift-tab shift-tab left left");
         assert_eq!(
             h.inspect(|v| v.ui.dialogs.last().unwrap().index("conflict")),

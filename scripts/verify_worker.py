@@ -154,6 +154,7 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     interrupt()
     row=cli('jobs','show',many)['children'][0]
     assert row['status']=='partial' and str(victim) in (row.get('review') or [])
+    assert row['verification']['incomplete'] is True
     assert not row['retryable'] and cli('jobs','status')['invalid_records']==1
     cli('jobs','retry',many,'--child','1',codes=(3,))
     assert victim.read_bytes()==b'edited'
