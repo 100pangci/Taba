@@ -426,7 +426,16 @@ impl Ui {
             Test | Info | Extract if !package => Some("error.archive"),
             Extract if archive && b.count() == 0 => Some("error.empty"),
             OpenArchive if b.row().is_none_or(|r| r.dir || r.link) => Some("nested.single"),
-            Preview if b.row().is_none_or(|r| r.dir) => Some("error.preview"),
+            Preview if b.row().is_none_or(|r| r.dir || r.staging || r.link) => {
+                Some("error.preview")
+            }
+            Preview
+                if archive
+                    && b.row()
+                        .is_some_and(|r| r.size.is_some_and(|s| s > viewer::MAX_STAGED)) =>
+            {
+                Some("viewer.limit")
+            }
             Delete if !archive => Some("error.delete"),
             Delete if !marked => Some("error.mark"),
             Delete => b.view.catalog.delete_block,

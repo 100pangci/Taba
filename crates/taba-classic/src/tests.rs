@@ -355,7 +355,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                         settle(&mut ui);
                         assert!(matches!(
                             ui.dialogs.last().map(|d| &d.sheet),
-                            Some(Sheet::Document(DocumentDialog::Pending(_)) | Sheet::Message)
+                            Some(Sheet::Document(DocumentDialog::Table(_)) | Sheet::Message)
                         ));
                     }
                     Append => fields(
@@ -4611,18 +4611,19 @@ fn manager_rechecks_each_confirmed_copy_and_keeps_later_saves() {
             .map(|name| Arc::new(store.checkout(&archive, name, None, &c).unwrap()));
         fs::write(copies[2].path(), b"pending").unwrap();
         let mut ui = run(&source, terminal);
-        ui.push(Dialog::named(
-            Sheet::Document(DocumentDialog::Pending(copies.to_vec())),
-            "edit.inspect",
-            &[Button::Inspect],
-        ));
-        ui.press(Button::Inspect);
-        ui.dialogs.last_mut().unwrap().set("query", ".TXT");
-        ui.press(Button::Inspect);
+        ui.document_action(
+            edits::Action::Inspect(copies.to_vec(), ".TXT".to_owned()),
+            Binding::default(),
+        );
         settle(&mut ui);
         let d = ui.dialogs.last_mut().unwrap();
-        assert!(
-            matches!(&d.sheet, Sheet::Document(DocumentDialog::Batch(items)) if items.len() == 2)
+        let table = d.edit_table().unwrap();
+        assert_eq!(table.visible_len(), 3);
+        assert_eq!(
+            (0..3)
+                .filter(|i| table.cleanable_snapshot(*i).is_some())
+                .count(),
+            2
         );
         assert_eq!(d.button(), Some(Button::Close));
         d.set("numbers", "1，2");
@@ -5259,5 +5260,184 @@ fn destination_space_follows_the_open_form_and_discards_old_results() {
         ui.pop();
         ui.poll();
         assert!(ui.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn viewer_pages_search_hash_and_reject_external_changes() {
+    let root = sandbox();
+    let path = root.path().join("search.inf");
+    fs::write(
+        &path,
+        format!("{}[Driver]\r\nDevice=CAT.inf", "entry\n".repeat(50_000)),
+    )
+    .unwrap();
+    for terminal in [true, false] {
+        let mut ui = run(root.path(), terminal);
+        focus(&mut ui, "search.inf");
+        ui.execute(Cmd::Preview);
+        settle(&mut ui);
+        assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Preview));
+        ui.press(Button::ViewNext);
+        settle(&mut ui);
+        let page = ui.dialogs.last().unwrap();
+        assert!(page.viewer.as_ref().unwrap().offset > 0);
+        ui.key("ctrl-f", false);
+        ui.dialogs.last_mut().unwrap().set("query", "CAT.inf");
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert!(
+            ui.dialogs
+                .last()
+                .unwrap()
+                .lines
+                .iter()
+                .any(|s| s.contains("CAT.inf"))
+        );
+        ui.press(Button::ViewHash);
+        settle(&mut ui);
+        assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Hashes));
+        let values = ui.dialogs.last().unwrap().lines.join("\n");
+        assert!(values.contains(&sha256_hex(&fs::read(&path).unwrap())));
+        ui.key("escape", false);
+        ui.press(Button::ViewHex);
+        settle(&mut ui);
+        assert!(ui.dialogs.last().unwrap().viewer.as_ref().unwrap().hex());
+        let old = fs::read(&path).unwrap();
+        fs::write(&path, b"new document").unwrap();
+        ui.press(Button::ViewHash);
+        settle(&mut ui);
+        assert!(!matches!(ui.dialogs.last().unwrap().sheet, Sheet::Hashes));
+        assert_eq!(fs::read(&path).unwrap(), b"new document");
+        fs::write(&path, old).unwrap();
+    }
+}
+
+#[test]
+fn edit_table_uses_visible_checked_ids_and_revalidates_before_discarding() {
+    for terminal in [true, false] {
+        let dir = sandbox();
+        let c = Control::default();
+        let source = dir.path().join("bundle.zip");
+        let files = ["one.txt", "two.txt", "three.txt"].map(|name| dir.path().join(name));
+        for (i, path) in files.iter().enumerate() {
+            fs::write(path, vec![b'z'; i + 1]).unwrap();
+        }
+        create(&source, &files, &CreateOptions::default(), &c).unwrap();
+        let original = fs::read(&source).unwrap();
+        let archive = list(&source, None, &c).unwrap();
+        let store = edit::Store::open(&dir.path().join("copies")).unwrap();
+        let copies = ["one.txt", "two.txt", "three.txt"]
+            .map(|name| Arc::new(store.checkout(&archive, name, None, &c).unwrap()));
+        fs::write(copies[2].path(), b"modified").unwrap();
+        let mut ui = run(&source, terminal);
+        ui.document_action(
+            edits::Action::Inspect(copies.to_vec(), String::new()),
+            Binding::default(),
+        );
+        settle(&mut ui);
+        click(&mut ui, Target::EditColumn(2));
+        let table = ui.dialogs.last().unwrap().edit_table().unwrap();
+        let first = table.line_start().unwrap() + 1;
+        assert_eq!(table.row(0).unwrap().id, copies[0].id());
+        click(&mut ui, Target::EditMark(first));
+        keys(&mut ui, "down space down space");
+        let table = ui.dialogs.last().unwrap().edit_table().unwrap();
+        assert_eq!(
+            table.selected_ids(),
+            vec![copies[0].id().to_owned(), copies[1].id().to_owned()]
+        );
+        keys(&mut ui, "3 ctrl-f");
+        ui.dialogs
+            .last_mut()
+            .unwrap()
+            .set("table_filter", "two.txt");
+        ui.changed();
+        ui.press(Button::Clean);
+        let Sheet::Document(DocumentDialog::Cleanup(items)) = &ui.dialogs.last().unwrap().sheet
+        else {
+            panic!()
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].copy.id(), copies[1].id());
+        assert!(ui.document_button(Button::Clean).is_err());
+        ui.key("escape", false);
+        ui.dialogs.last_mut().unwrap().set("table_filter", "");
+        ui.changed();
+        ui.press(Button::Clean);
+        fs::write(copies[0].path(), b"editor saved again").unwrap();
+        ui.dialogs.last_mut().unwrap().fields[0].value = Value::Check(true);
+        ui.press(Button::Clean);
+        settle(&mut ui);
+        assert_eq!(fs::read(copies[0].path()).unwrap(), b"editor saved again");
+        assert!(!copies[1].path().exists());
+        assert_eq!(fs::read(copies[2].path()).unwrap(), b"modified");
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+}
+
+#[test]
+fn viewer_prompts_before_plaintext_and_never_reopens_a_dismissed_result() {
+    let dir = sandbox();
+    let source = dir.path().join("protected.zip");
+    let text = dir.path().join("private.ini");
+    fs::write(&text, b"driver=example\n").unwrap();
+    let c = Control::default();
+    create(
+        &source,
+        std::slice::from_ref(&text),
+        &CreateOptions {
+            password: Some(Secret::new("synthetic".into())),
+            ..Default::default()
+        },
+        &c,
+    )
+    .unwrap();
+    let original = fs::read(&source).unwrap();
+    for terminal in [false, true] {
+        let mut ui = run(&source, terminal);
+        focus(&mut ui, "private.ini");
+        ui.execute(Cmd::Preview);
+        settle(&mut ui);
+        let d = ui.dialogs.last().unwrap();
+        assert!(matches!(d.sheet, Sheet::ViewStage(_)) && d.button() == Some(Button::Close));
+        ui.key("enter", false);
+        assert!(ui.dialogs.is_empty() && !ui.busy());
+        ui.execute(Cmd::Preview);
+        settle(&mut ui);
+        ui.press(Button::Confirm);
+        let start = Instant::now();
+        while !ui
+            .dialogs
+            .last()
+            .is_some_and(|d| d.fields.iter().any(|f| f.id == "pass"))
+        {
+            ui.poll();
+            assert!(start.elapsed() < Duration::from_secs(6));
+            thread::yield_now();
+        }
+        ui.dialogs.last_mut().unwrap().set("pass", "synthetic");
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert_eq!(
+            ui.dialogs.last().unwrap().copy_text.as_deref(),
+            Some("driver=example\n")
+        );
+        ui.press(Button::ViewHash);
+        if ui
+            .dialogs
+            .last()
+            .is_some_and(|d| matches!(d.sheet, Sheet::Progress))
+        {
+            ui.press(Button::Hide);
+        }
+        assert!(ui.dialogs.last().is_some_and(|d| d.viewer.is_some()));
+        ui.key("escape", false);
+        settle(&mut ui);
+        assert!(
+            ui.dialogs.is_empty(),
+            "late completion reopened a closed viewer"
+        );
+        assert_eq!(fs::read(&source).unwrap(), original);
     }
 }

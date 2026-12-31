@@ -7,10 +7,12 @@ use std::{
 pub use taba_core::*;
 mod appearance;
 mod palette;
+mod view_ui;
 pub use appearance::ThemeChoice;
 pub use palette::Palette;
 mod batch;
 mod command;
+mod edit_table_ui;
 mod edits;
 pub use edits::DocumentDialog;
 mod queue_ui;
@@ -640,6 +642,7 @@ impl Ui {
                 .unwrap_or_else(|| self.current_dir()),
             _ => self.current_dir(),
         };
+        d.sync_table(self.language());
         self.dialogs.push(d);
         self.dirty = true;
     }

@@ -57,8 +57,7 @@ pub(super) enum Operation {
     Create(PathBuf, Vec<PathBuf>, CreateOptions),
     InspectDeletion(Arc<Archive>, Selection),
     Delete(Arc<Archive>, DeleteRequest),
-    PreviewDisk(PathBuf),
-    PreviewEntry(Arc<Archive>, String),
+    View(Box<view_ui::Work>),
     Read(PathBuf, Cmd),
     Salvage(PathBuf, PathBuf),
     Repair(PathBuf, PathBuf, Option<Arc<rar::RecoveryPlan>>),
@@ -73,7 +72,7 @@ impl Operation {
     fn page_read(&self) -> bool {
         match self {
             Self::Packing(a) => a.read_only(),
-            Self::PreviewDisk(_) | Self::PreviewEntry(..) | Self::InspectDeletion(..) => true,
+            Self::View(_) | Self::InspectDeletion(..) => true,
             Self::Read(_, cmd) => *cmd != Cmd::Test,
             Self::Management(action) => action.inspecting(),
             Self::Document(action) => matches!(
@@ -96,7 +95,7 @@ impl Operation {
             Self::Repair(..) => "form.repair",
             Self::Create(..) => "cmd.Add",
             Self::InspectDeletion(..) | Self::Delete(..) => "cmd.Delete",
-            Self::PreviewDisk(_) | Self::PreviewEntry(..) => "cmd.Preview",
+            Self::View(work) => work.label(),
             Self::Read(_, Cmd::Test) | Self::Test(_) => "cmd.Test",
             Self::Read(_, Cmd::Extract) => "cmd.Extract",
             Self::Read(_, _) => "task.read",
@@ -110,9 +109,7 @@ impl Operation {
             Self::Management(action) => Message::raw(action.object()),
             Self::Document(action) => Message::raw(action.object()),
             Self::Transfer(action) => Message::raw(action.object()),
-            Self::ExportFiles(_, p) | Self::PreviewDisk(p) | Self::Read(p, _) => {
-                Message::raw(p.display().to_string())
-            }
+            Self::ExportFiles(_, p) | Self::Read(p, _) => Message::raw(p.display().to_string()),
             Self::Enqueue(op) => op.object(),
             Self::Create(p, sources, _) => Message::new(
                 "task.create",
@@ -124,7 +121,7 @@ impl Operation {
             Self::InspectDeletion(a, _) | Self::Delete(a, _) | Self::Test(a) => {
                 Message::raw(a.logical_name())
             }
-            Self::PreviewEntry(_, id) => Message::raw(id.clone()),
+            Self::View(work) => Message::raw(work.name()),
             Self::Salvage(src, dst) | Self::Repair(src, dst, _) => {
                 Message::raw(format!("{} → {}", src.display(), dst.display()))
             }
@@ -190,7 +187,6 @@ impl Operation {
                     lines.push(lang.text("batch.limit").into());
                 }
             }
-            Self::PreviewEntry(a, _) => lines.push(a.logical_name()),
             Self::Batch(plans) => {
                 let infos = plans.infos();
                 lines.push(number("task.plans", infos.len()));
@@ -322,12 +318,7 @@ impl Operation {
                 )?)))
             }
             Self::Delete(a, request) => Ok(Outcome::Written(delete(a, request, c)?)),
-            Self::PreviewDisk(p) => {
-                let text = preview_disk(p, c)?;
-                binding.verify(c)?;
-                Ok(Outcome::Text(text))
-            }
-            Self::PreviewEntry(a, path) => Ok(Outcome::Text(preview_entry(a, path, pass, c)?)),
+            Self::View(work) => Ok(Outcome::Viewed(work.perform(pass, c, terminal)?)),
             Self::Read(p, cmd) => {
                 let archive = Arc::new(list(p, pass, c)?);
                 let mut special = false;
@@ -389,7 +380,7 @@ enum Outcome {
     #[cfg(target_os = "linux")]
     Submitted(serde_json::Value),
     Plan(Box<Dialog>),
-    Text(Preview),
+    Viewed(Box<Dialog>),
     Archive(Arc<Archive>, Cmd, bool, Option<Secret>),
     Summary(u64, Vec<Message>),
     Written(Report),
@@ -446,6 +437,7 @@ impl Job {
         let waiting = matches!(
             &res,
             Ok(Outcome::Plan(_)
+                | Outcome::Viewed(_)
                 | Outcome::Management(_)
                 | Outcome::Archive(..)
                 | Outcome::Transfer(_)
@@ -793,7 +785,6 @@ impl Ui {
     }
     pub(super) fn run(&mut self, op: Operation) {
         let source = match op {
-            Operation::PreviewDisk(_) => self.browser.snapshot(true),
             Operation::Read(_, _) => self.browser.snapshot(false),
             _ => None,
         };
@@ -905,7 +896,12 @@ impl Ui {
         self.invalidate_input();
         // A cancelled preflight must never re-open a confirmation form, even
         // when the worker had already sent its answer before we polled it.
-        let here = j.origin == (self.tab_id(), self.browser.generation) && self.nav.is_none();
+        let here = j.origin == (self.tab_id(), self.browser.generation)
+            && self.nav.is_none()
+            && match &*j.op {
+                Operation::View(work) => work.owner == self.dialogs.last().map(|d| d.token),
+                _ => true,
+            };
         let res = j.final_result(res);
         if !here && j.op.page_read() && !self.pending_exit {
             j.control.finish(Phase::Cancelled);
@@ -984,10 +980,10 @@ impl Ui {
                 self.push(*d);
                 return;
             }
-            Ok(Outcome::Text(v)) => {
+            Ok(Outcome::Viewed(v)) => {
                 j.control.finish(phase);
                 self.record(&j.control, status("cmd.Preview", "phase.done"), &lines);
-                self.display_preview(v);
+                self.install_view(*v);
                 return;
             }
             Ok(Outcome::Archive(a, cmd, special, pass)) => {

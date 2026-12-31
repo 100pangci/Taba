@@ -60,26 +60,25 @@ def check(term, selected=None, other=None):
         term.click_text('检查编辑')
     else:
         term.key('\x05')
-    term.wait_for('编辑文档')
+    term.wait_for('修改状态')
     if selected:
-        # Two copies have the same archive, member and length. The first
-        # step must cycle to the intended one even if recent order changes.
+        # Same source and byte count. Locate both short references, then
+        # prove which one opened in the single-copy review.
         wanted = '[' + selected[4:12] + ']'
         alternate = '[' + other[4:12] + ']'
-        term.read(.15)
-        current = wanted if wanted in term.text_screen() else alternate
-        assert current in term.text_screen()
-        if current != wanted:
-            if mouse:
-                term.click_text(current)
-                term.wait_for(wanted)
-                term.click_text(wanted, last=True)
-            else:
-                term.key('shift-tab', 'right', 'tab')
         term.wait_for(wanted)
-        term.wait_absent(alternate)
+        term.wait_for(alternate)
+        if mouse:
+            term.click_text(wanted)
+        else:
+            term.key('\x06')
+            term.paste(selected[4:12])
+            term.wait_absent(alternate)
+            term.wait_for(wanted)
+            term.key('enter')
     choose(term, '确定', ['enter'])
     if selected:
+        term.wait_absent(alternate)
         term.wait_for(wanted)
 
 
