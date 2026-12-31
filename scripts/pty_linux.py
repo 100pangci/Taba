@@ -391,15 +391,39 @@ def run_legacy():
                 a.capture('add', 'work.rar')
                 a.key('tab', 'tab', 'enter')
                 a.capture('advanced', '分卷大小')
+                a.key('tab')
+                assert '› 分卷大小' in a.read()
                 a.key('right', 'tab', 'tab', 'tab')
                 assert '› 设置密码' in a.read()
                 a.key(secret, 'tab')
                 assert '› 确认密码' in a.read()
                 a.key(secret, 'tab', 'tab', 'space', 'tab', 'space', 'tab', b'3')
                 a.capture('options', '10 MiB')
-                a.key('enter', '\x1b[Z', 'space')
+                a.key('enter')
+                a.wait_for('后台提交')
+                for _ in range(20):
+                    if '› 压缩预设' in a.text_screen():
+                        break
+                    a.key('tab')
+                else:
+                    raise AssertionError('Keyboard cannot focus background submission')
+                a.key('tab')
+                def check_style(label):
+                    x, y, _ = a.find(label)
+                    cell = a.screen.buffer[y - 1][x - 1]
+                    return cell.fg, cell.bg, cell.reverse, cell.bold
+                assert check_style('后台提交') != check_style('删除源文件')
+                a.key('space')
                 a.capture('confirm', '后台提交')
-                a.key('tab', 'enter')
+                assert any('[x]' in line and '后台提交' in line for line in a.text_screen().splitlines())
+                assert any('[ ]' in line and '删除源文件' in line for line in a.text_screen().splitlines())
+                for _ in range(15):
+                    if '<确定>' in a.text_screen():
+                        break
+                    a.key('tab')
+                else:
+                    raise AssertionError('Keyboard cannot reach create confirmation')
+                a.key('enter')
                 a.capture('submitted', '任务')
                 for _ in range(30):
                     rows = jobs()
