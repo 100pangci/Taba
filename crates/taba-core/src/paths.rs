@@ -383,6 +383,13 @@ pub(crate) fn nearest(path: &Path) -> Result<PathBuf> {
     }
     Err(Error::msg(Code::NotFound, "paths.filesystem").at(path))
 }
+/// Probe the filesystem that would contain a new directory. The result
+/// is advisory only. Check again at staging and publication time.
+pub fn available_space(target: &Path) -> Result<u64> {
+    let base = nearest(&normal(target)?)?;
+    let _guard = DirGuard::take(&base, false)?;
+    fs2::available_space(&base).map_err(|error| Error::io(error, base))
+}
 pub(crate) fn check_space(dir: &Path, need: u64) -> Result<()> {
     let free = fs2::available_space(dir).map_err(|e| Error::io(e, dir))?;
     if free < need {

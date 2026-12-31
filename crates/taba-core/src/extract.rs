@@ -1,10 +1,12 @@
 mod members;
+mod smart;
 use crate::{
     engine::{FileItem, Mode, Run},
     *,
 };
 pub use members::{MemberPlan, MemberPolicy};
 use sha2::{Digest, Sha256};
+pub use smart::SmartPlan;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
@@ -623,6 +625,15 @@ fn resolve(
                     policies[group] = p;
                 }
             }
+            if action == Conflict::Newer {
+                let incoming = e.and_then(|entry| entry.modified);
+                let current = observed.as_ref().and_then(|s| s.modified);
+                action = if !mixed && incoming.zip(current).is_some_and(|(a, b)| a > b) {
+                    Conflict::Overwrite
+                } else {
+                    Conflict::Skip
+                };
+            }
             match action {
                 Conflict::Skip => {
                     if id.is_some() {
@@ -823,6 +834,93 @@ pub fn extract_with_policy(
     } else {
         map_with_control(archive, &req.selection, Some(c))?
     };
+    extract_mapped(
+        archive,
+        req,
+        Extraction {
+            mapped: &mapped,
+            policy,
+            report,
+            require_new_root: false,
+        },
+        password,
+        c,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn casefold_sibling(root: &Path, c: &Control) -> Result<Option<PathBuf>> {
+    let parent = root.parent().ok_or_else(|| Error::option("paths.parent"))?;
+    let name = root
+        .file_name()
+        .ok_or_else(|| Error::option("paths.parent"))?;
+    let folded = key(&name.to_string_lossy());
+    for (index, entry) in fs::read_dir(parent)
+        .map_err(|error| Error::io(error, parent))?
+        .enumerate()
+    {
+        if index % 128 == 0 {
+            c.check()?;
+        }
+        let entry = entry.map_err(|error| Error::io(error, parent))?;
+        let candidate = entry.path();
+        if candidate != root && key(&entry.file_name().to_string_lossy()) == folded {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn remove_new_root(root: &Path, guard: &DirGuard) -> Result<()> {
+    let id = file_identity(guard.leaf(), root)?;
+    crate::paths::linux::remove(root, id, true)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_smart_root(root: &Path, guard: &DirGuard, c: &Control) -> Result<()> {
+    if !guard.created_leaf {
+        return Err(Error::conflict(root));
+    }
+    match casefold_sibling(root, c) {
+        Ok(Some(sibling)) => {
+            remove_new_root(root, guard)?;
+            Err(Error::conflict(sibling))
+        }
+        Ok(None) => Ok(()),
+        Err(error) => {
+            remove_new_root(root, guard)?;
+            Err(error)
+        }
+    }
+}
+
+struct Extraction<'a> {
+    mapped: &'a [Mapping],
+    policy: Option<MemberPolicy>,
+    report: Report,
+    require_new_root: bool,
+}
+
+fn extract_mapped(
+    archive: &Archive,
+    req: &ExtractRequest,
+    extraction: Extraction<'_>,
+    password: Option<&str>,
+    c: &Control,
+) -> Result<Report> {
+    let Extraction {
+        mapped,
+        policy,
+        mut report,
+        require_new_root,
+    } = extraction;
+    check_paths(
+        mapped
+            .iter()
+            .map(|m| (&archive.entries[m.index as usize], m.output.as_str())),
+        Some(c),
+    )?;
     if password.is_none()
         && (archive.header_encrypted
             || mapped
@@ -838,7 +936,7 @@ pub fn extract_with_policy(
     // A pending decision may follow successful skips. Carry those decisions
     // into all later error paths, including preflight and staging cancellation.
     let result = (|| {
-        let output = resolve(archive, &root, &mapped, req.conflict, c, &mut report)?;
+        let output = resolve(archive, &root, mapped, req.conflict, c, &mut report)?;
         let ids = output.iter().filter_map(|v| v.id).collect::<Vec<_>>();
         #[cfg(target_os = "linux")]
         _guard.verify(&base)?;
@@ -862,6 +960,13 @@ pub fn extract_with_policy(
             #[cfg(target_os = "linux")]
             _guard.verify(&base)?;
             let _root_guard = DirGuard::take(&root, true)?;
+            if require_new_root {
+                if !_root_guard.created_leaf {
+                    return Err(Error::conflict(&root));
+                }
+                #[cfg(target_os = "linux")]
+                verify_smart_root(&root, &_root_guard, c)?;
+            }
             for (pos, d) in output.iter().enumerate() {
                 let backup = stage.path().join(format!("saved-{pos}"));
                 let mut action = || -> Result<()> {
@@ -921,4 +1026,28 @@ pub fn extract_with_policy(
         }
         err.space_at(&root)
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod smart_root_tests {
+    use super::*;
+
+    #[test]
+    fn casefolded_sibling_removes_the_new_root_before_delivery() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path();
+        let root = parent.join("game");
+        let guard = DirGuard::take(&root, true).unwrap();
+        assert!(guard.created_leaf);
+        fs::create_dir(parent.join("Game")).unwrap();
+
+        assert_eq!(
+            verify_smart_root(&root, &guard, &Control::default())
+                .unwrap_err()
+                .code,
+            Code::Conflict
+        );
+        assert!(!root.exists());
+        assert!(parent.join("Game").is_dir());
+    }
 }

@@ -319,6 +319,8 @@ impl Item {
                 let Operation::Extract {
                     selection,
                     conflict,
+                    smart: None,
+                    encoding: None,
                 } = &self.plan.op
                 else {
                     return None;
@@ -386,6 +388,7 @@ impl Item {
                 // Preserve the v1 string fields and their locale-independent values.
                 v["collision"] = json!({
                     "path": x.path,
+                    "source": x.source,
                     "incoming": x.incoming.render(Language::Chinese),
                     "existing": x.existing.render(Language::Chinese),
                     "type_mismatch": x.type_mismatch,
@@ -726,7 +729,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
             {
                 let mut p = i.plan.clone();
                 if let Operation::Extract { conflict, .. } = &mut p.op
-                    && *conflict == Conflict::Overwrite
+                    && matches!(conflict, Conflict::Overwrite | Conflict::Newer)
                 {
                     *conflict = Conflict::Ask
                 }
@@ -846,9 +849,11 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                     i.error = None
                 }
                 ("conflict", "resolve") => {
-                    let policy = match r.answer.as_str() {
+                    let all = r.answer.strip_suffix("-all");
+                    let policy = match all.unwrap_or(&r.answer) {
                         "rename" => Conflict::Rename,
                         "skip" => Conflict::Skip,
+                        "newer" => Conflict::Newer,
                         "overwrite" => Conflict::Overwrite,
                         _ => return Err(Error::option("service.conflict")),
                     };
@@ -856,7 +861,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                         .as_ref()
                         .ok_or_else(|| Error::option("service.interrupted"))?
                         .0
-                        .answer(policy, false);
+                        .answer(policy, all.is_some());
                     i.status = "running".into()
                 }
                 _ => return Err(Error::option("service.reply")),

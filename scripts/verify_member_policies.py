@@ -58,7 +58,29 @@ def check(name, flags, skip, renamed):
         assert code and repeated['error']['code'] == 'conflict'
         assert snapshot == {p: digest(p) for p in dest.rglob('*') if p.is_file()}
         assert digest(source) == before and not list(root.rglob('.taba-*'))
-        print(name, flags, result['status'], len(outputs), 'skipped', skip, 'renamed', renamed)
+        # Repeat the same policy under smart layout. The full target, skips
+        # and relative outputs must match the preview, even with duplicates.
+        dest = root / "smart"
+        code, blocked = invoke("--smart", "--plan")
+        assert code and blocked["error"]["code"] in ("ambiguous", "unsafe_path")
+        code, response = invoke(*flags, "--smart", "--plan")
+        assert code == 0 and not dest.exists(), response.get("error")
+        smart = response["data"]
+        target = Path(smart["target"])
+        assert target.parent == dest and not smart["collisions"]
+        assert {m["output"] for m in smart["mappings"]} == outputs
+        assert len(smart["skipped"]) == skip
+        code, written = invoke(*flags, "--smart")
+        assert code == (4 if skip else 0), written.get("error")
+        assert written["status"] == result["status"]
+        assert set(written["data"]["completed"]) == outputs
+        assert len(written["data"]["skipped"]) == skip
+        assert not any(p.is_symlink() for p in dest.rglob("*"))
+        assert {p: digest(p) for p in target.rglob("*") if p.is_file()} == {
+            target / p.relative_to(root / "output"): value for p, value in snapshot.items()
+        }
+        assert digest(source) == before and not list(root.rglob(".taba-*"))
+        print(name, flags, result['status'], len(outputs), 'skipped', skip, 'renamed', renamed, 'strict+smart')
 
 
 check('installer-nsis.exe', ['--duplicates', 'rename'], 0, 1)

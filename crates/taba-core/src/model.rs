@@ -626,6 +626,7 @@ pub enum Conflict {
     Skip,
     Rename,
     Overwrite,
+    Newer,
 }
 impl Conflict {
     pub fn label_id(self) -> &'static str {
@@ -635,6 +636,7 @@ impl Conflict {
             Self::Skip => "form.skip",
             Self::Rename => "form.rename",
             Self::Overwrite => "form.replace",
+            Self::Newer => "form.newer",
         }
     }
     pub fn label(self) -> &'static str {

@@ -67,7 +67,7 @@ taba extract lha_lh7.lzh --dest regular --skip-links --plan --json
 taba extract lha_lh7.lzh --dest regular --skip-links --json
 ```
 
-`--plan` 仅预览包内成员处理，不授权替换磁盘文件。指定 `--entry`、子目录或后台队列时不接受这些全包策略。用 `python3 -I scripts/verify_member_policies.py "$exe" "$lab/samples"` 复验，保留严格模式测试的独立结果。Notepad++ 8.7.5 NSIS 保留两份时写出 248 项，跳过重复项时写出 247 项。LH7 LZH 提取 4 项，另有 2 条链接被跳过。
+`--plan` 仅预览包内成员处理，不授权替换磁盘文件。指定 `--entry`、子目录或后台队列时不接受这些全包策略。仅准备这两份校验摘要的样本可执行 `python3 -I scripts/prepare_format_samples.py "$lab/samples" --member-policies`，需要 curl 和一个尚未创建的目标目录。只读取其中的归档数据。用 `python3 -I scripts/verify_member_policies.py "$exe" "$lab/samples"` 复验默认拒绝和两种布局下的显式策略，核对预览、落盘及跳过清单。Notepad++ 8.7.5 NSIS 保留两份时写出 248 项，跳过重复项时写出 247 项。LH7 LZH 提取 4 项，另有 2 条链接被跳过。
 
 ## ZIP 文件名编码
 

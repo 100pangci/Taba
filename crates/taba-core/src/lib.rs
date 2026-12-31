@@ -44,7 +44,6 @@ pub mod locale;
 pub mod rar;
 pub use locale::Language;
 
-#[cfg(target_os = "linux")]
 pub mod queue;
 
 #[cfg(all(test, target_os = "linux"))]
