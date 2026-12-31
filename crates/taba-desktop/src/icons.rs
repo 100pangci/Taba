@@ -6,6 +6,30 @@ type Image = Arc<RenderImage>;
 
 fn menu(cmd: Cmd) -> &'static str {
     match cmd {
+        Cmd::NewTab => include_str!("../resources/fluent/ic_fluent_folder_add_16_regular.svg"),
+        Cmd::DuplicateTab => {
+            include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
+        }
+        Cmd::CloseTab => include_str!("../resources/fluent/ic_fluent_sign_out_24_regular.svg"),
+        Cmd::ReopenTab => include_str!("../resources/fluent/ic_fluent_history_16_regular.svg"),
+        Cmd::PrevTab => include_str!("../resources/fluent/ic_fluent_arrow_left_16_regular.svg"),
+        Cmd::NextTab => include_str!("../resources/fluent/ic_fluent_arrow_right_16_regular.svg"),
+        Cmd::TabLeft => include_str!("../resources/fluent/ic_fluent_arrow_left_16_regular.svg"),
+        Cmd::TabRight => include_str!("../resources/fluent/ic_fluent_arrow_right_16_regular.svg"),
+        Cmd::DetachTab => include_str!("../resources/fluent/ic_fluent_open_16_regular.svg"),
+        Cmd::Tree => include_str!("../resources/fluent/ic_fluent_folder_16_regular.svg"),
+        Cmd::Favorite => include_str!("../resources/fluent/ic_fluent_flag_16_regular.svg"),
+        Cmd::Favorites => include_str!("../resources/fluent/ic_fluent_folder_open_16_regular.svg"),
+        Cmd::SaveSession => {
+            include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
+        }
+        Cmd::RestoreSession => include_str!("../resources/fluent/ic_fluent_history_16_regular.svg"),
+        Cmd::Rename => include_str!("../resources/fluent/ic_fluent_edit_16_regular.svg"),
+        Cmd::CutFiles => include_str!("../resources/fluent/ic_fluent_arrow_right_16_regular.svg"),
+        Cmd::CopyToTab => {
+            include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
+        }
+        Cmd::MoveToTab => include_str!("../resources/fluent/ic_fluent_folder_open_16_regular.svg"),
         Cmd::CopyFiles => {
             include_str!("../resources/fluent/ic_fluent_clipboard_checkmark_16_regular.svg")
         }

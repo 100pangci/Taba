@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import os
 import json
 import shutil
 from pathlib import Path
@@ -59,8 +60,9 @@ def shoot(name, action=None, button_top=None, row=None):
             '-fill', '#323943', '-draw', cover, app.out / (name + '.png'))
 
 
+root_arg = 'capture_root' if os.getenv('TABA_VIRTUAL_KWIN') == '1' else 'xvfb_root'
 with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, lab.Desktop(
-        sys.argv[1], sys.argv[2], 'x11', xvfb_root=temp) as app:
+        sys.argv[1], sys.argv[2], 'x11', **{root_arg: temp}) as app:
     # Only this synthetic directory and this application's own window exist
     # on the new display. No paths from a user configuration are loaded.
     assert not any(app.out.iterdir())
@@ -91,6 +93,24 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     view(2,*'device','Return')
     app.key('Home','Down','space','Down','space')
     app.frame('marked=2')
+    # A duplicate must keep the exact filtered selection. Its tree is local,
+    # and closing the duplicate must not change the original page.
+    app.key('Alt_L+y')
+    app.frame('tabs=2 active_tab=2 ', 'rows=2 ', kind='layout')
+    app.key('Alt_L+d')
+    app.frame('tree=true', 'Tab(2)@', 'TreeNode(', kind='layout')
+    app.frame('marked=2', 'depth=0')
+    assert app.win.get_geometry().x == app.win.get_geometry().y == 0
+    frame = app.capture('tabs', '1000x660+0+0', private=True)
+    # Exclude all ancestor labels and the address, including the random
+    # component in the private display's home. Keep only the synthetic files.
+    app.run('magick' if shutil.which('magick') else 'convert', frame, '-strip',
+            '-fill', '#e6edf5', '-draw',
+            'rectangle 98,126 799,159 rectangle 0,186 249,260',
+            app.out / '07-tabs.png')
+    app.key('Escape', 'Control_L+w')
+    app.frame('tabs=1 active_tab=1 tree=false', 'rows=2 ', kind='layout')
+    app.frame('marked=2', 'depth=0')
     app.click(265,194,button=3)
     app.frame('Extract@',kind='layout')
     shoot('01-selection')
@@ -153,5 +173,5 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     app.key('Escape')
     app.frame('depth=0','busy=false')
     app.quit()
-    print('Isolated Xvfb GPUI, exact selection, nested write-back and cancel OK')
+    print('Isolated GPUI, tabs, exact selection, nested write-back and cancel OK')
     print('SHA-256',hashlib.sha256(app.exe.read_bytes()).hexdigest())

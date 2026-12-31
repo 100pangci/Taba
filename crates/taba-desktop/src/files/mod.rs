@@ -135,7 +135,7 @@ impl Bridge {
     pub fn fast(&self) -> bool {
         self.hover.is_some() || self.send_pending
     }
-    pub fn drag_start(&mut self, ui: &mut Ui, x: i32, y: i32, event: Pointer) -> bool {
+    pub fn drag_start(&mut self, ui: &mut Ui, x: i32, y: i32, event: Pointer, width: i32) -> bool {
         if event == Pointer::Up && self.send_pending {
             self.send_pending = false;
             ui.cancel_file_drag();
@@ -145,6 +145,9 @@ impl Bridge {
             && !c.right
             && let Target::Row(index) = c.target
             && index > 0
+            // Leave an upward drag inside a tabbed window to the tab strip.
+            // Sideways/outward drags still initiate the native offer.
+            && !(ui.tab_count() > 1 && (0..c.at.1).contains(&y) && (0..width).contains(&x))
             && ((x - c.at.0).abs() >= 7 || (y - c.at.1).abs() >= 7)
         {
             return ui.start_file_drag(index);

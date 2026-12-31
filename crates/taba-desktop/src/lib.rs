@@ -2,6 +2,8 @@ mod dialog;
 mod file_icons;
 mod files;
 mod icons;
+#[cfg(test)]
+mod multi_window_tests;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -27,6 +29,14 @@ struct Desktop {
     title: String,
     startup: Option<std::time::Instant>,
     change: Option<Subscription>,
+    _keys: Option<Subscription>,
+    _window_observers: Vec<Subscription>,
+    _poll: Option<Task<()>>,
+    detaching: bool,
+    #[cfg(test)]
+    routed: Vec<String>,
+    #[cfg(test)]
+    fail_detach: bool,
 }
 impl Desktop {
     fn new(ui: Ui, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -52,26 +62,45 @@ impl Desktop {
             title: String::new(),
             startup: None,
             change: None,
+            _keys: None,
+            _window_observers: Vec::new(),
+            _poll: None,
+            detaching: false,
+            #[cfg(test)]
+            routed: Vec::new(),
+            #[cfg(test)]
+            fail_detach: false,
         };
         view.appearance(window, cx);
-        cx.observe_window_appearance(window, |this, window, cx| {
-            this.appearance(window, cx);
-            cx.notify();
-        })
-        .detach();
+        view._window_observers
+            .push(cx.observe_window_appearance(window, |this, window, cx| {
+                this.appearance(window, cx);
+                cx.notify();
+            }));
         view.ui.poll();
+        view.sync(window, cx);
+        let window_handle = window.window_handle();
         let keys = cx.weak_entity();
-        cx.intercept_keystrokes(move |event, window, cx| {
+        view._keys = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != window_handle {
+                return;
+            }
             if std::env::var_os("TABA_UI_PROBE").is_some() {
                 eprintln!("TABA_UI key");
             }
             let k = &event.keystroke;
-            if k.key == "tab"
+            let plain_tab =
+                k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
+            if plain_tab
                 || k.key == "escape"
                 || k.modifiers.control && matches!(k.key.as_str(), "x" | "c" | "insert")
                 || k.modifiers.shift && k.key == "delete"
             {
                 let _ = keys.update(cx, |view, cx| {
+                    if view.detaching {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if k.modifiers.control && matches!(k.key.as_str(), "x" | "c" | "insert")
                         || k.modifiers.shift && k.key == "delete"
                     {
@@ -85,10 +114,11 @@ impl Desktop {
                         .as_ref()
                         .is_some_and(|(_, _, e)| e.read(cx).is_composing())
                     {
+                        cx.stop_propagation();
                         return;
                     }
                     view.pull(cx);
-                    view.ui.key(
+                    view.route_classic_key(
                         if k.key == "escape" {
                             "escape"
                         } else if k.modifiers.shift {
@@ -99,36 +129,41 @@ impl Desktop {
                         false,
                     );
                     view.sync(window, cx);
+                    if !view.ui.exit {
+                        view.detach_pending(window, cx);
+                    }
                     cx.stop_propagation();
                 });
             }
-        })
-        .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                if this
-                    .edit
-                    .as_ref()
-                    .is_none_or(|(_, _, e)| !e.read(cx).is_composing())
-                {
-                    this.pull(cx);
+        }));
+        view._window_observers
+            .push(cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    if this
+                        .edit
+                        .as_ref()
+                        .is_none_or(|(_, _, e)| !e.read(cx).is_composing())
+                    {
+                        this.pull(cx);
+                    }
+                    this.ui.focus_lost();
+                    this.hover_row = None;
                 }
-                this.ui.focus_lost();
-                this.hover_row = None;
-            }
-            cx.notify();
-        })
-        .detach();
+                cx.notify();
+            }));
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| {
+                if this.detaching {
+                    return false;
+                }
                 this.ui.request_exit();
                 cx.notify();
                 this.ui.exit
             })
             .unwrap_or(true)
         });
-        cx.spawn_in(window, async move |this, cx| {
+        view._poll = Some(cx.spawn_in(window, async move |this, cx| {
             let mut delay = 8;
             loop {
                 cx.background_executor()
@@ -136,6 +171,11 @@ impl Desktop {
                     .await;
                 if this
                     .update_in(cx, |this, window, cx| {
+                        // Keep the source page unchanged until Classic can
+                        // acknowledge the asynchronous window result.
+                        if this.detaching {
+                            return;
+                        }
                         let events = this
                             .files
                             .as_mut()
@@ -155,15 +195,58 @@ impl Desktop {
                         if this.ui.poll() || events {
                             this.sync(window, cx);
                         }
+                        if !this.ui.exit {
+                            this.detach_pending(window, cx);
+                        }
                     })
                     .is_err()
                 {
                     break;
                 }
             }
+        }));
+        view
+    }
+    fn route_classic_key(&mut self, key: &str, repeat: bool) {
+        #[cfg(test)]
+        self.routed.push(key.to_owned());
+        self.ui.key(key, repeat);
+    }
+    fn detach_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detaching {
+            return;
+        }
+        let Some(ui) = self.ui.take_detached() else {
+            return;
+        };
+        self.detaching = true;
+        let opened: Task<Result<(AnyWindowHandle, Entity<Desktop>)>> = {
+            #[cfg(test)]
+            if std::mem::take(&mut self.fail_detach) {
+                drop(ui);
+                Task::ready(Err(std::io::Error::other("test detach failure").into()))
+            } else {
+                open_desktop_window(ui, true, None, cx)
+            }
+            #[cfg(not(test))]
+            {
+                open_desktop_window(ui, true, None, cx)
+            }
+        };
+        let this = cx.weak_entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let success = opened.await.is_ok();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.detaching = false;
+                this.ui.finish_detach(success);
+                this.sync(window, cx);
+                if !this.ui.exit {
+                    this.detach_pending(window, cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
-        view
     }
     fn pull(&mut self, cx: &App) {
         if let Some((serial, i, state)) = &self.edit
@@ -216,7 +299,9 @@ impl Desktop {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance(window, cx);
         if self.ui.exit {
-            window.remove_window();
+            if !self.detaching {
+                window.remove_window();
+            }
             return;
         }
         if let Some(files) = self.files.as_mut() {
@@ -307,24 +392,18 @@ impl Desktop {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = &e.keystroke;
-        let code = key.key.to_ascii_lowercase();
-        // GPUI still dispatches the captured KeyDown after an interceptor
-        // stops the key binding phase. Tab and Escape were handled above.
-        if matches!(code.as_str(), "tab" | "escape") {
+        if self.detaching {
+            cx.stop_propagation();
             return;
         }
-        let m = key.modifiers;
-        let prefix = if m.control {
-            "ctrl-"
-        } else if m.alt {
-            "alt-"
-        } else if m.shift {
-            "shift-"
-        } else {
-            ""
-        };
-        let k = format!("{prefix}{code}");
+        let key = &e.keystroke;
+        let code = key.key.to_ascii_lowercase();
+        let k = classic_chord(key);
+        // GPUI still dispatches the captured KeyDown after an interceptor
+        // stops the key binding phase. Tab and Escape were handled above.
+        if code == "escape" || matches!(k.as_str(), "tab" | "shift-tab") {
+            return;
+        }
         if let Some((_, _, input)) = &self.edit {
             if input.read(cx).is_composing() {
                 return;
@@ -337,8 +416,12 @@ impl Desktop {
             }
             let history = self.ui.dialogs.is_empty()
                 && self.ui.focus == taba_classic::Focus::Address
-                && matches!(k.as_str(), "down" | "alt-down");
+                && matches!(
+                    k.as_str(),
+                    "down" | "up" | "alt-down" | "ctrl-space" | "alt-/"
+                );
             if !history
+                && !is_window_tab_shortcut(&k)
                 && !matches!(
                     k.as_str(),
                     "enter" | "escape" | "tab" | "shift-tab" | "f1" | "f11" | "f12"
@@ -348,8 +431,11 @@ impl Desktop {
             }
         }
         self.pull(cx);
-        self.ui.key(&k, e.is_held);
+        self.route_classic_key(&k, e.is_held);
         self.sync(window, cx);
+        if !self.ui.exit {
+            self.detach_pending(window, cx);
+        }
         cx.stop_propagation();
     }
     fn pointer(
@@ -360,6 +446,9 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.detaching {
+            return;
+        }
         if e != Pointer::Move {
             self.pull(cx);
         }
@@ -367,7 +456,7 @@ impl Desktop {
         if self
             .files
             .as_mut()
-            .is_some_and(|files| files.drag_start(&mut self.ui, x, y, e))
+            .is_some_and(|files| files.drag_start(&mut self.ui, x, y, e, self.scene.w))
         {
             self.sync(window, cx);
             return;
@@ -393,10 +482,66 @@ impl Desktop {
             },
         );
         if self.ui.dirty {
-            self.sync(window, cx)
+            self.sync(window, cx);
+        }
+        if !self.ui.exit {
+            self.detach_pending(window, cx);
         }
     }
 }
+
+fn classic_chord(key: &Keystroke) -> String {
+    let mut chord = String::new();
+    if key.modifiers.control {
+        chord.push_str("ctrl-");
+    }
+    if key.modifiers.alt {
+        chord.push_str("alt-");
+    }
+    if key.modifiers.shift {
+        chord.push_str("shift-");
+    }
+    chord.push_str(&key.key.to_ascii_lowercase());
+    chord
+}
+
+fn is_window_tab_shortcut(chord: &str) -> bool {
+    matches!(
+        chord,
+        "ctrl-tab" | "ctrl-shift-tab" | "ctrl-shift-t" | "ctrl-t" | "ctrl-w" | "ctrl-shift-n"
+    ) || chord
+        .strip_prefix("alt-")
+        .is_some_and(|key| key.len() == 1 && matches!(key.as_bytes()[0], b'1'..=b'9'))
+}
+
+fn open_desktop_window(
+    ui: Ui,
+    focus: bool,
+    startup: Option<std::time::Instant>,
+    cx: &mut App,
+) -> Task<Result<(AnyWindowHandle, Entity<Desktop>)>> {
+    let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
+    gpui_kit::open_window(
+        WindowOptions {
+            focus,
+            #[cfg(target_os = "linux")]
+            app_id: Some("taba".into()),
+            window_bounds: Some(WindowBounds::Windowed(rect)),
+            window_min_size: Some(size(px(540.), px(480.))),
+            ..Default::default()
+        },
+        cx,
+        move |window, cx| {
+            window.set_window_title("Taba");
+            cx.new(|cx| {
+                let mut view = Desktop::new(ui, window, cx);
+                view.startup = startup;
+                view
+            })
+        },
+    )
+}
+
 pub fn run(target: Option<PathBuf>) {
     taba_core::with_archive_cleanup(|| desktop(target))
 }
@@ -410,37 +555,13 @@ fn desktop(target: Option<PathBuf>) {
     let mut ui = Ui::desktop(target, Preferences::load());
     ui.resume_edits();
     gpui_kit::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit()
-                }
-            })
-            .detach();
             let open = move |cx: &mut App| {
-                let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
-                gpui_kit::open_window(
-                    WindowOptions {
-                        focus: !measure,
-                        #[cfg(target_os = "linux")]
-                        app_id: Some("taba".into()),
-                        window_bounds: Some(WindowBounds::Windowed(rect)),
-                        window_min_size: Some(size(px(540.), px(480.))),
-                        ..Default::default()
-                    },
-                    cx,
-                    move |window, cx| {
-                        window.set_window_title("Taba");
-                        cx.new(|cx| {
-                            let mut view = Desktop::new(ui, window, cx);
-                            view.startup = measure.then_some(start);
-                            view
-                        })
-                    },
-                )
-                .detach_and_log_err(cx);
+                open_desktop_window(ui, !measure, measure.then_some(start), cx)
+                    .detach_and_log_err(cx);
                 if !measure {
                     cx.activate(true);
                 }

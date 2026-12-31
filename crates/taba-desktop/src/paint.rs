@@ -151,6 +151,40 @@ impl Desktop {
                 )
                 .into_any_element();
         }
+        if matches!(
+            t.target,
+            Target::Tab(_)
+                | Target::CloseTab(_)
+                | Target::Branch(_)
+                | Target::Completion(_)
+                | Target::Command(Cmd::NewTab | Cmd::NextTab | Cmd::PrevTab | Cmd::Tree)
+        ) && let Some(tip) = self.ui.navigation_tip(&t.target)
+        {
+            let id = SharedString::from(format!("nav-{:?}", t.target));
+            return node
+                .id(id)
+                .cursor_pointer()
+                .when(t.center, |node| node.justify_center())
+                .when(!t.center, |node| node.px(px(5.)))
+                .when(
+                    matches!(t.target, Target::Tab(_) | Target::CloseTab(_)),
+                    |node| node.border_b_1().border_color(rgb(p.divider)),
+                )
+                .hover(|node| node.bg(rgb(if role == Active { p.accent } else { p.hover })))
+                .active(|node| node.bg(rgb(p.pressed)))
+                .when(show_tip, |node| {
+                    node.tooltip(move |w, c| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                    })
+                })
+                .child(div().min_w_0().truncate().child(t.text.clone()))
+                .into_any_element();
+        }
+        if matches!(t.target, Target::TreeNode(_)) {
+            node = node
+                .cursor_pointer()
+                .when(role != Active, |node| node.hover(|s| s.bg(rgb(p.hover))));
+        }
         let icon_button = match t.target {
             Target::Horizontal(n) => Some(if n < 0 { "nav.left" } else { "nav.right" }),
             Target::ScrollBy(n) => Some(if n < 0 {
@@ -495,7 +529,25 @@ impl Render for Desktop {
             let (cached, pending, loaded) = self.file_icons.stats();
             let mut menu = String::new();
             let mut buttons = String::new();
+            let mut navigation = String::new();
             for tile in &self.scene.tiles {
+                if matches!(
+                    tile.target,
+                    Target::Tab(_)
+                        | Target::CloseTab(_)
+                        | Target::Branch(_)
+                        | Target::TreeNode(_)
+                        | Target::Completion(_)
+                        | Target::Row(_)
+                ) {
+                    use std::fmt::Write;
+                    let r = tile.area;
+                    let _ = write!(
+                        navigation,
+                        "{:?}@{},{},{},{}|",
+                        tile.target, r.x, r.y, r.w, r.h
+                    );
+                }
                 if let Target::Button(button) = tile.target {
                     use std::fmt::Write;
                     let rect = tile.area;
@@ -521,12 +573,15 @@ impl Render for Desktop {
             }
             // Use only stable identifiers and counts. Never log text, paths or input.
             eprintln!(
-                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} system={} buttons={buttons} entries={menu}",
+                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} system={} buttons={buttons} entries={menu} tabs={} active_tab={} tree={} targets={navigation}",
                 window.scale_factor(),
                 self.ui.browser.count(),
                 self.ui.browser.pos.cursor,
                 self.ui.browser.pos.top,
-                self.file_icons.system_revision()
+                self.file_icons.system_revision(),
+                self.ui.tab_count(),
+                self.ui.tab_id(),
+                self.scene.list.x > 0
             );
         }
         if !self.ui.is_loading()
