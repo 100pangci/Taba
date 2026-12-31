@@ -427,3 +427,18 @@ taba batch extract 游戏.zip 驱动.zip --dest 输出 --layout smart --dry-run 
 确认后移除 `--plan` 或 `--dry-run`。CLI 每次调用都会重新读取来源，跨进程需要固定落点时为每包显式指定 `--target`。密文目录不能在多包预览中公开，先解锁后在单包前台操作。嵌套、加密文件名和特殊容器策略也请使用前台智能提取。严格模式和显式的重名、跳过链接策略仍按原规则区分，跳过链接是部分成功。
 
 冲突对话框同时列出来源、目标、大小、时间。可以逐项或对本次的同类冲突应用选择。脚本 `--on-conflict newer` 只有来源严格较新才覆盖普通文件。目标较新、时间相同或未知以及类型不同时跳过并报告。全局设置不能默认覆盖。
+
+### 压缩与提取复验
+
+使用 Python 3.12 以上版本，在仓库根目录对解包后的程序运行以下测试。压缩参数的独立读回需要系统 7z。Linux 交互用例需要仓库桌面验证环境和 pyte。脚本只使用合成输入，另有 RAR 测试使用独立安装的 RAR。
+
+```sh
+python3 -I scripts/verify_compression.py "$exe"
+python3 -I scripts/verify_smart_update.py "$exe"
+python3 -I scripts/verify_smart_worker.py "$exe"
+python3 -I scripts/verify_packing_ui.py "$exe" "$out" tui
+python3 -I scripts/verify_packing_ui.py "$exe" "$out" x11
+python3 -I scripts/verify_packing_ui.py "$exe" "$out" wayland
+```
+
+前两项也可用于 Windows 便携包。后台脚本限 Linux，检查任务号复用、相同目标、加密目录拒绝、换源、冲突和进程退出。X11、Wayland 在私有 KWin 中运行。桌面和终端按成品内容、操作前后清单和设置文件逐项核对。正式使用时先在可恢复的副本上试用同步与删源。

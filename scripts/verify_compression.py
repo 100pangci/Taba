@@ -168,6 +168,26 @@ def system_7z_test(tool, root, env, timeout, archive):
     require(process.returncode == 0, "system 7z test failed")
 
 
+def check_coder_properties(tool, root, env, timeout, output, method, solid):
+    # An independent decoder inspects the encoded streams. ZIP/7z writers
+    # can accept requests without applying every coder property.
+    listing = subprocess.run(
+        [tool, "l", "-slt", str(output)],
+        cwd=root, env=env, input=b"", capture_output=True, timeout=timeout,
+    )
+    require(listing.returncode == 0, "system 7z could not list the output")
+    rows = listing.stdout.decode("utf-8", errors="replace").splitlines()
+    methods = [v.removeprefix("Method = ").casefold() for v in rows if v.startswith("Method = ")]
+    require(methods and methods[0].split()[0] == method.casefold(),
+            f"unexpected coder or dictionary for {output.name}")
+    if solid:
+        require("Solid = +" in rows and "Blocks = 1" in rows and rows.count("Block = 0") == 2,
+                "the two files did not share one solid block")
+    elif output.suffix == ".7z":
+        require("Solid = -" in rows and "Blocks = 2" in rows,
+                "solid compression was not disabled")
+
+
 def run_case(label, action, failures):
     try:
         action()
@@ -222,8 +242,8 @@ def main():
         volume_source.write_bytes(volume_payload)
         solid_inputs = root / "solid-inputs"
         solid_inputs.mkdir()
-        (solid_inputs / "alpha.bin").write_bytes(payload)
-        (solid_inputs / "beta.bin").write_bytes(payload[::-1])
+        (solid_inputs / "alpha.bin").write_bytes(payload * 5)
+        (solid_inputs / "beta.bin").write_bytes(payload[::-1] * 5)
 
         for algorithm in ZIP_ALGORITHMS:
             def verify_zip(algorithm=algorithm):
@@ -270,6 +290,11 @@ def main():
                 check_method(data, algorithm)
                 require(output.is_file(), "7z archive was not created")
                 system_7z_test(seven_zip, root, env, args.timeout, output)
+                # Each input is larger than the explicit 1 MiB dictionary,
+                # preventing the SDK from shrinking it to a smaller input.
+                suffix = ":20" if algorithm in {"lzma", "lzma2"} else ""
+                check_coder_properties(seven_zip, root, env, args.timeout, output,
+                                       METHOD_NAMES[algorithm] + suffix, True)
 
             run_case(
                 f"7z {algorithm}, threads, solid, test-after, system readback",
@@ -303,7 +328,20 @@ def main():
                 failures,
             )
 
+        def verify_non_solid():
+            output = root / "independent-blocks.7z"
+            expect_success(
+                executable, root, env, args.timeout, "create",
+                create_args(output, [solid_inputs], ["--algorithm", "lzma2",
+                                                     "--dict-size", "1MiB", "--test-after"]),
+            )
+            system_7z_test(seven_zip, root, env, args.timeout, output)
+            check_coder_properties(seven_zip, root, env, args.timeout, output, "LZMA2:20", False)
+
+        run_case("7z independent blocks by default", verify_non_solid, failures)
+
         def verify_xz_dictionary():
+            xz_input = solid_inputs / "alpha.bin"
             output = root / "dictionary.tar.xz"
             expect_success(
                 executable,
@@ -313,12 +351,13 @@ def main():
                 "create",
                 create_args(
                     output,
-                    [source],
+                    [xz_input],
                     ["--dict-size", "1MiB", "--test-after"],
                 ),
             )
-            check_payload(read_tar(output), source.name, payload)
+            check_payload(read_tar(output), xz_input.name, payload * 5)
             system_7z_test(seven_zip, root, env, args.timeout, output)
+            check_coder_properties(seven_zip, root, env, args.timeout, output, "LZMA2:20", False)
 
         run_case("TAR.XZ dictionary size and independent readback", verify_xz_dictionary, failures)
 
