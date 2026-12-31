@@ -5,7 +5,7 @@ import shutil
 import subprocess as sp
 from pathlib import Path
 import sys
-import tempfile
+import runpy
 import zipfile
 import time, random, secrets, re
 
@@ -19,7 +19,8 @@ ui.mode=sys.argv[3]
 mouse=ui.mode=='mouse'
 assert ui.mode in ('mouse','keyboard')
 start=time.monotonic()
-with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
+workspace = runpy.run_path(str(Path(__file__).with_name("verify_smart_worker.py")))["isolated_ui_workspace"]
+with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
     root=Path(tmp);cwd=root/'work';cwd.mkdir();(root/'run').mkdir()
     roots_rar=len(sys.argv)>4 and sys.argv[4]=='79'
     advanced_rar=len(sys.argv)>4 and sys.argv[4]=='76'
@@ -65,18 +66,14 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
         cfg.write_text(json.dumps(dict(language='zh-CN',terminal_theme='light')))
     secret=secrets.token_hex(12)
     if scenario == '301':
-        import runpy
         routes30=runpy.run_path(str(Path(__file__).with_name('routes30.py')))
         routes30['prepare'](cwd)
     elif scenario in ('recovery-multiple','salvage'):
-        import runpy
         multi=scenario=='recovery-multiple'
         entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](cwd,ui.output,multi)
     elif scenario=='recovery':
-        import runpy
         verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](cwd, ui.output)
     elif scenario=='202':
-        import runpy
         verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](cwd, ui.output)
     elif scenario=='102':
         cfg=root/'cfg/taba/settings.json'
@@ -88,7 +85,6 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
         (cwd/'inside'/'other.txt').write_bytes(b'other')
         (cwd/'outside.txt').write_bytes(b'outside')
     elif scenario=='131':
-        import runpy
         front=runpy.run_path(str(Path(__file__).with_name('foreground26.py')))['Foreground'](cwd,ui.output)
     elif scenario in ('77','78'):
         import random
@@ -240,7 +236,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 else:a.key('f2')
                 a.wait_for('payload.zip');a.capture('create')
                 if mouse:a.click_text('后台提交');a.click_button('确定')
-                else:a.key(*['tab']*7,'space','tab','enter')
+                else:a.key(*['tab']*7,'space',*['tab']*4,'enter')
             else:
                 a.wait_for('second.zip')
                 if mouse:a.click_mark('first.zip');a.click_mark('second.zip');a.click_button('解压到')
@@ -261,8 +257,8 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                 a.key('f12','f12');a.wait_for('后台任务 · F8')
                 assert observe_job()==(job,['running'])
             if scenario=='141':
-                if mouse:a.click_button('暂停')
-                else:a.key('tab','tab','enter')
+                if mouse:a.click_button('任务管理操作');a.click_button('暂停')
+                else:a.key('space')
                 verify_pause(job);a.wait_for('已暂停');a.capture('paused',job)
             if mouse:a.click_button('关闭')
             else:a.key('esc')
@@ -276,8 +272,8 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                     a.wait_for('[1] 已暂停')
                     assert a.capture('reconnected',job).count('已暂停') == 2
                 finally:
-                    if mouse:a.click_button('继续')
-                    else:a.key('down','tab','tab','enter')
+                    if mouse:a.click_button('任务管理操作');a.click_button('继续')
+                    else:a.key('space')
                 a.capture('resumed',job)
             verify_background(job)
             a.wait_for('已完成');a.capture('completed',job)
@@ -476,7 +472,7 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             else:a.key('down','space','f6')
             a.wait_for('目的地');a.capture('extract')
             if mouse:a.click_text('后台提交');a.click_button('确定')
-            else:a.key(*['tab']*4,'space','tab','enter')
+            else:a.key(*['tab']*4,'space','tab','tab','enter')
             first=observe('conflict',1);a.wait_for('等待处理冲突');a.capture('pending',first['job_id'])
             if mouse:a.click_button('关闭')
             else:a.key('esc')
@@ -484,17 +480,21 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             if mouse:a.click_text('任务 F8')
             else:a.key('f8')
             a.wait_for(first['job_id']);a.capture('reconnected','等待处理冲突')
-            if mouse:a.click_text('[1] 等待处理冲突');a.wait_for('后台任务详情');a.click_button('关闭');a.click_text('[取消…')
-            else:a.key('down',*['tab']*3,'enter')
+            if mouse:
+                a.click_text('[1] 等待处理冲突');a.wait_for('后台任务详情');a.click_button('关闭')
+                a.click_button('任务管理操作');a.click_button('取消')
+            else:a.key('down','c')
             assert observe('cancelled',1)['job_id']==first['job_id'];a.wait_for('已取消');a.capture('cancelled')
-            if mouse:a.click_button('重试')
-            else:a.key('tab','enter')
+            if mouse:a.click_button('任务管理操作');a.click_button('重试')
+            else:a.key('t')
             retry=observe('conflict',2);assert retry['parent']==first['job_id'];a.wait_for(retry['job_id']);a.wait_for('[1] 等待处理冲突');a.capture('retried','第 2 次')
-            if mouse:a.click_text('[1] 等待处理冲突');a.wait_for('后台任务详情');a.click_button('关闭');a.click_button('冲突')
-            else:a.key('home','down',*['tab']*6,'enter')
+            if mouse:
+                a.click_text('[1] 等待处理冲突');a.wait_for('后台任务详情');a.click_button('关闭')
+                a.click_button('任务管理操作');a.click_button('冲突')
+            else:a.key('home','down','v')
             a.wait_for('后台任务冲突');a.capture('resolve')
             if mouse:a.click_button('自动改名')
-            else:a.key('tab','tab','enter')
+            else:a.key('tab','tab','tab','enter')
             completed=observe('completed',2);assert completed['job_id']==retry['job_id'];identity=verify_delivery();a.wait_for('已完成');a.capture('delivered')
             if mouse:a.click_text(retry['job_id'])
             else:a.key('home','enter')
@@ -744,11 +744,15 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
                         transitions.append(statuses);return
                     time.sleep(.05)
                 raise RuntimeError('混合状态不符',statuses)
-            if mouse:a.click_text('[2] 等待密码');a.wait_for('后台任务详情');a.capture('child');a.click_button('关闭');a.click_text('[取消…')
-            else:a.key('down','down',*['tab']*3,'enter')
+            if mouse:
+                a.click_text('[2] 等待密码');a.wait_for('后台任务详情');a.capture('child');a.click_button('关闭')
+                a.click_button('任务管理操作');a.click_button('取消')
+            else:a.key('down','down','c')
             verify_mixed(['failed','cancelled','completed','password','failed']);a.wait_for('已取消');a.capture('cancelled')
-            if mouse:a.click_text('[4] 等待密码');a.wait_for('后台任务详情');a.capture('child-password');a.click_button('关闭');a.click_button('密码')
-            else:a.key('esc','f8','home',*['down']*4,*['tab']*5,'enter')
+            if mouse:
+                a.click_text('[4] 等待密码');a.wait_for('后台任务详情');a.capture('child-password');a.click_button('关闭')
+                a.click_button('任务管理操作');a.click_button('密码')
+            else:a.key('home',*['down']*4,'p')
             a.wait_for('后台任务密码');a.capture('password')
             if mouse:a.click(55,a.find('临时显示密码')[1]-1)
             a.paste(secret)
@@ -759,8 +763,10 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             with zipfile.ZipFile(root/'repair.zip','w') as repaired:repaired.writestr('fixed.txt',b'repaired')
             (root/'repair.zip').replace(cwd/'bad.zip');(root/parts[1].name).rename(parts[1])
             a.capture('answered')
-            if mouse:a.click_button('关闭');a.click_text('任务 F8');a.wait_for('后台任务 · F8');a.click_button('重试')
-            else:a.key('esc','f8','home',*['tab']*4,'enter')
+            if mouse:
+                a.click_button('关闭');a.click_text('任务 F8');a.wait_for('后台任务 · F8')
+                a.click_button('任务管理操作');a.click_button('重试')
+            else:a.key('esc','f8','home','t')
             a.wait_for('确认重试已变化的任务');a.capture('confirm')
             if any(json.loads(f.read_bytes())['attempt']==2 for f in jobs.glob('*.json')):raise RuntimeError('未经确认即重试')
             if mouse:a.click_button('确认重试')
@@ -803,8 +809,9 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             if '第 1 次' not in screen:raise RuntimeError('尝试号变化')
             if scenario=='15':
                 if mouse:
-                    a.click_text('[1] 等待密码');a.wait_for('后台任务详情');a.capture('details','子项 #1');a.click_button('关闭');a.click_button('密码')
-                else:a.key('down','enter');a.wait_for('后台任务详情');a.capture('details','子项 #1');a.key('esc',*['tab']*5,'enter')
+                    a.click_text('[1] 等待密码');a.wait_for('后台任务详情');a.capture('details','子项 #1');a.click_button('关闭')
+                    a.click_button('任务管理操作');a.click_button('密码')
+                else:a.key('down','enter');a.wait_for('后台任务详情');a.capture('details','子项 #1');a.key('esc','p')
                 a.wait_for('后台任务密码')
                 if mouse:a.click(55,a.find('临时显示密码')[1]-1)
                 a.paste(secret)
@@ -873,7 +880,6 @@ with tempfile.TemporaryDirectory(prefix='engine-ui-') as tmp:
             if mouse:a.click_button('确定')
             else:a.key('enter')
             a.wait_for('添加 · 完成',timeout=30);a.capture('result')
-            import runpy
             verify=runpy.run_path(str(Path(__file__).with_name('rar_readback26.py')))['verify']
             parts=verify(cwd,root/'readback',payload,secret,scenario=='78')
             if mouse:a.click_button('关闭')

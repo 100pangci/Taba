@@ -251,6 +251,16 @@ class Terminal:
             return
         raise AssertionError(f'未找到按钮 {label!r}\n{self.text_screen()}')
 
+    def key_button(self, label):
+        # Confirm the actual focus before pressing Enter. A newly inserted
+        # checkbox must not silently change the request made by this route.
+        for _ in range(40):
+            if f'<{label}>' in self.text_screen():
+                self.key('enter')
+                return
+            self.key('tab')
+        raise AssertionError(f'键盘无法聚焦按钮 {label!r}')
+
     def click_field(self, label, dx=30):
         y = self.find(label, last=True)[1]
         self.click(dx, y)
@@ -1217,7 +1227,10 @@ def tui_scenario(route, n):
                     a.paste(secret)
                     a.key('tab', 'tab', 'space')
                     a.capture('advanced', '1 MiB')
-                    a.key('tab', 'tab', 'enter', 'enter')
+                    a.key_button('确定')
+                    a.wait_for('压缩预设')
+                    assert any('[ ]' in line and '删除源文件' in line for line in a.text_screen().splitlines())
+                    a.key_button('确定')
                 a.wait_for('任务进度', timeout=15)
                 if mouse:
                     a.click_button('暂停')

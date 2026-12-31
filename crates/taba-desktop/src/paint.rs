@@ -607,6 +607,10 @@ impl Render for Desktop {
                         | Target::TreeNode(_)
                         | Target::Completion(_)
                         | Target::Row(_)
+                        | Target::Command(_)
+                        | Target::Mark(_)
+                        | Target::Item(_)
+                        | Target::FieldPage(_)
                         | Target::EditMark(_)
                         | Target::EditColumn(_)
                 ) {
@@ -616,6 +620,18 @@ impl Render for Desktop {
                         navigation,
                         "{:?}@{},{},{},{}|",
                         tile.target, r.x, r.y, r.w, r.h
+                    );
+                }
+                if let Target::Field(index) = tile.target
+                    && let Some(field) = self.ui.dialogs.last().and_then(|d| d.fields.get(index))
+                {
+                    use std::fmt::Write;
+                    let r = tile.area;
+                    // Field IDs are static identifiers. Never inspect the value.
+                    let _ = write!(
+                        navigation,
+                        "Field({})@{},{},{},{}|",
+                        field.id, r.x, r.y, r.w, r.h
                     );
                 }
                 if let Target::Button(button) = tile.target {

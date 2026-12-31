@@ -154,3 +154,7 @@ Wayland 接收端提供的管道容量会随系统负载改变。Taba 在发送�
 用 `python3 -I scripts/verify_viewer.py 程序` 对每个包执行 JSON、嵌套编码、图片元数据和摘要验证。实际交互回归需要 pyte、python-xlib 和 Pillow，仅供测试。运行 `python -I scripts/verify_viewer_pty.py 程序 输出目录` 或 `python -I scripts/verify_viewer_gui.py 程序 输出目录 x11`。后一条也支持 `wayland`，会启动私有 KWin 会话。测试使用合成图片，检查渲染方向和颜色、重新保存后的清理范围、源包与暂存目录。
 
 隔离 X11 环境还可以运行 `bash scripts/isolated-kde.sh python -I scripts/verify_kwrite_replace.py 程序 输出目录 x11`。该脚本依赖项目的私有 1800 × 1050 显示及 KDE 文件对话框布局。先检查普通保存和另存覆盖的文件身份，再从原生文件选择器改名保留旧件并按原名另存。它分开报告覆盖时是否改变 inode 和新建文件被识别后的写回结果。改名后另存包含文件名短暂不存在的窗口，不能作为原子替换的证据。原子替换另用真实 Vim 的替换保存和文件系统故障测试验证。
+
+### 复验后台任务
+
+在仓库根目录用隔离的测试环境运行 `python -I scripts/verify_task_ui.py 程序 输出目录 tui`。将最后一个参数换成 `x11` 或 `wayland` 可用完整包在独立的虚拟 KDE 桌面同时连接 GUI、PTY 和命令行。每次使用新的输出目录。脚本核对断线前后的任务号、取消后的原件、冲突改名的实际内容以及失败清单的覆盖保护。F8 面板用 M 切换历史和管理操作，Esc 逐层关闭。电源相关回归只使用模拟接口。
