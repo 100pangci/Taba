@@ -5,6 +5,7 @@ mod query;
 pub use completion::{
     ADDRESS_COMPLETION_LIMIT, TREE_CHILDREN_LIMIT, complete_address, tree_children,
 };
+pub use query::NameFilter;
 use query::{QueryMatcher, prefix_upper_bound, range_min, sort_index};
 use serde::{Deserialize, Serialize};
 use std::{

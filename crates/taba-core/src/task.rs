@@ -111,6 +111,7 @@ struct State {
     answer: Option<(Conflict, bool)>,
     pause_at: Option<(&'static str, u64)>,
     cancel_flag: Option<&'static AtomicBool>,
+    stop_after_commit: bool,
 }
 impl State {
     fn change(&mut self, next: Phase) {
@@ -170,6 +171,7 @@ impl Default for Control {
                 answer: None,
                 pause_at: None,
                 cancel_flag: None,
+                stop_after_commit: false,
             }),
             Condvar::new(),
         )))
@@ -230,7 +232,9 @@ impl Control {
     }
     pub fn cancel(&self) {
         let mut s = self.lock();
-        if s.p.phase != Phase::Commit && !s.p.phase.terminal() {
+        if s.p.phase == Phase::Commit {
+            s.stop_after_commit = true;
+        } else if !s.p.phase.terminal() {
             s.change(Phase::Cancelling);
             s.p.collision = None;
             self.0.1.notify_all()
@@ -351,6 +355,22 @@ impl Control {
         let mut s = self.checkpoint()?;
         s.change(Phase::Commit);
         Ok(())
+    }
+    /// Publication itself is atomic from the user's point of view. A
+    /// cancellation during it still revokes permission for subsequent work.
+    pub fn after_publication(&self) -> Result<()> {
+        {
+            let mut s = self.lock();
+            if s.p.phase == Phase::Commit {
+                let stop = s.stop_after_commit;
+                s.change(if stop {
+                    Phase::Cancelling
+                } else {
+                    Phase::Running
+                });
+            }
+        }
+        self.check()
     }
     pub fn ask(&self, collision: Collision) -> Result<(Conflict, bool)> {
         let mut s = self.checkpoint()?;
