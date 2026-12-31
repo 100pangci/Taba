@@ -398,7 +398,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                                 "method",
                                 "advanced",
                                 "preset",
-                                #[cfg(target_os = "linux")]
+                                #[cfg(any(windows, target_os = "linux"))]
                                 "background",
                                 "delete_sources",
                                 "import_preset",
@@ -443,13 +443,13 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "browse",
                             "scope",
                             "conflict",
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(windows, target_os = "linux"))]
                             "background",
                             "smart",
                         ],
                     ),
                     Test | Preview => {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if cmd == Test {
                             fields(&ui, &["background"]);
                             if mouse {
@@ -1298,7 +1298,7 @@ fn cancelling_protected_open_recovers_parent_and_preserves_the_prior_view() {
         assert_eq!(extract.snapshot().phase, Phase::Cancelled);
         assert!(!ui.exit);
         ui.execute(Cmd::Test);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         ui.press(Button::Ok);
         let cancelled = wait_password(&mut ui, true);
         ui.request_exit();
@@ -1348,7 +1348,33 @@ fn task_details_expose_complete_paths_while_commit_disables_unsafe_controls() {
             control.clone(),
             None,
         );
+        // Capture deterministic counters after the deliberately invalid create
+        // has finished, before polling its result and leaving the commit dialog.
+        let sent = Instant::now();
+        while !ui
+            .job
+            .as_ref()
+            .unwrap()
+            .thread
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            assert!(sent.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+        control
+            .sample(|p| {
+                p.item_bytes = Some(9216);
+                p.item_total = None;
+                p.compression_ratio = Some(37.5);
+            })
+            .unwrap();
         let current = frame(&mut ui);
+        let status = ui.progress_lines().join("\n");
+        assert!(status.contains("37.5%"), "{status}");
+        assert!(status.contains("总量未知") && status.contains(&size(9216)));
+        assert!(status.contains(ui.language().text("queue.pause_blocked")));
         assert!(
             !current
                 .tiles
@@ -1815,7 +1841,7 @@ fn task_history_scrolls_to_the_same_entry_and_retains_full_details() {
         let mut ui = x64(root.path(), terminal);
         for _ in 0..22 {
             ui.key("f7", false);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             ui.press(Button::Ok);
             settle(&mut ui);
             ui.key("enter", false);
@@ -2447,7 +2473,7 @@ fn batch_layouts_match_the_core_queue_names() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn preset_round_trip_and_temporary_edits() {
     let temp = sandbox();
@@ -2986,6 +3012,60 @@ fn stress_randomized_delete_cancel_keeps_the_archive_consistent() {
 }
 
 #[test]
+fn task_answers_distinguish_the_job_from_a_stale_or_live_child_request() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        for (state, key, stale) in [
+            ("password", "p", "queue.password_stale"),
+            ("conflict", "v", "queue.conflict_stale"),
+        ] {
+            let mut ui = run(temp.path(), terminal);
+            ui.queue_manager_open = true;
+            ui.push(Dialog::named(
+                Sheet::Tasks,
+                "queue.manager",
+                &[Button::Details, Button::Ok],
+            ));
+            ui.queue_jobs.push(queue_ui::QueueJob {
+                job_id: "a".repeat(32),
+                status: state.into(),
+                request_id: Some("job-token".into()),
+                children: vec![queue_ui::QueueChild {
+                    id: "1".into(),
+                    source: "driver.zip".into(),
+                    status: state.into(),
+                    request_id: Some("child-token".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            ui.queue_sync_dialog();
+            keys(&mut ui, key);
+            assert_eq!(ui.dialogs.len(), 1);
+            assert_eq!(ui.message, "请先选择等待答复的子项");
+            assert!(ui.queue_selected().unwrap().child_id.is_none());
+            keys(&mut ui, "down");
+            ui.queue_jobs[0].children[0].request_id = None;
+            ui.queue_sync_dialog();
+            keys(&mut ui, key);
+            assert_eq!(ui.dialogs.len(), 1);
+            assert_eq!(ui.message, ui.language().text(stale));
+            ui.queue_jobs[0].children[0].request_id = Some("renewed".into());
+            ui.queue_sync_dialog();
+            keys(&mut ui, key);
+            assert_eq!(ui.dialogs.len(), 2);
+            match &ui.dialogs[1].sheet {
+                Sheet::QueuePassword { request, .. } if key == "p" => {
+                    assert_eq!(request, "renewed")
+                }
+                Sheet::QueueResolve { request, .. } if key == "v" => assert_eq!(request, "renewed"),
+                _ => panic!("wrong prompt for {state}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn queue_pause_applies_to_active_rows_and_survives_translating_details() {
     let temp = sandbox();
     for terminal in [true, false] {
@@ -3045,6 +3125,140 @@ fn queue_pause_applies_to_active_rows_and_survives_translating_details() {
             );
         }
         assert_eq!(ui.queue_jobs[0].children[0].status, "running");
+    }
+}
+
+#[test]
+fn task_commands_keep_the_selected_identity_when_countdown_and_sort_order_change() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        ui.queue_manager_open = true;
+        ui.push(Dialog::named(
+            Sheet::Tasks,
+            "queue.manager",
+            &[Button::Refresh, Button::Details, Button::Ok],
+        ));
+        for (index, status) in ["completed", "failed"].into_iter().enumerate() {
+            ui.queue_jobs.push(queue_ui::QueueJob {
+                job_id: format!("job-{index}"),
+                created: index as u64,
+                status: status.into(),
+                children: vec![queue_ui::QueueChild {
+                    id: "1".into(),
+                    source: PathBuf::from(format!("sample-{index}.zip")),
+                    status: status.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        ui.queue_sync_dialog();
+        keys(&mut ui, "down");
+        let chosen = ui.queue_selected().unwrap();
+        assert_eq!(chosen.job_id, "job-1");
+        assert_eq!(chosen.child_id.as_deref(), Some("1"));
+        ui.queue_completion = Some(queue_ui::QueueCompletion {
+            job_id: "job-0".into(),
+            action: "notify".into(),
+            state: "countdown".into(),
+            seconds: 60,
+            remaining: Some(42),
+        });
+        ui.queue_sync_dialog();
+        keys(&mut ui, "s");
+        let after_sort = ui.queue_selected().unwrap();
+        assert_eq!(after_sort.job_id, chosen.job_id);
+        assert_eq!(after_sort.child_id, chosen.child_id);
+        keys(&mut ui, "a");
+        let buttons = &ui.dialogs.last().unwrap().buttons;
+        assert!(buttons.contains(&Button::Later));
+        assert!(!buttons.contains(&Button::Retry));
+        assert!(ui.dialogs.last().unwrap().lines.join(" ").contains("42"));
+        ui.queue_completion.as_mut().unwrap().remaining = Some(31);
+        ui.queue_sync_dialog();
+        let view = ui.dialogs.last().unwrap();
+        assert!(view.lines.join(" ").contains("31"));
+        assert_eq!(view.button(), Some(Button::Details));
+        ui.queue_completion.as_mut().unwrap().state = "cancelled".into();
+        ui.queue_sync_dialog();
+        assert!(!ui.dialogs.last().unwrap().buttons.contains(&Button::Later));
+        ui.press(Button::Details);
+        let dialog = ui.dialogs.last().unwrap();
+        assert!(dialog.lines.join(" ").contains("sample-1.zip"));
+        assert!(!dialog.lines.join(" ").contains("sample-0.zip"));
+        ui.press(Button::Ok);
+        keys(&mut ui, "home up");
+        assert_eq!(ui.queue_selected().unwrap().job_id, "job-0");
+        keys(&mut ui, "end down");
+        assert_eq!(ui.queue_selected().unwrap().job_id, "job-1");
+        ui.queue_completion = None;
+        ui.queue_sync_dialog();
+        assert_eq!(ui.queue_selected().unwrap().child_id.as_deref(), Some("1"));
+        keys(&mut ui, "a escape");
+        assert!(ui.queue_manager_open);
+        assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Tasks));
+        keys(&mut ui, "escape");
+        assert!(ui.dialogs.is_empty());
+        assert!(!ui.queue_manager_open);
+        keys(&mut ui, "m");
+        assert_eq!(ui.menu, Some(Menu::Main(0)));
+    }
+}
+
+#[test]
+fn task_recovery_keeps_manual_review_paths_in_the_child_details() {
+    let temp = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(temp.path(), terminal);
+        let mut reply = serde_json::json!({
+            "parallelism": 2,
+            "jobs": [{
+                "job_id": "restored",
+                "status": "partial",
+                "restored": true,
+                "children": [{
+                    "id": 1, "status": "partial", "source": "sample.zip",
+                    "result": {"completed": 1, "skipped": 1},
+                    "verification": {"confirmed": 7, "unresolved": 13, "incomplete": true},
+                    "review": ["manual/one.txt", "manual/two.txt"]
+                }]
+            }]
+        });
+        ui.queue_jobs = queue_ui::QueueDashboard::from_json(&reply).unwrap().jobs;
+        ui.queue_manager_open = true;
+        ui.push(Dialog::new(
+            Sheet::Tasks,
+            "后台任务",
+            &[Button::Refresh, Button::Details, Button::Ok],
+        ));
+        ui.queue_sync_dialog();
+        ui.dialogs.last_mut().unwrap().focus_button(Button::Details);
+        keys(&mut ui, "down enter");
+        let view = ui.dialogs.last().unwrap();
+        assert!(
+            view.lines
+                .iter()
+                .any(|line| line.contains("manual/one.txt"))
+        );
+        assert!(
+            view.lines
+                .iter()
+                .any(|line| line.contains("manual/two.txt"))
+        );
+        assert!(!view.buttons.contains(&Button::Retry));
+        assert!(
+            view.lines
+                .iter()
+                .any(|line| line.contains("7") && line.contains("13"))
+        );
+        assert!(
+            view.messages
+                .iter()
+                .any(|(_, m)| m.key() == "queue.damaged_log")
+        );
+        reply["jobs"][0]["children"][0]["review"][1] = serde_json::json!(1);
+        assert!(queue_ui::QueueDashboard::from_json(&reply).is_err());
     }
 }
 

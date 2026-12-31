@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import pty
 import random
+import runpy
 import re
 import secrets
 import select
@@ -251,6 +252,16 @@ class Terminal:
             return
         raise AssertionError(f'未找到按钮 {label!r}\n{self.text_screen()}')
 
+    def key_button(self, label):
+        # Confirm the actual focus before pressing Enter. A newly inserted
+        # checkbox must not silently change the request made by this route.
+        for _ in range(40):
+            if f'<{label}>' in self.text_screen():
+                self.key('enter')
+                return
+            self.key('tab')
+        raise AssertionError(f'键盘无法聚焦按钮 {label!r}')
+
     def click_field(self, label, dx=30):
         y = self.find(label, last=True)[1]
         self.click(dx, y)
@@ -356,7 +367,7 @@ def base_env(root):
     env = {**os.environ, 'HOME': str(root), 'XDG_CONFIG_HOME': str(root / 'cfg'),
            'XDG_STATE_HOME': str(root / 'state'), 'XDG_RUNTIME_DIR': str(root / 'run'),
            'TERM': 'xterm-256color', 'LANG': 'C.UTF-8', 'LC_MESSAGES': 'zh_CN.UTF-8'}
-    for k in ['DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL']:
+    for k in ['DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DBUS_SESSION_BUS_ADDRESS', 'LC_ALL']:
         env.pop(k, None)
     return env
 
@@ -367,7 +378,8 @@ def run_legacy():
     def jobs():
         return json.loads(sp.check_output([exe, 'jobs', 'list', '--json'], env=env, cwd=root))['data']
 
-    with tempfile.TemporaryDirectory(prefix='taba-pty-') as tmp:
+    workspace = runpy.run_path(str(Path(__file__).with_name('verify_smart_worker.py')))['isolated_ui_workspace']
+    with workspace(exe, 'taba-pty-', 'run') as tmp:
         root = Path(tmp)
         env = base_env(root)
         (root / 'run').mkdir()
@@ -391,15 +403,39 @@ def run_legacy():
                 a.capture('add', 'work.rar')
                 a.key('tab', 'tab', 'enter')
                 a.capture('advanced', '分卷大小')
+                a.key('tab')
+                assert '› 分卷大小' in a.read()
                 a.key('right', 'tab', 'tab', 'tab')
                 assert '› 设置密码' in a.read()
                 a.key(secret, 'tab')
                 assert '› 确认密码' in a.read()
                 a.key(secret, 'tab', 'tab', 'space', 'tab', 'space', 'tab', b'3')
                 a.capture('options', '10 MiB')
-                a.key('enter', '\x1b[Z', 'space')
+                a.key('enter')
+                a.wait_for('后台提交')
+                for _ in range(20):
+                    if '› 压缩预设' in a.text_screen():
+                        break
+                    a.key('tab')
+                else:
+                    raise AssertionError('Keyboard cannot focus background submission')
+                a.key('tab')
+                def check_style(label):
+                    x, y, _ = a.find(label)
+                    cell = a.screen.buffer[y - 1][x - 1]
+                    return cell.fg, cell.bg, cell.reverse, cell.bold
+                assert check_style('后台提交') != check_style('删除源文件')
+                a.key('space')
                 a.capture('confirm', '后台提交')
-                a.key('tab', 'enter')
+                assert any('[x]' in line and '后台提交' in line for line in a.text_screen().splitlines())
+                assert any('[ ]' in line and '删除源文件' in line for line in a.text_screen().splitlines())
+                for _ in range(15):
+                    if '<确定>' in a.text_screen():
+                        break
+                    a.key('tab')
+                else:
+                    raise AssertionError('Keyboard cannot reach create confirmation')
+                a.key('enter')
                 a.capture('submitted', '任务')
                 for _ in range(30):
                     rows = jobs()
@@ -473,6 +509,12 @@ def run_legacy():
                 b.close()
             result = json.loads(sp.check_output([exe, 'jobs', 'wait', job, '--timeout', '90', '--json'], env=env, cwd=root))['data']
             assert result['status'] == 'completed' and result['attempt'] == 1
+            observed = row['children'][0]
+            assert observed['stage_id'] == 'stage.rar' and observed['item'] == 'work.rar', (
+                observed['stage_id'], observed['item'])
+            counts['rar_progress'] = observed['item']
+            assert observed['output_bytes'] == after and observed['total'] is None
+            assert observed['remaining'] is None and observed['ratio'] is None
             parts = sorted(cwd.glob('*.part*.rar'))
             assert len(parts) >= 3
             sp.run([exe, 'extract', parts[1], '--password-stdin', '--dest', root / 'out', '--json'],
@@ -1193,7 +1235,10 @@ def tui_scenario(route, n):
                     a.paste(secret)
                     a.key('tab', 'tab', 'space')
                     a.capture('advanced', '1 MiB')
-                    a.key('tab', 'tab', 'enter', 'enter')
+                    a.key_button('确定')
+                    a.wait_for('压缩预设')
+                    assert any('[ ]' in line and '删除源文件' in line for line in a.text_screen().splitlines())
+                    a.key_button('确定')
                 a.wait_for('任务进度', timeout=15)
                 if mouse:
                     a.click_button('暂停')

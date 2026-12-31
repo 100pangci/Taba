@@ -675,7 +675,7 @@ impl Ui {
                     Field::line("method", "form.method", ""),
                     Field::link("advanced", Button::Advanced),
                     preset_field(&self.prefs),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(windows, target_os = "linux"))]
                     Field::check("background", "form.bg", false),
                 ];
                 d.binding.source = b.snapshot(false);
@@ -1022,14 +1022,6 @@ impl Ui {
         if self.packing_button(b)? {
             return Ok(true);
         }
-        let queue_manager = self.queue_manager_open
-            && self
-                .dialogs
-                .last()
-                .is_some_and(|d| matches!(d.sheet, Sheet::Tasks));
-        if queue_manager && self.queue_task_action(b)? {
-            return Ok(true);
-        }
         let Some(d) = self.dialogs.last() else {
             return Ok(false);
         };
@@ -1323,7 +1315,7 @@ impl Ui {
                 self.queue_sync_dialog();
                 return Ok(true);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             (Sheet::Test { source }, Button::Ok) => {
                 let source = source.clone();
                 if d.index("background") == 1 {
@@ -1612,7 +1604,7 @@ impl Ui {
 }
 
 impl Ui {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) fn show_submitted(&mut self, value: &serde_json::Value) {
         let id = batch::job_id(value).unwrap_or_default();
         self.queue_started = true;

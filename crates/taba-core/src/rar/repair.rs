@@ -26,6 +26,8 @@ pub fn repair_with(
 ) -> Result<Report> {
     let source = normal(source)?;
     let output = normal(output)?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(&output, c)?;
     if existing(&output)?.is_some() {
         return Err(Error::conflict(&output));
     }

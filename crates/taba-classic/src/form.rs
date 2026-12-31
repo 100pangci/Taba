@@ -428,7 +428,7 @@ pub enum Sheet {
     },
     BatchEdit,
     BatchOverwrite,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     Test {
         source: PathBuf,
     },
@@ -454,6 +454,22 @@ pub enum Sheet {
         job: String,
         child: String,
     },
+    QueueActions {
+        job: Option<String>,
+        child: Option<String>,
+    },
+    QueueLimit,
+    QueueArm {
+        job: String,
+    },
+    QueueArmConfirm {
+        job: String,
+        action: String,
+        seconds: u64,
+    },
+    QueueExport {
+        job: String,
+    },
 }
 pub(crate) struct RecoveryHint {
     pub target: Option<PathBuf>,
@@ -475,6 +491,7 @@ pub(crate) enum Argument {
     Compression(Box<Compression>),
     Collision(CollisionInfo),
     WorkerStage(String),
+    WorkerKey(String),
     WorkerError(String),
     Text(&'static str),
     Count(&'static str, usize),
@@ -525,6 +542,7 @@ impl Message {
                 let text = match value {
                     Argument::Raw(s) => std::borrow::Cow::Borrowed(s.as_str()),
                     Argument::Error(e) => std::borrow::Cow::Owned(lang.diagnostic(e)),
+                    Argument::WorkerKey(id) => std::borrow::Cow::Borrowed(lang.text(id)),
                     Argument::WorkerStage(stage) => {
                         std::borrow::Cow::Borrowed(lang.history_label(stage))
                     }
@@ -549,6 +567,10 @@ impl Message {
         let args: Vec<_> = values.iter().map(|(k, s)| (*k, s.as_ref())).collect();
         lang.format(self.key, &args)
     }
+    #[cfg(test)]
+    pub(crate) fn key(&self) -> &'static str {
+        self.key
+    }
 }
 
 pub struct Dialog {
@@ -566,6 +588,7 @@ pub struct Dialog {
     pub title: String,
     pub(crate) title_message: Option<Message>,
     pub(crate) queue_children: Option<(String, usize)>,
+    pub(crate) queue_range: Option<std::ops::Range<usize>>,
     pub(crate) messages: Vec<(usize, Message)>,
     pub sheet: Sheet,
     pub lines: Vec<String>,
@@ -734,12 +757,26 @@ impl Dialog {
     pub(crate) fn selectable_records(&self) -> bool {
         self.edit_table().is_some()
             || matches!(self.sheet, Sheet::History)
-            || (matches!(self.sheet, Sheet::Tasks) && self.buttons.contains(&Button::Details))
+            || (matches!(self.sheet, Sheet::Tasks)
+                && self.buttons.contains(&Button::Details)
+                && self
+                    .queue_range
+                    .as_ref()
+                    .is_none_or(|range| !range.is_empty()))
     }
     /// Scrolling is in rendered lines. Selection in history, task and folder
     /// lists stays indexed by the original logical records.
     pub(crate) fn scroll_last(&self) -> usize {
+        if let Some(range) = self.queue_range.as_ref().filter(|range| !range.is_empty()) {
+            return range.end - 1;
+        }
         self.display_lines.max(self.lines.len()).saturating_sub(1)
+    }
+    pub(crate) fn scroll_first(&self) -> usize {
+        self.queue_range
+            .as_ref()
+            .filter(|range| !range.is_empty())
+            .map_or(0, |range| range.start)
     }
     /// Keep the ID for rendering in the active language. The original text
     /// remains available to callers which read the dialog without rendering it.
@@ -756,6 +793,7 @@ impl Dialog {
             title: title.into(),
             title_message: None,
             queue_children: None,
+            queue_range: None,
             messages: Vec::new(),
             sheet,
             lines: Vec::new(),

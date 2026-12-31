@@ -1243,3 +1243,100 @@ fn an_editor_holding_the_source_open_cannot_lose_its_next_save() {
         assert!(stage_directory(&source).is_none());
     }
 }
+
+#[test]
+fn cancelling_the_second_move_step_keeps_both_copies_on_disk_and_in_archives() {
+    for route in [
+        "disk",
+        "archive-to-disk",
+        "disk-to-archive",
+        "archive",
+        "same",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let payload = root.join("payload");
+        let dest = payload.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(payload.join("driver.inf"), b"[Version]").unwrap();
+        fs::write(payload.join("driver.cat"), b"keep").unwrap();
+        let src = root.join("src.zip");
+        let dst = root.join("dst.zip");
+        let opts = CreateOptions::default();
+        create(
+            &src,
+            std::slice::from_ref(&payload),
+            &opts,
+            &Control::default(),
+        )
+        .unwrap();
+        create(
+            &dst,
+            std::slice::from_ref(&dest),
+            &opts,
+            &Control::default(),
+        )
+        .unwrap();
+        let open = |p: &Path| Arc::new(list(p, None, &Control::default()).unwrap());
+        let source = if matches!(route, "disk" | "disk-to-archive") {
+            Location::Disk(payload.clone())
+        } else {
+            Location::Archive(open(&src), "payload".into())
+        };
+        let target = match route {
+            "disk" | "archive-to-disk" => Location::Disk(dest.clone()),
+            "same" => Location::Archive(open(&src), "payload/dest".into()),
+            _ => Location::Archive(open(&dst), "dest".into()),
+        };
+        let c = Control::default();
+        let plan = Plan::transfer(source, vec!["driver.inf".into()], target, true, &c).unwrap();
+        c.pause_at_bytes(Language::Chinese.text("stage.recheck"), 0);
+        let worker = c.clone();
+        let job = thread::spawn(move || plan.commit(false, &worker));
+        let started = Instant::now();
+        while !job.is_finished()
+            && c.snapshot().phase != Phase::Paused
+            && started.elapsed() < Duration::from_secs(10)
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let checkpoint = c.snapshot();
+        c.cancel();
+        let result = job.join().unwrap();
+        assert_eq!(checkpoint.phase, Phase::Paused, "{route} {result:?}");
+        let error = result.unwrap_err();
+        assert_eq!(error.code, Code::Cancelled, "{route}");
+        let report = error.partial.unwrap();
+        assert_eq!(report.completed, ["driver.inf"], "{route}");
+        assert_eq!(report.failed, ["driver.inf"], "{route}");
+        let unpack = |archive: &Path, folder: &str| {
+            let output = root.join(folder);
+            extract(
+                &open(archive),
+                &ExtractRequest {
+                    dest: output.clone(),
+                    selection: Selection::all(),
+                    conflict: Conflict::Fail,
+                },
+                None,
+                &Control::default(),
+            )
+            .unwrap();
+            output
+        };
+        let readback = unpack(&src, "source-readback").join("payload");
+        assert_eq!(fs::read(readback.join("driver.inf")).unwrap(), b"[Version]");
+        assert_eq!(fs::read(readback.join("driver.cat")).unwrap(), b"keep");
+        assert_eq!(fs::read(payload.join("driver.inf")).unwrap(), b"[Version]");
+        let delivered = match route {
+            "disk" | "archive-to-disk" => dest,
+            "same" => readback.join("dest"),
+            _ => unpack(&dst, "destination-readback").join("dest"),
+        };
+        assert_eq!(
+            fs::read(delivered.join("driver.inf")).unwrap(),
+            b"[Version]",
+            "{route}"
+        );
+    }
+}

@@ -34,6 +34,69 @@ def wait(check, label, timeout=10):
     raise AssertionError('timeout ' + label)
 
 
+def display_number(fd, timeout=10):
+    # Xwayland can write the digits and newline separately. Closing on
+    # the first read would make its second write fail with EPIPE.
+    deadline = time.monotonic() + timeout
+    data = b''
+    while len(data) < 32:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError('private display number not received')
+        chunk = os.read(fd, 32 - len(data))
+        if not chunk:
+            break
+        data += chunk
+        if b'\n' in data:
+            if data.endswith(b'\n') and data[:-1].isdigit():
+                return data[:-1]
+            break
+    raise ValueError('invalid or incomplete private display number')
+
+
+def private_display(name, server):
+    if not re.fullmatch(r':[0-9]+', name):
+        raise ValueError('a local display number is required')
+
+    def monitor():
+        if server.poll() is not None:
+            raise RuntimeError('private X server exited before accepting connections')
+        try:
+            return display.Display(name)
+        except error.DisplayConnectionError as exc:
+            # displayfd may be written before accept(). Never retry auth errors
+            # or a connection to any other display.
+            if not isinstance(exc.__context__, ConnectionRefusedError):
+                raise
+            return None
+
+    return wait(monitor, 'private monitor', timeout=3)
+
+
+def probe_box(trace, app, identifier, group='buttons', offset=0, *, only=False):
+    """Locate a real control in the latest GPUI layout at the current scale."""
+    pattern = re.compile(r'(?:^|[|])' + re.escape(identifier) + r'@(\d+),(\d+),(\d+),(\d+)[|]')
+
+    def read():
+        if app.poll() is not None:
+            raise RuntimeError('Taba exited before showing the control')
+        with trace.open('rb') as stream:
+            stream.seek(offset)
+            layouts = [line for line in stream if line.startswith(b'TABA_UI layout ')]
+        if not layouts:
+            return None
+        field = layouts[-1].decode(errors='replace').split(group+'=', 1)
+        if len(field) != 2:
+            return None
+        area = field[1].split(' ', 1)[0]
+        if only and area.count('@') != 1:
+            return None
+        match = pattern.search(area)
+        return tuple(map(int, match.groups())) if match else None
+
+    return wait(read, 'control ' + identifier, timeout=6)
+
+
 def statx_delay(source, log):
     # Keep concurrent system calls on separate streams so one thread's
     # "unfinished" marker cannot split another thread's event.
@@ -150,29 +213,21 @@ class Desktop:
         try:
             server = (['Xvfb', '-screen', '0', '1440x900x24', '-dpi', '96']
                       if self.xvfb else ['/usr/bin/Xwayland', '-geometry', '1800x1050'])
-            self.xserver = self.spawn([*server, '-displayfd', str(w), '-nolisten', 'tcp',
-                                       '-auth', auth, '-noreset'], pass_fds=(w,),
-                                      env=self.env if self.xvfb else dict(os.environ))
-            os.close(w)
-            assert select.select([r], [], [], 10)[0]
-            number = os.read(r, 32).strip()
-            assert number.isdigit()
+            try:
+                self.xserver = self.spawn([*server, '-displayfd', str(w), '-nolisten', 'tcp',
+                                           '-auth', auth, '-noreset'], pass_fds=(w,),
+                                          env=self.env if self.xvfb else dict(os.environ))
+            finally:
+                os.close(w)
+            number = display_number(r)
         finally:
             os.close(r)
         self.name = ':' + number.decode()
+        auth = self.home / 'client-authority'
         auth.write_bytes(record(number) + b'\x01\x00' + packet(os.uname().nodename.encode())
                          + packet(number) + packet(b'MIT-MAGIC-COOKIE-1') + packet(cookie))
         os.environ['XAUTHORITY'] = str(auth)
-        def monitor():
-            try:
-                return display.Display(self.name)
-            except error.DisplayConnectionError as e:
-                # A new server can write displayfd before its local socket is
-                # accepting connections. Never retry against another display.
-                if self.xserver.poll() is not None or not isinstance(e.__context__, ConnectionRefusedError):
-                    raise
-                return None
-        self.d = wait(monitor, 'private monitor', timeout=3)
+        self.d = private_display(self.name, self.xserver)
         self.screen = self.d.screen().root
         bus = self.spawn(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE)
         self.env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().decode().strip()

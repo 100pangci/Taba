@@ -363,19 +363,21 @@ impl DiskSource {
         let mut deleted = BTreeSet::new();
         let result = (|| -> Result<()> {
             for item in files {
-                c.check()?;
+                c.after_publication()?;
                 if stamp(&item.path)? != item.stamp {
                     return Err(source_changed(&item.path));
                 }
+                c.commit()?;
                 retire(item)?;
                 deleted.insert(item.rel.clone());
             }
             for item in dirs {
-                c.check()?;
+                c.after_publication()?;
                 let current = stamp(&item.path)?;
                 if current.id != item.stamp.id || !fs::symlink_metadata(&item.path)?.is_dir() {
                     return Err(source_changed(&item.path));
                 }
+                c.commit()?;
                 retire(item)?;
                 deleted.insert(item.rel.clone());
             }
@@ -569,7 +571,12 @@ impl DiskTarget {
         let mut saved_index = 0usize;
         let mut displaced = false;
         for (position, entry) in self.entries.iter().enumerate() {
-            match self.publish_entry(entry, stage, prepared, &mut saved_index, &mut displaced, c) {
+            let mut publish = || {
+                c.after_publication()?;
+                c.commit()?;
+                self.publish_entry(entry, stage, prepared, &mut saved_index, &mut displaced, c)
+            };
+            match publish() {
                 Ok(identity) => {
                     identities.insert(entry.desired.rel.clone(), identity);
                     if entry.desired.explicit {

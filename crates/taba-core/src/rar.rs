@@ -369,6 +369,9 @@ impl Engine {
         }
         // 探测之后程序被替换时立即停止，不再执行。
         self.unchanged()?;
+        // Reject unsupported suspension without terminating an in-flight encode.
+        #[cfg(windows)]
+        let _pause = c.block_pause("runner.pause")?;
         let mut task = Process::spawn(cmd, &self.path)?;
         if let Some(pass) = pass {
             // The validated input plus newline fits in one empty Linux pipe
@@ -442,6 +445,7 @@ impl Engine {
                 c.sample(|p| {
                     p.bytes = p.bytes.max(bytes);
                     p.done = bytes;
+                    p.output_bytes = Some(bytes);
                     p.items = parts.len() as u64;
                 })?;
             } else {
@@ -476,6 +480,7 @@ fn compress(
     tmp: &Stage,
     files: &[FileItem],
     opts: &CreateOptions,
+    archive_name: &str,
     c: &Control,
 ) -> Result<Vec<PathBuf>> {
     let f = &engine.features;
@@ -559,7 +564,8 @@ fn compress(
     }
     cmd.arg("--").arg(output).arg("*");
     stage_dir(tmp)?;
-    c.begin("stage.rar", None)?;
+    // The external encoder reports volume sizes, not current input names.
+    c.begin_with_item("stage.rar", None, archive_name)?;
     let result = engine.run(cmd, opts.password.as_ref(), tmp, c, true);
     drop(inputs);
     let entries = members(tmp)?;
@@ -603,7 +609,7 @@ fn compress(
     let first = parts
         .first()
         .ok_or_else(|| Error::msg(Code::Corrupt, "rar.output"))?;
-    c.begin("stage.rar_test", None)?;
+    c.begin_with_item("stage.rar_test", None, archive_name)?;
     for verb in ["t", "lt"] {
         if verb == "lt" && !opts.solid && opts.recovery_percent.is_none() {
             continue;
@@ -735,6 +741,7 @@ pub(crate) fn encode(
     stage: &Stage,
     files: &[FileItem],
     opts: &CreateOptions,
+    archive_name: &str,
     c: &Control,
     expected: Option<&Path>,
 ) -> Result<Vec<PathBuf>> {
@@ -743,7 +750,7 @@ pub(crate) fn encode(
         return Err(Error::msg(Code::Changed, "rar.worker"));
     }
     let Some(cache) = opts.cache_dir.as_deref() else {
-        return compress(&engine, stage, files, opts, c);
+        return compress(&engine, stage, files, opts, archive_name, c);
     };
     let cache = normal(cache)?;
     let _guard = DirGuard::take(&cache, false)?;
@@ -755,8 +762,8 @@ pub(crate) fn encode(
         files.iter().fold(65536u64, |s, f| s.saturating_add(f.size)),
     )?;
     Stage::scratch(&cache, |work| {
-        let parts = compress(&engine, work, files, opts, c)?;
-        c.begin("stage.rar_copy", None)?;
+        let parts = compress(&engine, work, files, opts, archive_name, c)?;
+        c.begin_with_item("stage.rar_copy", None, archive_name)?;
         let mut result = vec![];
         let mut buffer = vec![0u8; 256 * 1024];
         for path in parts {

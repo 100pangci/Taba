@@ -236,7 +236,7 @@ impl Operation {
             Self::Document(action) => {
                 Ok(Outcome::Document(Box::new(action.run(pass, c, binding)?)))
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Enqueue(op) => {
                 let (plans, secret) = match op.as_ref() {
                     Self::Read(source, Cmd::Test) => {
@@ -271,7 +271,7 @@ impl Operation {
                 c.commit()?;
                 Ok(Outcome::Submitted(queue::submit(plans, None, secret)?))
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             Self::Enqueue(_) => Err(Error::msg(Code::Unsupported, "queue.linux")),
             Self::Salvage(src, dst) => Ok(Outcome::Written(salvage(src, dst, pass, c)?)),
             Self::Repair(src, dst, plan) => Ok(Outcome::Written(rar::repair_with(
@@ -377,7 +377,7 @@ enum Outcome {
     Management(Box<management::ClipboardEvent>),
     Transfer(Box<transfers::Event>),
     Document(Box<edits::Event>),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     Submitted(serde_json::Value),
     Plan(Box<Dialog>),
     Viewed(Box<Dialog>),
@@ -824,6 +824,8 @@ impl Ui {
         let check = binding.clone();
         let thread = std::thread::spawn(move || {
             let result = check.verify(&c).and_then(|_| {
+                #[cfg(any(windows, target_os = "linux"))]
+                let _activity = queue::foreground(&c)?;
                 work.run(password.as_ref().map(|p| p.as_str()), &c, terminal, &check)
             });
             let _ = tx.send(result);
@@ -963,7 +965,7 @@ impl Ui {
                 self.document_event(*event);
                 return;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             Ok(Outcome::Submitted(value)) => {
                 j.control.finish(phase);
                 if let Some((control, _)) = j.retry_form.take().and_then(|d| d.continuation) {
@@ -1449,6 +1451,7 @@ impl Ui {
             return vec![];
         };
         let time = p.elapsed.as_secs_f64();
+        let pause_reason = p.pause_reason();
         let rate = p
             .rate
             .map(|r| format!("{}/s", size(r)))
@@ -1478,7 +1481,7 @@ impl Ui {
                 "·".repeat(1 + (time * 4.) as usize % 8)
             )
         };
-        vec![
+        let mut lines = vec![
             format!(
                 "#{}  {} · {}  {}",
                 p.id,
@@ -1499,6 +1502,23 @@ impl Ui {
                     ("eta", &eta),
                 ],
             ),
-        ]
+        ];
+        if let Some(done) = p.item_bytes {
+            let progress = match p.item_total.filter(|total| *total >= done && *total > 0) {
+                Some(total) => lang.format(
+                    "queue.item_progress",
+                    &[("done", &size(done)), ("total", &size(total))],
+                ),
+                None => lang.format("queue.item_unknown_total", &[("done", &size(done))]),
+            };
+            lines.push(lang.format("queue.item", &[("progress", &progress)]));
+        }
+        if let Some(ratio) = p.compression_ratio {
+            lines.push(lang.format("queue.ratio", &[("ratio", &format!("{ratio:.1}%"))]));
+        }
+        if let Some(reason) = pause_reason {
+            lines.push(lang.text(reason).into());
+        }
+        lines
     }
 }

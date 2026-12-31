@@ -178,7 +178,11 @@ fn smart_dialog(
     }
     d.lines.extend(lines);
     d.fields.push(Field::text("path", "form.dest", target));
-    if cfg!(target_os = "linux") && a.chain.is_empty() && !a.header_encrypted && policy.is_none() {
+    if cfg!(any(windows, target_os = "linux"))
+        && a.chain.is_empty()
+        && !a.header_encrypted
+        && policy.is_none()
+    {
         d.fields
             .push(Field::check("background", "form.bg", background));
     }

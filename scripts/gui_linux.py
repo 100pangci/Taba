@@ -1,7 +1,8 @@
 """在单独的 rootful Xwayland 内驱动真实 GPUI 窗口，绝不向宿主会话注入事件。"""
-import os, sys, tempfile, subprocess as sp, time, secrets, struct, select, json, zipfile
+import os, sys, tempfile, subprocess as sp, time, secrets, struct, json, zipfile
+import runpy
 from pathlib import Path
-from Xlib import display, X, XK
+from Xlib import X, XK
 from Xlib.ext import xtest
 
 exe=Path(sys.argv[1]).resolve(strict=True)
@@ -23,9 +24,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     os.close(w)
     app=None
     try:
-        assert select.select([r],[],[],10)[0]
-        n=os.read(r,32).strip();os.close(r);assert n.isdigit()
+        try:
+            desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
+            n = desktop['display_number'](r)
+        finally:
+            os.close(r)
         name=':'+n.decode();assert name!=os.environ.get('DISPLAY')
+        auth=root/'client-auth'
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
@@ -33,8 +38,12 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         config=root/'cfg/taba/settings.json'
         config.parent.mkdir(exist_ok=True,parents=True)
         config.write_text(json.dumps({'language':'zh-CN','theme':'light'}))
-        d=display.Display(name);screen=d.screen().root
-        app=sp.Popen([exe,'--gui','--',work],cwd=work,stdout=sp.DEVNULL)
+        d = desktop['private_display'](name, server)
+        screen = d.screen().root
+        trace = root / 'events'
+        with trace.open('wb') as sink:
+            app = sp.Popen([exe, '--gui', '--', work], cwd=work, stdout=sp.DEVNULL,
+                           stderr=sink, env=dict(os.environ, TABA_UI_PROBE='1'))
         for _ in range(150):
             assert app.poll() is None and server.poll() is None
             wins=[i for i in screen.query_tree().children if i.get_attributes().map_state==X.IsViewable and i.get_geometry().width>=780 and i.get_geometry().height>=500]
@@ -65,7 +74,12 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         elif mode=='mouse':
             for y in [194,194,218]:click(110,y,2)
             capture('folder');click(19,194);click(19,218);click(115,48);capture('extract')
-            click(702,462);capture('result');click(793,422)
+            x, y, w, h = desktop['probe_box'](trace, app, 'Ok')
+            boundary = trace.stat().st_size
+            click(x + w//2, y + h//2)
+            x, y, w, h = desktop['probe_box'](trace, app, 'Ok', offset=boundary, only=True)
+            capture('result')
+            click(x + w//2, y + h//2)
             for _ in range(3):click(85,115)
             capture('return')
         elif mode=='mouse-rar':
@@ -76,6 +90,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         if mode in ('mouse','keyboard'):
             files=[p for p in work.rglob('*') if p.is_file() and p.suffix!='.zip']
             assert len(files)==2,[p.name for p in files]
+            assert {p.name for p in files} == {'打印机.cat', '打印机.inf'}
             with zipfile.ZipFile(fixture) as z:
                 for p in files:assert z.read('Drivers/x64/'+p.name)==p.read_bytes()
         print(json.dumps(dict(host='isolated Xwayland',width=geom.width,height=geom.height,keys=keys,mouse=clicks)))

@@ -1,4 +1,5 @@
 """隔离验证 Linux 后台 worker 的 smart 提取行为。"""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -304,6 +305,18 @@ class Runner:
                 return
             time.sleep(0.2)
         raise RuntimeError("worker 未在空闲期限内移除 socket 并退出")
+
+
+@contextmanager
+def isolated_ui_workspace(executable, prefix, runtime="."):
+    """Stop the exact test worker even if the UI failed at a pending question."""
+    with tempfile.TemporaryDirectory(prefix=prefix) as name:
+        root = Path(name)
+        runner = Runner(executable, root, {}, {"runtime": root / runtime})
+        try:
+            yield name
+        finally:
+            runner.stop_worker_safely()
 
 
 def completed_single(runner, root):

@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     if args.len() == 2 && args[1] == "__worker" {
         return if taba_core::queue::worker().is_ok() {
             ExitCode::SUCCESS

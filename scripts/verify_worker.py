@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     os.close(fd)
     time.sleep(.1)
     sample(job,'interrupted')
+    recovered=cli('jobs','show',job)
+    assert recovered['recovery']=='worker_lost' and recovered['restored']
     assert worker_pid()!=pid
     retry=cli('jobs','retry',job,'--failed-only')
     assert retry['attempt']==2 and retry['parent']==job
@@ -152,6 +154,10 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     interrupt()
     row=cli('jobs','show',many)['children'][0]
     assert row['status']=='partial' and str(victim) in (row.get('review') or [])
+    assert row['verification']['incomplete'] is True
+    assert not row['retryable'] and cli('jobs','status')['invalid_records']==1
+    cli('jobs','retry',many,'--child','1',codes=(3,))
+    assert victim.read_bytes()==b'edited'
     # 被移走的成品不再算作原地成品，列入待复核。
     if len(kept)>1:
         moved=sorted(kept)[1]
@@ -182,6 +188,7 @@ with tempfile.TemporaryDirectory(prefix='taba-worker-test-') as tmp:
     keep=unknown.read_bytes()
     rows=cli('jobs','list')
     assert any(r['job_id']==ids[0] for r in rows)
+    assert cli('jobs','status')['invalid_records']==2
     assert unknown.read_bytes()==keep and broken.read_text()=='{ broken'
     unknown.unlink()
     broken.unlink()

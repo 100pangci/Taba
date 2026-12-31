@@ -140,6 +140,8 @@ fn verify_retained(
 }
 pub fn delete(a: &Archive, req: &DeleteRequest, c: &Control) -> Result<Report> {
     let source = &a.path;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(source, c)?;
     let dir = source
         .parent()
         .ok_or_else(|| Error::option("modify.source"))?;

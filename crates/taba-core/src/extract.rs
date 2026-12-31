@@ -764,7 +764,7 @@ pub(crate) fn unpack_with(
         format: archive.format,
         parts: archive.sdk_parts().0,
         stamps: archive.sdk_parts().1,
-        test_entries: &[],
+        test_entries: &archive.entries,
         items: &items,
         password,
         output: None,
@@ -930,6 +930,8 @@ fn extract_mapped(
         return Err(Error::msg(Code::PasswordRequired, "extract.password").at(&archive.path));
     }
     let root = normal(&req.dest)?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(&root, c)?;
     archive.check_source_with(c)?;
     let base = nearest(&root)?;
     let _guard = DirGuard::take(&base, false)?;
@@ -1049,5 +1051,70 @@ mod smart_root_tests {
         );
         assert!(!root.exists());
         assert!(parent.join("Game").is_dir());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn real_zip_callbacks_report_compressed_and_extracted_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("sample.bin");
+        let archive_path = temp.path().join("sample.zip");
+        let destination = temp.path().join("out");
+        let contents = (0..1_048_576)
+            .map(|index| (index * 31) as u8)
+            .collect::<Vec<_>>();
+        fs::write(&source, &contents).unwrap();
+
+        let create_control = Control::default();
+        create(
+            &archive_path,
+            std::slice::from_ref(&source),
+            &CreateOptions {
+                format: Format::Zip,
+                level: Level::Store,
+                ..Default::default()
+            },
+            &create_control,
+        )
+        .unwrap();
+        let created = create_control.snapshot();
+        let archive_size = fs::metadata(&archive_path).unwrap().len();
+        assert_eq!(created.output_bytes, Some(archive_size));
+        assert!(
+            created
+                .input_bytes
+                .is_some_and(|bytes| bytes >= contents.len() as u64)
+        );
+        let ratio = created.compression_ratio.unwrap();
+        let expected_ratio = archive_size as f64 / created.input_bytes.unwrap() as f64 * 100.0;
+        assert!(
+            (ratio - expected_ratio).abs() < 0.0001,
+            "ratio {ratio}, expected {expected_ratio} from input {:?} and output {:?}",
+            created.input_bytes,
+            created.output_bytes
+        );
+
+        let archive = list(&archive_path, None, &Control::default()).unwrap();
+        let extract_control = Control::default();
+        extract(
+            &archive,
+            &ExtractRequest {
+                selection: Selection::all(),
+                dest: destination.clone(),
+                conflict: Conflict::Fail,
+            },
+            None,
+            &extract_control,
+        )
+        .unwrap();
+
+        let extracted = extract_control.snapshot();
+        assert_eq!(extracted.output_bytes, Some(contents.len() as u64));
+        assert!(extracted.input_bytes.is_some_and(|bytes| bytes > 0));
+        assert_eq!(fs::read(destination.join("sample.bin")).unwrap(), contents);
     }
 }

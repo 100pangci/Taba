@@ -1,8 +1,9 @@
 """在单独的 rootful Xwayland 内驱动真实 GPUI 窗口，绝不向宿主会话注入事件。"""
 import fcntl
-import os, sys, tempfile, subprocess as sp, time, secrets, struct, select, json, shutil
+import runpy
+import os, sys, subprocess as sp, time, secrets, struct, json, shutil
 from pathlib import Path
-from Xlib import display, X, XK
+from Xlib import X, XK
 from Xlib.ext import xtest
 
 exe=Path(sys.argv[1]).resolve(strict=True)
@@ -13,7 +14,8 @@ fixture=Path(__file__).resolve().parents[1]/'crates/taba-core/tests/data/打印�
 os.umask(0o077)
 
 def pack(data):return struct.pack('!H',len(data))+data
-with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
+workspace = runpy.run_path(str(Path(__file__).with_name("verify_smart_worker.py")))["isolated_ui_workspace"]
+with workspace(exe, 'taba-x-') as tmp:
     root=Path(tmp);work=root/'样本';work.mkdir()
     roots_rar=len(sys.argv)>4 and sys.argv[4]=='79'
     advanced_rar=len(sys.argv)>4 and sys.argv[4]=='76'
@@ -29,7 +31,6 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         scenario='141'
         if sys.argv[3]!='keyboard':raise RuntimeError('偏好切换使用键盘路线')
     if scenario=='301':
-        import runpy
         routes30=runpy.run_path(str(Path(__file__).with_name('routes30.py')))
         routes30['prepare'](work)
     elif scenario=='icon-theme':
@@ -37,14 +38,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if i%7==0:(work/f'folder{i:02d}').mkdir()
             else:(work/(f'note{i:02d}.'+('txt' if i%3==1 else 'tabafallback'))).write_bytes(b'test')
     elif scenario in ('recovery-multiple','salvage'):
-        import runpy
         multi=scenario=='recovery-multiple'
         entry,output,verify=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_partial'](work,out,multi)
     elif scenario=='recovery':
-        import runpy
         verify_recovery=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare_recovery'](work, out)
     elif scenario=='202':
-        import runpy
         verify_repaired=runpy.run_path(str(Path(__file__).with_name('repair_ui.py')))['prepare'](work, out)
     elif scenario=='102':
         (work/'inside').mkdir()
@@ -52,7 +50,6 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
         (work/'inside'/'other.txt').write_bytes(b'other')
         (work/'outside.txt').write_bytes(b'outside')
     elif scenario=='131':
-        import runpy
         front=runpy.run_path(str(Path(__file__).with_name('foreground26.py')))['Foreground'](work,out)
     elif scenario in ('77','78'):
         import random
@@ -255,9 +252,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
     app=bus=None
     tty_master=tty_slave=probe_fd=None
     try:
-        assert select.select([r],[],[],10)[0]
-        n=os.read(r,32).strip();os.close(r);assert n.isdigit()
+        try:
+            desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
+            n = desktop['display_number'](r)
+        finally:
+            os.close(r)
         name=':'+n.decode();assert name!=os.environ.get('DISPLAY')
+        auth=root/'client-auth'
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
@@ -273,7 +274,8 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             bus=sp.Popen(['dbus-daemon','--session','--nofork','--print-address=1'],stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
             os.environ['DBUS_SESSION_BUS_ADDRESS']=bus.stdout.readline().decode().strip()
             if not os.environ['DBUS_SESSION_BUS_ADDRESS']:raise RuntimeError('隔离总线启动失败')
-        d=display.Display(name);screen=d.screen().root
+        d = desktop['private_display'](name, server)
+        screen = d.screen().root
         trace=root/'events'
         if scenario=='131':
             # Keep GPUI's own probe output out of the process disk-write counter.
@@ -355,14 +357,55 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             time.sleep(.3)
         def current_layout():
             return [line for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI layout ')][-1]
-        def click_control(identifier,group='buttons'):
-            import re
-            layout=current_layout()
-            area=layout.split(group+'=',1)[1].split(' ',1)[0]
-            match=re.search(r'(?:^|[|])'+re.escape(identifier)+r'@(\d+),(\d+),(\d+),(\d+)[|]',area)
-            if not match:raise RuntimeError('控件未出现',identifier)
-            x,y,width,height=map(int,match.groups())
-            click(x+width//2,y+height//2)
+        def control_box(identifier, group='buttons'):
+            return desktop['probe_box'](trace, app, identifier, group)
+        def click_control(identifier, group='buttons'):
+            x, y, width, height = control_box(identifier, group)
+            click(x+width//2, y+height//2)
+        def focus_field(name):
+            for _ in range(24):
+                frame = [line for line in trace.read_text(errors='replace').splitlines()
+                         if line.startswith('TABA_UI frame ')][-1]
+                if f'field={name} ' in frame:
+                    return
+                key('Tab')
+            raise RuntimeError('无法切换到目标字段', name)
+        def submit_background():
+            if mouse:
+                click_control('Field(background)', 'targets')
+                wait_frame('field=background')
+                click_control('Ok')
+            else:
+                focus_field('background')
+                key('space', 'Tab')
+                focus_field('-')
+                key('Return')
+        def task_action(button, shortcut):
+            if mouse:
+                click_control('ViewOptions')
+                wait_frame('depth=2')
+                click_control(button)
+            else:
+                key(shortcut)
+        def task_details(row, stage):
+            click_control(f'Item({row})', 'targets')
+            wait_frame('depth=2')
+            capture(stage)
+            click_control('Ok')
+            wait_frame('depth=1')
+        def tasks_open():
+            if mouse:
+                click_control('Command(Tasks)', 'targets')
+            else:
+                key('F8')
+            wait_frame('depth=1')
+            control_box('ViewOptions')
+        def tasks_exit():
+            if mouse:
+                click_control('Ok')
+            else:
+                key('Escape')
+            wait_frame('depth=0')
         mouse=mode=='mouse'
         mixed=mode=='mixed' and scenario in ('driver','appearance')
         if not mixed and mode not in ('keyboard','mouse'):raise RuntimeError('无效输入路线')
@@ -382,15 +425,13 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if mouse:click(19,194);click(42,53)
                 else:key('space','F2')
                 wait_frame('field=name');capture('create')
-                if mouse:click(181,458);click(565,524)
-                else:key(*['Tab']*7,'space','Tab','Return')
+                submit_background()
             else:
                 if mouse:click(19,194);click(19,218);click(115,48)
                 else:key('space','Down','space','F6')
                 wait_frame('field=path','loading=false');capture('batch')
-                if mouse:click(181,474);click(580,577)
-                else:key(*['Tab']*4,'space','Tab','Tab','Return')
-            wait_frame('depth=1','field=-');capture('submitted');job,_=observe_job()
+                submit_background()
+            wait_frame('depth=1','field=-');control_box('ViewOptions');capture('submitted');job,_=observe_job()
             if live:
                 for _ in range(100):
                     if observe_job()==(job,['running']):break
@@ -404,36 +445,33 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 key('F11','F11');wait_frame('dark=false')
                 assert observe_job()==(job,['running'])
             if scenario=='141':
-                if mouse:click(355,388)
-                else:key('Tab','Tab','Return')
+                task_action('Pause', 'space')
                 verify_pause(job);capture('paused')
-            if mouse:click(800,388)
-            else:key('Escape')
-            wait_frame('depth=0')
+            tasks_exit()
             if mouse:click(25,15);click(75,240)
             else:key('F9',*['Down']*8,'Return')
             assert app.wait(timeout=5)==0
             other=root/'client';other.mkdir();launch(other,'client-')
-            if mouse:click(962,16)
-            else:key('F8')
-            wait_frame('depth=1');capture('reconnected')
+            tasks_open();capture('reconnected')
             if scenario=='141':
                 verify_pause(job)
                 # 状态在可变宽度的任务编号之前，重连后同时核对子项状态。
                 # 即使截图断言失败，也通过原界面释放自己暂停的任务，避免孤立 worker。
                 try:
-                    require_text('reconnected','54x22+179+293',['已暂停'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
-                    require_text('reconnected','54x22+206+316',['已暂停'],['-resize','300%','-colorspace','gray','-contrast-stretch','1%x1%'])
+                    for row, offset in [(0, 13), (1, 40)]:
+                        x, y, _, height = control_box(f'Item({row})', 'targets')
+                        options = ['-resize','300%']
+                        if not row:options.append('-negate')
+                        options.extend(['-colorspace','gray','-contrast-stretch','1%x1%'])
+                        require_text('reconnected', f'54x{height}+{x+offset}+{y}', ['已暂停'], options)
                 finally:
-                    if mouse:click(431,388)
-                    else:key('Down','Tab','Tab','Return')
+                    task_action('Resume', 'space')
                 capture('resumed')
             verify_background(job)
-            if mouse:click(208,388 if scenario=='141' else 401)
+            if mouse:click_control('Refresh')
             else:key('Escape','F8')
             capture('completed')
-            if mouse:click(800,388 if scenario=='141' else 401)
-            else:key('Escape')
+            tasks_exit()
             checks=['create_reconnected','resume_after_exit'] if scenario=='141' else ['batch_reconnected']
             if live:
                 assert observe_job()==(job,['completed'])
@@ -736,54 +774,46 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(19,218);click(115,48)
             else:key('Down','space','F6')
             wait_frame('depth=1','field=path');capture('extract')
-            if mouse:click(181,396);click_control('Ok')
-            else:key(*['Tab']*4,'space','Tab','Return')
+            submit_background()
             first=observe('conflict',1);capture('pending')
-            if mouse:click(800,388)
-            else:key('Escape')
+            tasks_exit()
             wait_frame('depth=0')
             if mouse:click(25,15);click(75,240)
             else:key('F9',*['Down']*8,'Return')
             assert app.wait(timeout=5)==0
             other=root/'second';other.mkdir();launch(other,'second-')
-            if mouse:click(962,16)
-            else:key('F8')
-            wait_frame('depth=1');capture('reconnected')
+            tasks_open();capture('reconnected')
             assert observe('conflict',1)['job_id']==first['job_id']
-            if mouse:click(300,328);wait_frame('depth=2');capture('child');click(703,550)
+            if mouse:task_details(1, 'child')
             else:key('Down')
             wait_frame('depth=1')
-            if mouse:click(504,388)
-            else:key(*['Tab']*3,'Return')
+            task_action('Cancel', 'c')
             assert observe('cancelled',1)['job_id']==first['job_id'];capture('cancelled')
-            if mouse:click(580,388)
-            else:key('Tab','Return')
+            task_action('Retry', 't')
             retry=observe('conflict',2);assert retry['parent']==first['job_id']
-            if mouse:click(208,410)
+            if mouse:click_control('Refresh')
             else:key('Escape','F8')
-            wait_frame('depth=1');capture('retried')
-            if mouse:click(300,304);wait_frame('depth=2');capture('retry-child');click(703,550)
+            wait_frame('depth=1');control_box('Item(3)', 'targets');capture('retried')
+            if mouse:task_details(1, 'retry-child')
             else:key('Home','Down')
             wait_frame('depth=1')
-            if mouse:click(728,411)
-            else:key(*['Tab']*6,'Return')
+            task_action('Resolve', 'v')
             wait_frame('depth=2');capture('resolve')
-            if mouse:click(689,399)
-            else:key('Tab','Tab','Return')
+            if mouse:click_control('Rename')
+            else:wait_frame('field=all');key('Tab','Tab','Tab','Return')
             completed=observe('completed',2);assert completed['job_id']==retry['job_id'];identity=verify_delivery();capture('delivered')
-            if mouse:click(310,280)
+            if mouse:click_control('Item(0)', 'targets')
             else:key('Home','Return')
             wait_frame('depth=2');capture('parent')
-            if mouse:click(757,456)
+            if mouse:click_control('ClearRecord')
             else:key('Tab','Tab','Return')
             wait_frame('depth=3');capture('clear')
-            if mouse:click(781,386)
+            if mouse:click_control('Confirm')
             else:key('Tab','Return')
             wait_frame('depth=1');capture('cleared')
             assert not (jobs/(retry['job_id']+'.json')).exists() and observe('cancelled',1)['job_id']==first['job_id'] and verify_delivery()==identity
             checks=['conflict_reconnect','child_cancel','child_retry','clear_preserved']
-            if mouse:click(800,388)
-            else:key('Escape')
+            tasks_exit()
         elif scenario=='54':
             if mouse:click(19,194);click(42,53)
             else:key('space','F2')
@@ -1018,41 +1048,35 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 capture('unexpected');raise RuntimeError('后台测试未达预期')
             expected='completed' if scenario=='14' else 'password'
             job=job_state(expected);capture('submitted')
-            if mouse:click(800,388)
-            else:key('Escape')
-            wait_frame('depth=0')
+            tasks_exit()
             if mouse:click(25,15);click(75,240)
             else:key('F9',*['Down']*8,'Return')
             if app.wait(timeout=5)!=0:raise RuntimeError('退出失败')
             other=root/'second';other.mkdir();launch(other,'second-')
-            if mouse:click(962,16)
-            else:key('F8')
-            wait_frame('depth=1');capture('reconnect')
+            tasks_open();capture('reconnect')
             if job_state(expected)!=job or b'TABA_UI command Tasks' not in trace.read_bytes():raise RuntimeError('重连不符')
             checks=['same_job' if scenario=='14' else 'password_reconnect']
             if scenario=='15':
-                if mouse:click(308,327)
+                if mouse:click_control('Item(1)', 'targets')
                 else:key('Down','Return')
                 wait_frame('depth=2');capture('details')
-                if mouse:click(702,492)
+                if mouse:click_control('Ok')
                 else:key('Escape')
                 wait_frame('depth=1')
-                if mouse:click(650,388)
-                else:key(*['Tab']*5,'Return')
+                task_action('Password', 'p')
                 wait_frame('depth=2','field=pass');capture('password-dialog')
-                if mouse:click(400,320);wait_frame('field=pass')
+                if mouse:click_control('Field(pass)', 'targets');wait_frame('field=pass')
                 write_path(secret)
-                if mouse:click(702,419)
+                if mouse:click_control('Ok')
                 else:key('Return')
                 wait_frame('depth=1')
                 if job_state('completed')!=job:raise RuntimeError('补密后任务标识变化')
-                if mouse:click(205,388)
+                if mouse:click_control('Refresh')
                 else:key('Escape','F8')
                 wait_frame('depth=1');capture('completed')
                 if secret.encode() in trace.read_bytes() or any(secret.encode() in f.read_bytes() for f in (root/'state').rglob('*') if f.is_file()):raise RuntimeError('口令出现在持久记录')
                 checks+=['child_details','password_completed']
-            if mouse:click(800,388)
-            else:key('Escape')
+            tasks_exit()
         elif scenario=='8':
             original_volume=parts[1].read_bytes()
             for stage in ('missing-volume','damaged-volume','restored-volume'):
@@ -1207,37 +1231,38 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if mouse:click(42,53)
                 else:key('F2')
                 wait_frame('depth=1','field=name');capture(stage+'-create');boundary=trace.stat().st_size
-                if mouse:click(568,523)
+                if mouse:click_control('Ok')
                 else:key('Return')
                 wait_frame('busy=true','depth=1',after=boundary);capture(stage+'-running')
-                if mouse:click(478,422)
+                if mouse:click_control('Pause')
                 else:key('Left','Left','space')
                 capture(stage+'-paused')
-                require_text(stage+'-paused','75x25+442+410',['继续'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
+                x, y, w, h = control_box('Pause')
+                require_text(stage+'-paused',f'{w-7}x{h-6}+{x+4}+{y+3}',['继续'],['-resize','300%','-negate','-colorspace','gray','-contrast-stretch','1%x1%'])
                 front.observe(app.pid,stage);boundary=trace.stat().st_size
-                if mouse:click(790 if stage=='cancel' else 478,422)
+                if mouse:click_control('Cancel' if stage=='cancel' else 'Pause')
                 elif stage=='cancel':key('Right','Right','Right','space')
                 else:key('space')
                 wait_frame('busy=false','depth=1',after=boundary);capture(stage+'-result')
                 if stage=='cancel':front.cancelled()
                 else:front.created()
-                if mouse:click(793,400 if stage=='cancel' else 422)
+                if mouse:click_control('Ok')
                 else:key('Escape')
                 wait_frame('depth=0','loading=false');capture(stage+'-return')
             if mouse:click(195,50)
             else:key('F7')
             wait_frame('depth=1');capture('test');boundary=trace.stat().st_size
-            if mouse:click(701,403)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('depth=1','busy=false',after=boundary);capture('tested')
             require_text('tested','121x22+168+281',['完整性测试通过'],['-resize','300%'])
-            if mouse:click(793,404);click(115,48)
+            if mouse:click_control('Ok');click_control('Command(Extract)', 'targets')
             else:key('Escape','F6')
             wait_frame('depth=1','field=path');capture('extract');boundary=trace.stat().st_size
             if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('depth=1','busy=false',after=boundary);capture('extracted');checks=front.delivered()
-            if mouse:click(793,399)
+            if mouse:click_control('Ok')
             else:key('Escape')
         elif scenario=='10':
             capture('mixed')
@@ -1270,26 +1295,30 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                         transitions.append(statuses);return
                     time.sleep(.05)
                 raise RuntimeError('混合状态不符',statuses)
-            if mouse:click(300,305);wait_frame('depth=2');capture('child');click(703,504);wait_frame('depth=1');click(505,435)
-            else:key('Down','Down',*['Tab']*3,'Return')
+            if mouse:task_details(2, 'child')
+            else:key('Home', 'Down', 'Down')
+            task_action('Cancel', 'c')
             verify_mixed(['failed','cancelled','completed','password','failed']);capture('cancelled')
-            if mouse:click(300,351);wait_frame('depth=2');capture('child-password');click(703,504);wait_frame('depth=1');click(650,435)
-            else:key('Escape','F8','Home',*['Down']*4,*['Tab']*5,'Return')
+            if mouse:task_details(4, 'child-password')
+            else:key('Escape','F8','Home',*['Down']*4)
+            task_action('Password', 'p')
             wait_frame('depth=2','field=pass');capture('password')
-            if mouse:click(400,320)
+            if mouse:click_control('Field(pass)', 'targets')
             write_path(secret)
-            if mouse:click(702,419)
+            if mouse:click_control('Ok')
             else:key('Return')
             verify_mixed(['failed','cancelled','completed','completed','failed'])
             import zipfile
             with zipfile.ZipFile(root/'repair.zip','w') as repaired:repaired.writestr('fixed.txt',b'repaired')
             (root/'repair.zip').replace(work/'bad.zip');(root/parts[1].name).rename(parts[1])
             capture('answered')
-            if mouse:click(800,435);wait_frame('depth=0');click(962,16);wait_frame('depth=1');click(580,435)
-            else:key('Escape','F8','Home',*['Tab']*4,'Return')
+            tasks_exit()
+            tasks_open()
+            if not mouse:key('Home')
+            task_action('Retry', 't')
             wait_frame('depth=2');capture('confirm')
             if any(json.loads(f.read_bytes())['attempt']==2 for f in jobs.glob('*.json')):raise RuntimeError('未经确认即重试')
-            if mouse:click(780,399)
+            if mouse:click_control('Confirm')
             else:key('Tab','Return')
             retry,statuses=mixed_state(2)
             if statuses!=['completed','completed'] or retry['parent']!=first['job_id']:raise RuntimeError('失败重试范围不符',statuses)
@@ -1306,8 +1335,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             (out/'mixed-batch.json').write_text(json.dumps(proof))
             checks=['mixed_preview','excluded','cancel_child','answered','confirmed','failed_only','kept_good']
             capture('completed')
-            if mouse:click(800,469)
-            else:key('Escape')
+            tasks_exit()
         elif batch:
             if mouse:click(19,194);click(19,218);click(115,48)
             else:key('space','Down','space','F6')
@@ -1507,7 +1535,6 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(568,548)
             else:key('Return')
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('result')
-            import runpy
             verify=runpy.run_path(str(Path(__file__).with_name('rar_readback26.py')))['verify']
             parts=verify(work,root/'readback',payload,secret,scenario=='78')
             if mouse:click(793,422)

@@ -285,12 +285,13 @@ fn encode(
     target: &Path,
     items: &[FileItem],
     opts: &CreateOptions,
+    archive_name: &str,
     c: &Control,
 ) -> Result<()> {
     let size = items
         .iter()
         .fold(0_u64, |sum, f| sum.saturating_add(f.size));
-    c.begin("stage.compress", Some(size))?;
+    c.begin_with_item("stage.compress", Some(size), archive_name)?;
     Run {
         mode: Mode::Create,
         format: opts.format,
@@ -316,6 +317,7 @@ fn encode_tar_stream(
     target: &Path,
     items: &[FileItem],
     opts: &CreateOptions,
+    archive_name: &str,
     c: &Control,
 ) -> Result<()> {
     let disk = tmp.path().join("contents.tar");
@@ -323,7 +325,7 @@ fn encode_tar_stream(
         format: Format::Tar,
         ..Default::default()
     };
-    encode(tmp, &disk, items, &tar, c)?;
+    encode(tmp, &disk, items, &tar, archive_name, c)?;
     let version = stamp(&disk)?;
     check_space(tmp.path(), version.size.saturating_add(65536))?;
     let input = FileItem {
@@ -335,7 +337,7 @@ fn encode_tar_stream(
         source_change: version.changed,
         ..Default::default()
     };
-    encode(tmp, target, &[input], opts, c)
+    encode(tmp, target, &[input], opts, archive_name, c)
 }
 
 pub fn create(
@@ -390,6 +392,8 @@ pub(crate) fn create_named(
         .ok_or_else(|| Error::option("create.filename"))?;
     validate_component(name)?;
     let dir = out.parent().ok_or_else(|| Error::option("create.target"))?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(if opts.volume.is_some() { dir } else { &out }, c)?;
     c.begin("stage.output", None)?;
     // Check an existing destination before enumerating potentially large source trees.
     // Never create a missing destination until gather() has ruled out recursion.
@@ -428,7 +432,7 @@ pub(crate) fn create_named(
         let parts = if opts.format == Format::Rar {
             #[cfg(any(windows, target_os = "linux"))]
             {
-                rar::encode(tmp, &files, opts, c, expected_rar)?
+                rar::encode(tmp, &files, opts, name, c, expected_rar)?
             }
             #[cfg(not(any(windows, target_os = "linux")))]
             {
@@ -439,9 +443,9 @@ pub(crate) fn create_named(
                 .path()
                 .join(format!("taba.{}", opts.format.output_extension()));
             if opts.format.tar_stream() {
-                encode_tar_stream(tmp, &stage, &files, opts, c)?;
+                encode_tar_stream(tmp, &stage, &files, opts, name, c)?;
             } else {
-                encode(tmp, &stage, &files, opts, c)?;
+                encode(tmp, &stage, &files, opts, name, c)?;
             }
             if let Some(v) = opts.volume {
                 split_volumes(tmp, &stage, v, c)?
@@ -616,4 +620,43 @@ fn duplicate_roots_identify_both_sources() {
     for path in paths {
         assert!(err.message.contains(&path.display().to_string()));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compression_stage_publishes_output_name_before_first_engine_callback() {
+    use std::{thread, time::Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.bin");
+    fs::write(&source, b"synthetic compression progress sample").unwrap();
+    let output = root.path().join("prepared.zip");
+    let options = CreateOptions {
+        format: Format::Zip,
+        ..Default::default()
+    };
+
+    let control = Control::default();
+    control.pause_at_bytes(Language::Chinese.text("stage.compress"), 0);
+    let worker_control = control.clone();
+    let worker = thread::spawn(move || create(&output, &[source], &options, &worker_control));
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    let progress = loop {
+        let progress = control.snapshot();
+        if progress.stage_id == Some("stage.compress")
+            && matches!(progress.phase, Phase::Pausing | Phase::Paused)
+        {
+            break progress;
+        }
+        if worker.is_finished() || Instant::now() >= deadline {
+            control.cancel();
+            let _ = worker.join();
+            panic!("compression stage did not pause");
+        }
+        thread::sleep(std::time::Duration::from_millis(1));
+    };
+
+    control.resume();
+    worker.join().unwrap().unwrap();
+    assert_eq!(progress.item, "prepared.zip");
 }
