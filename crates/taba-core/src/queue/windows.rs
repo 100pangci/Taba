@@ -587,7 +587,7 @@ fn open_pipe(name: &[u16]) -> io::Result<Handle> {
     }
 }
 
-fn start_worker() -> io::Result<()> {
+fn start_worker(state: &Path) -> io::Result<()> {
     let executable = env::current_exe()?;
     let (metadata, _) = crate::stamped_metadata(&executable)
         .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.message))?;
@@ -598,8 +598,13 @@ fn start_worker() -> io::Result<()> {
         ));
     }
     let mut command = Command::new(executable);
+    // Redirecting stdio alone still passes other inheritable handles. In
+    // particular, a caller waiting for EOF on a captured pipe would wait
+    // until the idle worker exited. Do not pin its working directory either.
     command
         .arg("__worker")
+        .current_dir(state)
+        .inherit_handles(false)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -629,7 +634,7 @@ pub(super) fn connect() -> Result<Stream> {
             {
                 if !started && error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
                     started = true;
-                    launch_error = start_worker().err();
+                    launch_error = start_worker(&dir).err();
                 }
             }
             Err(error) => return Err(Error::io(error, &dir)),

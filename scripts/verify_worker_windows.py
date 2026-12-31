@@ -15,19 +15,35 @@ import zipfile
 executable = Path(sys.argv[1]).resolve(strict=True)
 
 
-def invoke(root, environment, *arguments):
-    return subprocess.run(
+def invoke(root, environment, *arguments, sentinel=None):
+    startup = None
+    if sentinel is not None:
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [sentinel]}
+    with subprocess.Popen(
         [str(executable), *arguments, "--json"],
         cwd=root,
         env=environment,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
-        timeout=30,
-    )
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        startupinfo=startup,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired as error:
+            code = process.poll()
+            if code is None:
+                process.kill()
+            raise RuntimeError(
+                f"{arguments[0]} timed out, client exit={code}, "
+                f"published={(root / 'sample.zip').is_file()}"
+            ) from error
+        return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
-def call(root, environment, *arguments):
-    process = invoke(root, environment, *arguments)
+def call(root, environment, *arguments, sentinel=None):
+    process = invoke(root, environment, *arguments, sentinel=sentinel)
     try:
         document = json.loads(process.stdout)
     except json.JSONDecodeError as error:
@@ -142,10 +158,17 @@ def verify(root, local_app_data):
         "--request-id",
         "windows-worker-submit-v1",
     )
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # Both submitting processes inherit a file that prevents deletion while
+    # open. Neither this handle nor the captured output pipes may reach the
+    # long-lived worker, even when both clients race to start it.
+    marker = root / "caller-only.bin"
+    with marker.open("xb") as stream, ThreadPoolExecutor(max_workers=2) as pool:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        os.set_handle_inheritable(handle, True)
         submitted = list(
-            pool.map(lambda _: call(root, environment, *submit_arguments), range(2))
+            pool.map(lambda _: call(root, environment, *submit_arguments, sentinel=handle), range(2))
         )
+    marker.unlink()
     job_id = submitted[0]["job_id"]
     if any(item["job_id"] != job_id for item in submitted):
         raise RuntimeError("concurrent submissions created different jobs")
@@ -255,6 +278,7 @@ with tempfile.TemporaryDirectory(prefix="taba-worker-windows-") as temporary:
                 "retry_status": retry_status,
                 "isolated_state": True,
                 "concurrent_submit": "deduplicated",
+                "inherited_handles": "caller output closed and private marker removed",
                 "concurrent_retry": "deduplicated",
                 "foreground_overlap": "released after worker cancellation",
                 "zip_readback": "passed",
