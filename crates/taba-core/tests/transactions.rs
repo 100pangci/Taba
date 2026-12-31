@@ -1769,3 +1769,134 @@ fn reversible_zip_encoding_reopens_each_layer_and_preserves_original_name_bytes(
         2
     );
 }
+
+#[test]
+fn sibling_edits_use_raw_zip_members_across_decoders_and_restarts() {
+    let root = sandbox();
+    let dir = root.path();
+    let source = dir.join("mixed.zip");
+    let files = [dir.join("aa.txt"), dir.join("bb.txt"), dir.join("c.txt")];
+    for file in &files {
+        fs::write(file, "base").unwrap();
+    }
+    let c = &Control::default();
+    create(&source, &files, &CreateOptions::default(), c).unwrap();
+    let mut data = fs::read(&source).unwrap();
+    // Each pair spells 中 in only one of the two reversible views.
+    for (placeholder, raw) in [(b"aa.txt", b"\xd6\xd0.txt"), (b"bb.txt", b"\x92\x86.txt")] {
+        let mut hits = 0;
+        for i in 0..=data.len() - 6 {
+            if &data[i..i + 6] == placeholder {
+                let flags = if &data[i - 30..i - 26] == b"PK\x03\x04" {
+                    i - 24
+                } else {
+                    i - 38
+                };
+                data[flags + 1] &= !8;
+                data[i..i + 6].copy_from_slice(raw);
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 2);
+    }
+    fs::write(&source, data).unwrap();
+    let read = |encoding: &str| {
+        Arc::new(list(&source, None, c).unwrap())
+            .zip_names(encoding, c)
+            .unwrap()
+    };
+    let store = || edit::Store::open(&dir.join("edits")).unwrap();
+    let checkout = |encoding, name| store().checkout(&read(encoding), name, None, c).unwrap();
+    let a = checkout("cp936", "中.txt");
+    let b = checkout("cp932", "中.txt");
+    let alias = checkout("cp932", "ﾖﾐ.txt");
+    let third = checkout("gbk", "c.txt");
+    assert_ne!(a.member().index, b.member().index);
+    assert_eq!(a.member().index, alias.member().index);
+    let apply = |doc: &edit::Copy, text| {
+        fs::write(doc.path(), text).unwrap();
+        store()
+            .load(doc.id())
+            .unwrap()
+            .snapshot(c)
+            .unwrap()
+            .apply(&Control::default())
+    };
+    apply(&a, "first").unwrap();
+    apply(&b, "second").unwrap();
+    apply(&a, "base").unwrap();
+    apply(&third, "third").unwrap();
+    // The first writer restored the exact original content. A stale alias
+    // must still have lost its right to write, even after another commit.
+    let original = fs::read(&source).unwrap();
+    assert_eq!(apply(&alias, "stale").unwrap_err().code, Code::Changed);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(fs::read(alias.path()).unwrap(), b"stale");
+    for (codec, name, body) in [
+        ("gbk", "中.txt", "base"),
+        ("cp932", "中.txt", "second"),
+        ("gbk", "c.txt", "third"),
+    ] {
+        assert_eq!(
+            preview_entry(&read(codec), name, None, c).unwrap().text,
+            body
+        );
+    }
+}
+
+#[test]
+fn sibling_edits_at_different_depths_keep_each_checkout_encoding() {
+    let root = sandbox();
+    let dir = root.path();
+    let source = dir.join("outer.zip");
+    let shallow = dir.join("direct.txt");
+    let deep = dir.join("inner.zip");
+    let doc = dir.join("nested.txt");
+    let c = &Control::default();
+    fs::write(&shallow, "one").unwrap();
+    fs::write(&doc, "two").unwrap();
+    create(&deep, &[doc], &CreateOptions::default(), c).unwrap();
+    create(&source, &[deep, shallow], &CreateOptions::default(), c).unwrap();
+    let store = edit::Store::open(&dir.join("edits")).unwrap();
+    let a = Arc::new(list(&source, None, c).unwrap());
+    let inner = Arc::new(
+        a.zip_names("gbk", c)
+            .unwrap()
+            .enter("inner.zip", None, c)
+            .unwrap(),
+    );
+    let pair = [
+        store.checkout(&a, "direct.txt", None, c).unwrap(),
+        store
+            .checkout(&inner.zip_names("cp932", c).unwrap(), "nested.txt", None, c)
+            .unwrap(),
+    ];
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    thread::scope(|scope| {
+        for (i, copy) in pair.iter().enumerate() {
+            let barrier = barrier.clone();
+            scope.spawn(move || {
+                fs::write(copy.path(), format!("save-{i}")).unwrap();
+                let pending = copy.snapshot(&Control::default()).unwrap();
+                barrier.wait();
+                pending.apply(&Control::default()).unwrap();
+            });
+        }
+    });
+    let a = Arc::new(list(&source, None, c).unwrap());
+    assert_eq!(
+        preview_entry(&a, "direct.txt", None, c).unwrap().text,
+        "save-0"
+    );
+    assert_eq!(
+        preview_entry(
+            &a.enter("inner.zip", None, c).unwrap(),
+            "nested.txt",
+            None,
+            c
+        )
+        .unwrap()
+        .text,
+        "save-1"
+    );
+}

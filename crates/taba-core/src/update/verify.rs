@@ -197,7 +197,8 @@ pub(super) fn contents(
     for e in &before.entries {
         c.check()?;
         let new = by_name.get(e.path.as_str()).ok_or_else(fail)?;
-        if !same_metadata(e, new) {
+        // ZIP write-back proofs bind the raw central-directory ordinal.
+        if (before.format == Format::Zip && e.index != new.index) || !same_metadata(e, new) {
             return Err(Error::msg(Code::ReadOnly, "update.metadata").at(&e.path));
         }
         if let Some(change) = incoming.get(e.path.as_str()) {

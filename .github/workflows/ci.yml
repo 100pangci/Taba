@@ -110,6 +110,7 @@ jobs:
           scripts/verify-linux.sh target/debug/taba
           python3 -I scripts/verify_edit_quota.py target/debug/taba
           python3 -I scripts/verify_edit_restart.py target/debug/taba
+          python3 -I scripts/verify_edit_encodings.py target/debug/taba
           python3 -I scripts/verify_zip_records.py target/debug/taba
           /usr/bin/python3 -I scripts/verify_edit_soak.py target/debug/taba --seconds 12
           python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
@@ -135,6 +136,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Missing front end' }
           python -I scripts/verify_transactions.py "$out/taba.exe"
           if ($LASTEXITCODE) { throw 'Archive transaction failed' }
+          python -I scripts/verify_edit_encodings.py "$out/taba.exe"
+          if ($LASTEXITCODE) { throw 'Edit encoding check failed' }
           foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md','docs/recovery.md','docs/container-formats.md') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
@@ -196,6 +199,7 @@ jobs:
             cmp engine/7z2606-src.tar.xz "$dir/engine/7z2606-src.tar.xz"
             cmp third-party/FLUENT-ICONS.txt "$dir/third-party/FLUENT-ICONS.txt"
             python3 -I scripts/verify_transactions.py "$dir/taba"
+            python3 -I scripts/verify_edit_encodings.py "$dir/taba"
           done
           test -z "$(git status --porcelain)"
       - name: 独立显示下复验 GPUI 选提、嵌套写回与取消替换
