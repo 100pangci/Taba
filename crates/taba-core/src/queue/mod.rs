@@ -8,12 +8,76 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
+pub mod completion;
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod journal;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
+mod reservation;
+#[cfg(any(windows, target_os = "linux"))]
+pub use reservation::foreground;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use reservation::reserve;
+#[cfg(any(windows, target_os = "linux"))]
 mod service;
 #[cfg(target_os = "linux")]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(any(windows, target_os = "linux"))]
 pub use service::{jobs, jobs_interactive, submit, worker};
+
+/// A hint for opening F8. Never create a directory or start a worker just
+/// to show local history. The worker still verifies the store before use.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn has_records() -> bool {
+    #[cfg(target_os = "linux")]
+    use unix::state_path;
+    #[cfg(windows)]
+    use windows::state_path;
+    state_path()
+        .ok()
+        .and_then(|root| fs::read_dir(root.join("jobs-v1")).ok())
+        .is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.path().extension() == Some("json".as_ref())
+                    && entry.file_type().is_ok_and(|ty| ty.is_file())
+            })
+        })
+}
+
+/// Export a fresh projection, never the job database, a live collision or
+/// untrusted engine output. Publish through the same no-clobber transaction
+/// used for other sidecars.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn export_failures(id: &str, path: &Path) -> Result<usize> {
+    use serde_json::json;
+    let job = jobs("show", id, "", "", None)?;
+    let items = job["children"]
+        .as_array()
+        .ok_or_else(|| Error::option("service.protocol"))?;
+    let failures = items
+        .iter()
+        .filter(|child| {
+            matches!(
+                child["status"].as_str(),
+                Some("failed" | "interrupted" | "cancelled" | "partial" | "skipped")
+            )
+        })
+        .map(|child| {
+            json!({"child":child["id"],"status":child["status"],
+                            "source":child["source"],"dest":child["dest"],"bytes":child["bytes"],
+                            "retryable":child["retryable"]})
+        })
+        .collect::<Vec<_>>();
+    if failures.is_empty() {
+        return Err(Error::option("jobs.no_failures"));
+    }
+    let content = serde_json::to_vec_pretty(&json!({"job_id":id,"failures":failures}))
+        .map_err(std::io::Error::other)?;
+    save_sidecar(path, None, &content)?;
+    Ok(failures.len())
+}
 
 // 不把已解密的目录名保存在任务库中。重开同一来源后，从有界索引恢复选择。
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -382,7 +446,7 @@ impl Plan {
         crate::extract::map_with_control(a, &selected, Some(c))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn refresh(&mut self) -> Result<()> {
         self.refresh_with(&Control::default())
     }

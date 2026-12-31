@@ -390,6 +390,8 @@ pub(crate) fn create_named(
         .ok_or_else(|| Error::option("create.filename"))?;
     validate_component(name)?;
     let dir = out.parent().ok_or_else(|| Error::option("create.target"))?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(if opts.volume.is_some() { dir } else { &out }, c)?;
     c.begin("stage.output", None)?;
     // Check an existing destination before enumerating potentially large source trees.
     // Never create a missing destination until gather() has ruled out recursion.

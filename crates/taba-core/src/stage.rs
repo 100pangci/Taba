@@ -335,11 +335,11 @@ impl Stage {
         expected: Option<&DirGuard>,
     ) -> Result<()> {
         let apply = || self.publish_inner(from, to, expected);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             crate::queue::journal::deliver(from, to, apply)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             apply()
         }
@@ -366,11 +366,11 @@ impl Stage {
         prior: Prior<'_>,
     ) -> Result<()> {
         let apply = || self.swap_inner(from, to, before, saved, prior);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             crate::queue::journal::deliver(from, to, apply)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             apply()
         }

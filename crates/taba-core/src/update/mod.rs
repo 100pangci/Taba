@@ -903,6 +903,8 @@ impl UpdatePlan {
             return Err(Error::conflict(&t.path));
         }
         let source = &self.source;
+        #[cfg(any(windows, target_os = "linux"))]
+        let _reservation = crate::queue::reserve(source, c)?;
         self.check(a, c)?;
         a.writable(c)?;
         let dir = source

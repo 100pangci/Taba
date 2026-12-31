@@ -21,6 +21,7 @@ natord = "1"
 filetime = "0.2"
 time = { version = "0.3", features = ["local-offset","formatting"] }
 fs2 = "0.4"
+getrandom = "0.4"
 encoding_rs = "0.8"
 regex = "1"
 
@@ -30,7 +31,7 @@ crc32fast = "1"
 linux-raw-sys = { version = "0.12", features = ["general"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Globalization","Win32_UI_Shell"] }
+windows-sys = { workspace = true, features = ["Win32_Globalization","Win32_UI_Shell","Win32_System_Pipes","Win32_Security_Authorization","Win32_System_Registry","Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Ioctl"] }

@@ -1,0 +1,1106 @@
+use super::*;
+use std::{
+    env,
+    fs::File,
+    io::{self, Read, Write},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
+    process::{Command, Stdio},
+    ptr, slice, thread,
+    time::Duration,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW,
+};
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+        ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        ERROR_PIPE_NOT_CONNECTED, GENERIC_ALL, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
+    Security::{
+        ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
+        },
+        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
+        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+        TOKEN_QUERY, TOKEN_USER, TokenUser,
+    },
+    Storage::FileSystem::{
+        CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, OPEN_EXISTING,
+        PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        WRITE_OWNER, WriteFile,
+    },
+    System::{
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+        Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+            GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        },
+        Threading::{
+            CREATE_NO_WINDOW, CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+        },
+    },
+};
+#[cfg(test)]
+use windows_sys::Win32::{
+    Security::PROTECTED_DACL_SECURITY_INFORMATION, Storage::FileSystem::WRITE_DAC,
+};
+
+const MAX_IO: usize = 64 * 1024;
+const IO_TIMEOUT_MS: u32 = 4_000;
+const PIPE_ATTEMPTS: usize = 100;
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct Sid {
+    _storage: Vec<usize>,
+    value: windows_sys::Win32::Security::PSID,
+}
+
+fn sid_text(value: windows_sys::Win32::Security::PSID) -> io::Result<String> {
+    let mut text = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(value, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result = unsafe {
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(slice::from_raw_parts(text, len))
+    };
+    unsafe {
+        LocalFree(text.cast());
+    }
+    Ok(result)
+}
+
+impl Sid {
+    fn text(&self) -> io::Result<String> {
+        sid_text(self.value)
+    }
+
+    fn same_as(&self, other: &Sid) -> bool {
+        unsafe { EqualSid(self.value, other.value) != 0 }
+    }
+}
+
+fn token_sid(token: HANDLE) -> io::Result<Sid> {
+    let mut bytes = 0;
+    unsafe {
+        GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut bytes);
+    }
+    if bytes == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let words = (bytes as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut storage = vec![0usize; words];
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            bytes,
+            &mut bytes,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let value = unsafe { (*(storage.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+    if value.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "missing process user SID",
+        ));
+    }
+    Ok(Sid {
+        _storage: storage,
+        value,
+    })
+}
+
+fn process_sid(process: HANDLE) -> io::Result<Sid> {
+    let mut token = ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = Handle(token);
+    token_sid(token.0)
+}
+
+fn current_sid() -> io::Result<Sid> {
+    process_sid(unsafe { GetCurrentProcess() })
+}
+
+fn sid_for_process(pid: u32) -> io::Result<Sid> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = Handle(process);
+    process_sid(process.0)
+}
+
+fn check_process_sid(pipe: HANDLE, server: bool, expected: &Sid) -> io::Result<()> {
+    let mut pid = 0;
+    let ok = unsafe {
+        if server {
+            GetNamedPipeServerProcessId(pipe, &mut pid)
+        } else {
+            GetNamedPipeClientProcessId(pipe, &mut pid)
+        }
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let actual = sid_for_process(pid)?;
+    if !expected.same_as(&actual) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "named pipe peer SID mismatch",
+        ));
+    }
+    Ok(())
+}
+
+struct SecurityDescriptor(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+
+impl SecurityDescriptor {
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let wide = sddl.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut descriptor = ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                1,
+                &mut descriptor,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(descriptor))
+    }
+
+    fn for_pipe(sid: &Sid) -> io::Result<Self> {
+        Self::from_sddl(&format!("D:P(A;;GA;;;{})", sid.text()?))
+    }
+
+    fn for_jobs_directory(sid: &Sid) -> io::Result<Self> {
+        let sid = sid.text()?;
+        Self::from_sddl(&format!("O:{sid}D:P(A;OICI;GA;;;{sid})"))
+    }
+
+    #[cfg(test)]
+    fn dacl(&self) -> io::Result<*mut windows_sys::Win32::Security::ACL> {
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut dacl = ptr::null_mut();
+        if unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) }
+            == 0
+            || present == 0
+            || dacl.is_null()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "missing private DACL",
+            ));
+        }
+        Ok(dacl)
+    }
+}
+
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(self.0.cast());
+        }
+    }
+}
+
+struct DirectorySecurity {
+    _descriptor: SecurityDescriptor,
+    owner: windows_sys::Win32::Security::PSID,
+    dacl: Option<*mut ACL>,
+    dacl_protected: bool,
+}
+
+fn directory_security(handle: HANDLE) -> io::Result<DirectorySecurity> {
+    let mut owner = ptr::null_mut();
+    let mut descriptor = ptr::null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        if !descriptor.is_null() {
+            unsafe {
+                LocalFree(descriptor.cast());
+            }
+        }
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let descriptor = SecurityDescriptor(descriptor);
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut checked_dacl = ptr::null_mut();
+    if unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor.0,
+            &mut present,
+            &mut checked_dacl,
+            &mut defaulted,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(DirectorySecurity {
+        _descriptor: descriptor,
+        owner,
+        dacl: (present != 0 && !checked_dacl.is_null()).then_some(checked_dacl),
+        dacl_protected: control & SE_DACL_PROTECTED != 0,
+    })
+}
+
+fn trusted_owner(owner: windows_sys::Win32::Security::PSID, sid: &Sid) -> bool {
+    if owner.is_null() {
+        return false;
+    }
+    if unsafe { EqualSid(owner, sid.value) } != 0 {
+        return true;
+    }
+    sid_text(owner).is_ok_and(|text| text == "S-1-5-32-544")
+}
+
+fn validate_jobs_dacl(security: &DirectorySecurity, sid: &Sid) -> io::Result<()> {
+    let Some(dacl) = security.dacl else {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "missing jobs directory DACL",
+        ));
+    };
+    if !security.dacl_protected {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unprotected jobs directory DACL",
+        ));
+    }
+    let mut info = ACL_SIZE_INFORMATION::default();
+    if unsafe {
+        GetAclInformation(
+            dacl,
+            (&raw mut info).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if info.AceCount != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unexpected jobs directory ACE count",
+        ));
+    }
+    let mut raw_ace = ptr::null_mut();
+    if unsafe { GetAce(dacl, 0, &mut raw_ace) } == 0 || raw_ace.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let header = unsafe { (*raw_ace.cast::<ACCESS_ALLOWED_ACE>()).Header };
+    let expected_flags = (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) as u8;
+    if header.AceType != ACCESS_ALLOWED_ACE_TYPE
+        || (header.AceSize as usize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+        || header.AceFlags != expected_flags
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "untrusted jobs directory DACL",
+        ));
+    }
+    let ace = raw_ace.cast::<ACCESS_ALLOWED_ACE>();
+    let file_all_access = windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    let actual_mask = unsafe { (*ace).Mask };
+    let user: windows_sys::Win32::Security::PSID =
+        unsafe { ptr::addr_of!((*ace).SidStart).cast_mut().cast() };
+    if (actual_mask != GENERIC_ALL && actual_mask != file_all_access)
+        || user.is_null()
+        || unsafe { EqualSid(user, sid.value) } == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "untrusted jobs directory DACL",
+        ));
+    }
+    Ok(())
+}
+
+fn open_directory(path: &Path, access: u32) -> io::Result<File> {
+    File::options()
+        .access_mode(access)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+fn ensure_directory_path(path: &Path) -> Result<()> {
+    use std::path::Component;
+
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(Error::option("service.absolute"));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::option("service.absolute"))?;
+    for ancestor in parent.ancestors() {
+        let (metadata, _) = crate::stamped_metadata(ancestor)?;
+        if !metadata.is_dir() || crate::reparse(&metadata) {
+            return Err(Error::msg(Code::Permission, "service.permissions").at(ancestor));
+        }
+    }
+    Ok(())
+}
+
+fn create_directory(path: &Path, attributes: *const SECURITY_ATTRIBUTES) -> io::Result<bool> {
+    let wide = crate::win_path(path);
+    if unsafe { CreateDirectoryW(wide.as_ptr(), attributes) } != 0 {
+        return Ok(true);
+    }
+    let error = unsafe { GetLastError() };
+    if error == ERROR_ALREADY_EXISTS {
+        Ok(false)
+    } else {
+        Err(io::Error::from_raw_os_error(error as i32))
+    }
+}
+
+fn check_directory_handle(file: &File, path: &Path) -> Result<()> {
+    let metadata = file.metadata().map_err(|e| Error::io(e, path))?;
+    if !metadata.is_dir() || crate::reparse(&metadata) {
+        return Err(Error::msg(Code::Permission, "service.permissions").at(path));
+    }
+    Ok(())
+}
+
+fn ensure_taba_directory(path: &Path, sid: &Sid) -> Result<()> {
+    let created = create_directory(path, ptr::null()).map_err(|e| Error::io(e, path))?;
+    let access = FILE_READ_ATTRIBUTES | READ_CONTROL | if created { WRITE_OWNER } else { 0 };
+    let file = open_directory(path, access).map_err(|e| Error::io(e, path))?;
+    check_directory_handle(&file, path)?;
+    if created {
+        let status = unsafe {
+            SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                sid.value,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            return Err(Error::io(io::Error::from_raw_os_error(status as i32), path));
+        }
+    }
+    let security = directory_security(file.as_raw_handle()).map_err(|e| Error::io(e, path))?;
+    if !trusted_owner(security.owner, sid) {
+        return Err(Error::msg(Code::Permission, "service.permissions").at(path));
+    }
+    Ok(())
+}
+
+fn ensure_jobs_directory(path: &Path, sid: &Sid) -> Result<()> {
+    let descriptor = SecurityDescriptor::for_jobs_directory(sid).map_err(|e| Error::io(e, path))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    create_directory(path, &attributes).map_err(|e| Error::io(e, path))?;
+    let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL)
+        .map_err(|e| Error::io(e, path))?;
+    check_directory_handle(&file, path)?;
+    let security = directory_security(file.as_raw_handle()).map_err(|e| Error::io(e, path))?;
+    if !trusted_owner(security.owner, sid) {
+        return Err(Error::msg(Code::Permission, "service.permissions").at(path));
+    }
+    validate_jobs_dacl(&security, sid).map_err(|e| Error::io(e, path))?;
+    Ok(())
+}
+
+pub(super) fn private(dir: PathBuf) -> Result<PathBuf> {
+    ensure_directory_path(&dir)?;
+    let sid = current_sid().map_err(|e| Error::io(e, &dir))?;
+    let leaf = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| Error::msg(Code::Permission, "service.permissions").at(&dir))?;
+    if leaf.eq_ignore_ascii_case("jobs-v1") || leaf.eq_ignore_ascii_case("locks") {
+        let parent_is_taba = dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("taba"));
+        if !parent_is_taba {
+            return Err(Error::msg(Code::Permission, "service.permissions").at(&dir));
+        }
+        ensure_jobs_directory(&dir, &sid)?;
+    } else if leaf.eq_ignore_ascii_case("taba") {
+        ensure_taba_directory(&dir, &sid)?;
+    } else {
+        return Err(Error::msg(Code::Permission, "service.permissions").at(&dir));
+    }
+    Ok(dir)
+}
+
+pub(super) fn state_path() -> Result<PathBuf> {
+    let local = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| Error::option("service.state"))?;
+    Ok(local.join("taba"))
+}
+
+pub(super) fn state() -> Result<PathBuf> {
+    private(state_path()?)
+}
+
+pub(super) fn boot_id() -> Option<String> {
+    let subkey = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters"
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let name = "BootId".encode_utf16().chain([0]).collect::<Vec<_>>();
+    let mut value = 0u32;
+    let mut value_type = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            &mut value_type,
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    if status != 0 || value_type != REG_DWORD || size != 4 || value == 0 {
+        return None;
+    }
+    boot_id_digest(value)
+}
+
+fn boot_id_digest(value: u32) -> Option<String> {
+    (value != 0).then(|| crate::sha256_hex(&value.to_le_bytes()))
+}
+
+fn pipe_name(dir: &Path, sid: &Sid) -> Result<Vec<u16>> {
+    let identity = format!(
+        "{}\0{}",
+        sid.text().map_err(|e| Error::io(e, dir))?,
+        dir.as_os_str().to_string_lossy().to_lowercase()
+    );
+    let hash = crate::sha256_hex(identity.as_bytes());
+    Ok(format!(r"\\.\pipe\Taba-v1-{}", &hash[..32])
+        .encode_utf16()
+        .chain([0])
+        .collect())
+}
+
+fn create_pipe(name: &[u16], sid: &Sid, first: bool) -> io::Result<Handle> {
+    let mode = FILE_FLAG_OVERLAPPED
+        | PIPE_ACCESS_DUPLEX
+        | if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
+    let descriptor = SecurityDescriptor::for_pipe(sid)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            MAX_IO as u32,
+            MAX_IO as u32,
+            0,
+            &attributes,
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(Handle(pipe))
+    }
+}
+
+fn open_pipe(name: &[u16]) -> io::Result<Handle> {
+    let pipe = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            windows_sys::Win32::Foundation::GENERIC_READ
+                | windows_sys::Win32::Foundation::GENERIC_WRITE,
+            0,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            ptr::null_mut(),
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(Handle(pipe))
+    }
+}
+
+fn start_worker() -> io::Result<()> {
+    let executable = env::current_exe()?;
+    let (metadata, _) = crate::stamped_metadata(&executable)
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.message))?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "worker executable is not a regular file",
+        ));
+    }
+    let mut command = Command::new(executable);
+    command
+        .arg("__worker")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command.spawn()?;
+    Ok(())
+}
+
+pub(super) fn connect() -> Result<Stream> {
+    let dir = state()?;
+    let sid = current_sid().map_err(|e| Error::io(e, &dir))?;
+    let name = pipe_name(&dir, &sid)?;
+    let mut launch_error = None;
+
+    let mut started = false;
+    for _ in 0..PIPE_ATTEMPTS {
+        match open_pipe(&name) {
+            Ok(pipe) => {
+                check_process_sid(pipe.0, true, &sid).map_err(|e| Error::io(e, &dir))?;
+                return Ok(Stream { pipe });
+            }
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|value| value as u32),
+                    Some(ERROR_FILE_NOT_FOUND) | Some(ERROR_PIPE_BUSY)
+                ) =>
+            {
+                if !started && error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
+                    started = true;
+                    launch_error = start_worker().err();
+                }
+            }
+            Err(error) => return Err(Error::io(error, &dir)),
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    let error = launch_error.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::TimedOut, "worker pipe did not become ready")
+    });
+    Err(Error::io(error, dir))
+}
+
+struct Pending {
+    event: Handle,
+    overlapped: OVERLAPPED,
+}
+
+impl Pending {
+    fn new() -> io::Result<Box<Self>> {
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Box::new(Self {
+            event: Handle(event),
+            overlapped: OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            },
+        }))
+    }
+}
+
+pub(super) struct Listener {
+    name: Vec<u16>,
+    sid: Sid,
+    pipe: Handle,
+    pending: Option<Box<Pending>>,
+    connected: bool,
+}
+
+impl Listener {
+    pub(super) fn bind() -> Result<Self> {
+        let dir = state()?;
+        let sid = current_sid().map_err(|e| Error::io(e, &dir))?;
+        let name = pipe_name(&dir, &sid)?;
+        let pipe = create_pipe(&name, &sid, true).map_err(|e| Error::io(e, &dir))?;
+        Ok(Self {
+            name,
+            sid,
+            pipe,
+            pending: None,
+            connected: false,
+        })
+    }
+
+    fn cancel_pending(&mut self) {
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
+        unsafe {
+            CancelIoEx(self.pipe.0, &pending.overlapped);
+            WaitForSingleObject(pending.event.0, u32::MAX);
+        }
+        self.pending = None;
+    }
+
+    fn reset_pipe(&mut self) {
+        self.cancel_pending();
+        unsafe {
+            DisconnectNamedPipe(self.pipe.0);
+        }
+        self.connected = false;
+    }
+
+    pub(super) fn accept(&mut self) -> Result<Option<Stream>> {
+        let pipe = self.pipe.0;
+        if !self.connected && self.pending.is_none() {
+            let mut pending = Pending::new().map_err(|e| Error::io(e, "named pipe"))?;
+            let result = unsafe { ConnectNamedPipe(pipe, &mut pending.overlapped) };
+            if result != 0 {
+                self.connected = true;
+            } else {
+                let error = unsafe { GetLastError() };
+                if error == ERROR_IO_PENDING {
+                    self.pending = Some(pending);
+                    return Ok(None);
+                }
+                if error == ERROR_PIPE_CONNECTED {
+                    self.connected = true;
+                } else if matches!(
+                    error,
+                    ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA | ERROR_BROKEN_PIPE
+                ) {
+                    self.reset_pipe();
+                    return Ok(None);
+                } else {
+                    return Err(Error::io(
+                        io::Error::from_raw_os_error(error as i32),
+                        "named pipe",
+                    ));
+                }
+            }
+        }
+        if !self.connected {
+            let pending = self.pending.as_ref().unwrap();
+            match unsafe { WaitForSingleObject(pending.event.0, 0) } {
+                WAIT_TIMEOUT => return Ok(None),
+                WAIT_OBJECT_0 => {
+                    let mut transferred = 0;
+                    if unsafe {
+                        GetOverlappedResult(pipe, &pending.overlapped, &mut transferred, 0)
+                    } == 0
+                    {
+                        let error = unsafe { GetLastError() };
+                        self.reset_pipe();
+                        if matches!(
+                            error,
+                            ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA | ERROR_BROKEN_PIPE
+                        ) {
+                            return Ok(None);
+                        }
+                        return Err(Error::io(
+                            io::Error::from_raw_os_error(error as i32),
+                            "named pipe",
+                        ));
+                    }
+                    self.pending = None;
+                    self.connected = true;
+                }
+                _ => {
+                    self.reset_pipe();
+                    return Err(Error::io(io::Error::last_os_error(), "named pipe"));
+                }
+            }
+        }
+        // Keep the first-instance guard effective for the entire lifetime
+        // of the listener. A previous client may still be reading its reply.
+        let next =
+            create_pipe(&self.name, &self.sid, false).map_err(|e| Error::io(e, "named pipe"))?;
+        let pipe = std::mem::replace(&mut self.pipe, next);
+        self.connected = false;
+        self.pending = None;
+        if check_process_sid(pipe.0, false, &self.sid).is_err() {
+            unsafe {
+                DisconnectNamedPipe(pipe.0);
+            }
+            return Ok(None);
+        }
+        Ok(Some(Stream { pipe }))
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.cancel_pending();
+    }
+}
+
+pub(super) struct Stream {
+    pipe: Handle,
+}
+
+impl Stream {
+    fn transfer(&self, buffer: *mut u8, length: usize, writing: bool) -> io::Result<usize> {
+        let length = length.min(MAX_IO);
+        if length == 0 {
+            return Ok(0);
+        }
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let event = Handle(event);
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+        let mut transferred = 0;
+        let result = unsafe {
+            if writing {
+                WriteFile(
+                    self.pipe.0,
+                    buffer.cast_const().cast(),
+                    length as u32,
+                    &mut transferred,
+                    &mut overlapped,
+                )
+            } else {
+                ReadFile(
+                    self.pipe.0,
+                    buffer.cast(),
+                    length as u32,
+                    &mut transferred,
+                    &mut overlapped,
+                )
+            }
+        };
+        if result != 0 {
+            return Ok(transferred as usize);
+        }
+        let error = unsafe { GetLastError() };
+        if error != ERROR_IO_PENDING {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        match unsafe { WaitForSingleObject(event.0, IO_TIMEOUT_MS) } {
+            WAIT_OBJECT_0 => {
+                if unsafe { GetOverlappedResult(self.pipe.0, &overlapped, &mut transferred, 0) }
+                    == 0
+                {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(transferred as usize)
+                }
+            }
+            WAIT_TIMEOUT => {
+                unsafe {
+                    CancelIoEx(self.pipe.0, &overlapped);
+                    WaitForSingleObject(event.0, u32::MAX);
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "named pipe I/O timed out",
+                ))
+            }
+            _ => {
+                let error = io::Error::last_os_error();
+                unsafe {
+                    CancelIoEx(self.pipe.0, &overlapped);
+                    WaitForSingleObject(event.0, u32::MAX);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.transfer(buffer.as_mut_ptr(), buffer.len(), false)
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.transfer(buffer.as_ptr().cast_mut(), buffer.len(), true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);
+
+    fn test_listener() -> Listener {
+        let sid = current_sid().unwrap();
+        let suffix = NEXT_PIPE.fetch_add(1, Ordering::Relaxed);
+        let name = format!(r"\\.\pipe\Taba-test-{}-{suffix}", std::process::id())
+            .encode_utf16()
+            .chain([0])
+            .collect::<Vec<_>>();
+        let pipe = create_pipe(&name, &sid, true).unwrap();
+        Listener {
+            name,
+            sid,
+            pipe,
+            pending: None,
+            connected: false,
+        }
+    }
+
+    fn connect_test(listener: &Listener) -> Stream {
+        open_pipe(&listener.name)
+            .and_then(|pipe| {
+                check_process_sid(pipe.0, true, &listener.sid)?;
+                Ok(Stream { pipe })
+            })
+            .unwrap()
+    }
+
+    fn set_test_dacl(path: &Path, sddl: &str) {
+        let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
+        let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC).unwrap();
+        let dacl = descriptor.dacl().unwrap();
+        let status = unsafe {
+            SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, 0);
+    }
+
+    fn dacl_snapshot(path: &Path) -> Vec<u8> {
+        let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
+        let security = directory_security(file.as_raw_handle()).unwrap();
+        let dacl = security.dacl.unwrap();
+        unsafe { slice::from_raw_parts(dacl.cast::<u8>(), (*dacl).AclSize as usize).to_vec() }
+    }
+
+    #[test]
+    fn private_rejects_relative_paths() {
+        assert!(private(PathBuf::from("relative-state")).is_err());
+    }
+
+    #[test]
+    fn existing_taba_dacl_is_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("taba");
+        private(dir.clone()).unwrap();
+        set_test_dacl(&dir, "D:P(A;;GA;;;WD)");
+        let before = dacl_snapshot(&dir);
+        assert_eq!(private(dir.clone()).unwrap(), dir);
+        assert_eq!(dacl_snapshot(&dir), before);
+    }
+
+    #[test]
+    fn new_jobs_directory_has_only_the_current_user_oici_acl() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("taba");
+        private(parent.clone()).unwrap();
+        let dir = parent.join("jobs-v1");
+        private(dir.clone()).unwrap();
+        let sid = current_sid().unwrap();
+        let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
+        let security = directory_security(file.as_raw_handle()).unwrap();
+        assert!(unsafe { EqualSid(sid.value, security.owner) != 0 });
+        validate_jobs_dacl(&security, &sid).unwrap();
+        let before = dacl_snapshot(&dir);
+        assert_eq!(private(dir.clone()).unwrap(), dir);
+        assert_eq!(dacl_snapshot(&dir), before);
+    }
+
+    #[test]
+    fn new_locks_directory_has_the_same_private_acl_as_jobs() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("taba");
+        private(parent.clone()).unwrap();
+        let dir = parent.join("locks");
+        private(dir.clone()).unwrap();
+        let sid = current_sid().unwrap();
+        let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
+        let security = directory_security(file.as_raw_handle()).unwrap();
+        assert!(unsafe { EqualSid(sid.value, security.owner) != 0 });
+        validate_jobs_dacl(&security, &sid).unwrap();
+    }
+
+    #[test]
+    fn existing_untrusted_jobs_dacl_is_rejected_without_rewriting_it() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("taba");
+        private(parent.clone()).unwrap();
+        let dir = parent.join("jobs-v1");
+        private(dir.clone()).unwrap();
+        set_test_dacl(&dir, "D:P(A;;GA;;;WD)");
+        let before = dacl_snapshot(&dir);
+        assert!(private(dir.clone()).is_err());
+        assert_eq!(dacl_snapshot(&dir), before);
+    }
+
+    #[test]
+    fn boot_id_digest_rejects_zero_and_hashes_the_registry_value() {
+        assert_eq!(boot_id_digest(0), None);
+        let value = 0x1234_5678;
+        assert_eq!(
+            boot_id_digest(value),
+            Some(crate::sha256_hex(&value.to_le_bytes()))
+        );
+    }
+
+    #[test]
+    fn accept_returns_none_while_idle() {
+        let mut listener = test_listener();
+        let start = std::time::Instant::now();
+        assert!(listener.accept().unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn listener_accepts_another_client_before_the_previous_one_closes() {
+        let mut listener = test_listener();
+        let mut first = connect_test(&listener);
+        let mut server = listener.accept().unwrap().unwrap();
+        assert!(create_pipe(&listener.name, &listener.sid, true).is_err());
+        let mut second = connect_test(&listener);
+        let mut second_server = listener.accept().unwrap().unwrap();
+        server.write_all(b"first").unwrap();
+        second_server.write_all(b"later").unwrap();
+        let mut bytes = [0; 5];
+        second.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"later");
+        first.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"first");
+        drop(connect_test(&listener));
+        drop(listener.accept().unwrap());
+        let mut next = connect_test(&listener);
+        let mut server = listener.accept().unwrap().unwrap();
+        next.write_all(b"again").unwrap();
+        server.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"again");
+    }
+
+    #[test]
+    fn stream_transfers_bytes_and_checks_both_peers() {
+        let mut listener = test_listener();
+        assert!(listener.accept().unwrap().is_none());
+        let mut client = connect_test(&listener);
+        let mut server = None;
+        for _ in 0..100 {
+            if let Some(stream) = listener.accept().unwrap() {
+                server = Some(stream);
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut server = server.expect("pipe client was not accepted");
+        let sent = b"synthetic worker request";
+        client.write_all(sent).unwrap();
+        let mut received = [0; 24];
+        server.read_exact(&mut received).unwrap();
+        assert_eq!(&received, sent);
+        server.write_all(b"synthetic response").unwrap();
+        let mut response = [0; 18];
+        client.read_exact(&mut response).unwrap();
+        assert_eq!(&response, b"synthetic response");
+    }
+
+    #[test]
+    fn stream_read_times_out_after_four_seconds() {
+        let mut listener = test_listener();
+        assert!(listener.accept().unwrap().is_none());
+        let _client = connect_test(&listener);
+        let mut server = None;
+        for _ in 0..100 {
+            if let Some(stream) = listener.accept().unwrap() {
+                server = Some(stream);
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut server = server.expect("pipe client was not accepted");
+        let mut byte = [0];
+        let start = std::time::Instant::now();
+        assert_eq!(
+            server.read(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(start.elapsed() >= Duration::from_millis(3_900));
+        assert!(start.elapsed() < Duration::from_secs(6));
+    }
+}

@@ -369,6 +369,9 @@ impl Engine {
         }
         // 探测之后程序被替换时立即停止，不再执行。
         self.unchanged()?;
+        // Reject unsupported suspension without terminating an in-flight encode.
+        #[cfg(windows)]
+        let _pause = c.block_pause("runner.pause")?;
         let mut task = Process::spawn(cmd, &self.path)?;
         if let Some(pass) = pass {
             // The validated input plus newline fits in one empty Linux pipe

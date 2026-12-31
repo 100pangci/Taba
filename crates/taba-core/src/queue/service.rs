@@ -1,88 +1,24 @@
 //! 单写者：所有状态转换、答复和持久化均由同一事件循环串行处理。
+#[cfg(target_os = "linux")]
+use super::unix::{Listener, Stream, connect, private, state};
+#[cfg(windows)]
+use super::windows::{Listener, Stream, connect, private, state};
 use super::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    env,
-    fs::{File, OpenOptions},
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
-            net::{UnixListener, UnixStream},
-            process::CommandExt,
-        },
-    },
-    process::{Command, Stdio},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+mod after;
+mod recover;
+mod schedule;
 const MAX: usize = 8 * 1024 * 1024;
-fn uid() -> u32 {
-    unsafe { libc::geteuid() }
-}
-fn private(dir: PathBuf) -> Result<PathBuf> {
-    if !dir.is_absolute() {
-        return Err(Error::option("service.absolute"));
-    }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    let m = dir.symlink_metadata()?;
-    if !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 || dir.canonicalize()? != dir {
-        return Err(Error::msg(Code::Permission, "service.permissions"));
-    }
-    Ok(dir)
-}
-fn xdg(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-fn state() -> Result<PathBuf> {
-    private(
-        xdg("XDG_STATE_HOME")
-            .or_else(|| xdg("HOME").map(|h| h.join(".local/state")))
-            .ok_or_else(|| Error::option("service.state"))?
-            .join("taba"),
-    )
-}
-fn socket() -> Result<PathBuf> {
-    let d = if let Some(r) = xdg("XDG_RUNTIME_DIR") {
-        private(private(r)?.join("taba"))?
-    } else {
-        private(PathBuf::from(format!("/tmp/taba-{}", uid())))?
-    };
-    let hash = sha256_hex(state()?.as_os_str().as_encoded_bytes());
-    Ok(d.join(format!("v1-{}.sock", &hash[..16])))
-}
-fn peer(s: &UnixStream) -> Result<()> {
-    let mut u: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut n = std::mem::size_of_val(&u) as libc::socklen_t;
-    // SO_PEERCRED 由内核在连接时记录，不信任报文中的身份。
-    if unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut u as *mut libc::ucred).cast(),
-            &mut n,
-        )
-    } != 0
-        || u.uid != uid()
-    {
-        return Err(Error::msg(Code::Permission, "service.identity"));
-    }
-    s.set_read_timeout(Some(Duration::from_secs(4)))?;
-    s.set_write_timeout(Some(Duration::from_secs(4)))?;
-    Ok(())
-}
-fn send(s: &mut UnixStream, bytes: &[u8]) -> Result<()> {
+fn send(s: &mut Stream, bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX {
         return Err(Error::msg(Code::Limit, "service.length"));
     }
@@ -90,7 +26,7 @@ fn send(s: &mut UnixStream, bytes: &[u8]) -> Result<()> {
     s.write_all(bytes)?;
     Ok(())
 }
-fn recv(s: &mut UnixStream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+fn recv(s: &mut Stream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     let mut len = [0; 4];
     s.read_exact(&mut len)?;
     let size = u32::from_be_bytes(len) as usize;
@@ -100,95 +36,6 @@ fn recv(s: &mut UnixStream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(vec![0; size]);
     s.read_exact(&mut bytes)?;
     Ok(bytes)
-}
-fn start() -> Result<()> {
-    // A portable binary can be renamed. Re-launch the current executable
-    // without selecting a different build from the same directory.
-    let exe = env::current_exe()?;
-    let running = fs::metadata("/proc/self/exe")?;
-    let path = fs::symlink_metadata(&exe)?;
-    if !path.is_file() || (path.dev(), path.ino()) != (running.dev(), running.ino()) {
-        return Err(Error::msg(Code::Changed, "engine.changed").at(&exe));
-    }
-    let mut service = Command::new("/usr/bin/systemd-run");
-    service.args([
-        "--user",
-        "--quiet",
-        "--collect",
-        "--service-type=exec",
-        "--property=UMask=0077",
-        "--property=LimitCORE=0",
-        "--property=StandardOutput=null",
-        "--property=StandardError=null",
-    ]);
-    for key in [
-        "XDG_STATE_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_RUNTIME_DIR",
-        "TABA_RAR",
-        "HOME",
-    ] {
-        if let Some(p) = xdg(key) {
-            service.arg(format!("--setenv={key}={}", p.display()));
-        }
-    }
-    if xdg("XDG_RUNTIME_DIR").is_some()
-        && service
-            .arg(&exe)
-            .arg("__worker")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    {
-        return Ok(());
-    }
-    let mut cmd = Command::new(exe);
-    cmd.arg("__worker")
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn()?;
-    thread::spawn(move || child.wait());
-    Ok(())
-}
-fn connect() -> Result<UnixStream> {
-    let p = socket()?;
-    for i in 0..100 {
-        if let Ok(m) = p.symlink_metadata()
-            && (!m.file_type().is_socket() || m.uid() != uid() || m.mode() & 0o077 != 0)
-        {
-            return Err(Error::msg(Code::Permission, "service.socket"));
-        }
-        match UnixStream::connect(&p) {
-            Ok(s) => {
-                peer(&s)?;
-                return Ok(s);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) => {}
-            Err(e) => return Err(e.into()),
-        }
-        if i == 0 {
-            start()?
-        }
-        thread::sleep(Duration::from_millis(30));
-    }
-    Err(Error::msg(Code::Io, "service.connect"))
 }
 #[derive(Serialize, Deserialize)]
 struct Request {
@@ -207,14 +54,35 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
     let bytes = serde_json::to_vec(&req).map_err(|_| Error::option("service.path"))?;
     send(&mut s, &bytes)?;
     send(&mut s, password.unwrap_or_default().as_bytes())?;
-    let v: Value = serde_json::from_slice(&recv(&mut s, MAX)?)
-        .map_err(|_| Error::option("service.protocol"))?;
+    let reply = recv(&mut s, MAX).and_then(|bytes| {
+        serde_json::from_slice::<Value>(&bytes).map_err(|_| Error::option("service.protocol"))
+    });
+    #[cfg(windows)]
+    if reply.is_ok() {
+        // The worker may close its handle once the last byte has arrived.
+        let _ = s.write_all(&[1]);
+    }
+    drop(s);
+    let v = match reply {
+        Ok(v) => v,
+        Err(e) if req.action == "submit" => {
+            // The request was fully written. Ask for this exact receipt on a
+            // new connection; never replay a possibly committed operation.
+            let (digest, _) = submission_id(&req.plans)?;
+            return jobs("receipt", &req.id, "", &digest, None).map_err(|_| {
+                Error::localized(Code::Conflict, "service.receipt", [("id", req.id)]).caused_by(e)
+            });
+        }
+        Err(e) => return Err(e),
+    };
     if v["version"] != 1 {
         return Err(Error::option("service.version"));
     }
     if let Some(e) = v["error"].as_str() {
         // v1 旧 worker 不带错误码，保留原有冲突响应；写满不能误报为可覆盖冲突。
-        let code = if v["code"] == "space" {
+        let code = if v["oversize"] == true {
+            Code::Limit
+        } else if v["code"] == "space" {
             Code::Space
         } else if v["code"] == "changed" {
             Code::Changed
@@ -225,8 +93,9 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
     }
     Ok(v["data"].clone())
 }
-// An older worker ignores unknown serde fields. Version only requests and
-// persisted jobs which require features the original worker cannot honor.
+// Original workers ignore unknown serde fields. Accept v1/v2 clients only
+// for their original plans. New submissions require v3 scheduling and replay
+// protection, even when the archive parameters themselves have not changed.
 fn extended(plan: &Plan) -> bool {
     match &plan.op {
         Operation::Create {
@@ -305,7 +174,7 @@ fn submission_id(plans: &[Plan]) -> Result<(String, Option<PathBuf>)> {
 pub fn submit(plans: Vec<Plan>, key: Option<String>, password: Option<&str>) -> Result<Value> {
     call(
         Request {
-            version: plan_version(&plans),
+            version: 3,
             action: "submit".into(),
             id: key.unwrap_or(random()?),
             request: String::new(),
@@ -340,7 +209,14 @@ pub fn jobs_interactive(
 ) -> Result<Value> {
     call(
         Request {
-            version: 1,
+            version: if matches!(
+                action,
+                "list" | "show" | "cancel" | "pause" | "resume" | "resolve" | "password"
+            ) {
+                1
+            } else {
+                3
+            },
             action: action.into(),
             id: id.into(),
             request: request.into(),
@@ -352,7 +228,7 @@ pub fn jobs_interactive(
 }
 fn random() -> Result<String> {
     let mut b = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    getrandom::fill(&mut b).map_err(|_| Error::msg(Code::Io, "service.random"))?;
     Ok(format!("{:032x}", u128::from_le_bytes(b)))
 }
 
@@ -366,6 +242,12 @@ struct Item {
     result: Value,
     #[serde(default)]
     bytes: u64,
+    #[serde(default)]
+    retried_as: Option<String>,
+    #[serde(default)]
+    uncertain: bool,
+    #[serde(default)]
+    started: bool,
     #[serde(skip)]
     password: Option<Secret>,
     #[serde(skip)]
@@ -374,7 +256,7 @@ struct Item {
     #[serde(skip)]
     review: Vec<String>,
     #[serde(skip)]
-    scope: std::sync::OnceLock<Option<HashSet<[u8; 32]>>>,
+    scope: schedule::Scope,
 }
 #[derive(Serialize, Deserialize)]
 struct Job {
@@ -384,62 +266,25 @@ struct Job {
     fingerprint: String,
     attempt: u32,
     parent: Option<String>,
+    #[serde(default)]
+    retried_from: Vec<usize>,
+    #[serde(default)]
+    boot_id: Option<String>,
+    #[serde(default)]
+    recovery: Option<String>,
+    #[serde(skip)]
+    restored: bool,
+    #[serde(skip)]
+    retry_index_pending: bool,
+    #[serde(skip)]
+    reservations: reservation::Batch,
     created: u64,
     paused: bool,
     children: Vec<Item>,
 }
 impl Item {
-    // 只在同一目标下确有待决项时建立一次临时索引。不把解密名称写进任务库。
-    fn roots(&self) -> Option<&HashSet<[u8; 32]>> {
-        self.scope
-            .get_or_init(|| {
-                let Operation::Extract {
-                    selection,
-                    conflict,
-                    smart: None,
-                    encoding: None,
-                } = &self.plan.op
-                else {
-                    return None;
-                };
-                if *conflict == Conflict::Rename {
-                    return None;
-                }
-                let c = Control::default();
-                let a = list(&self.plan.source, None, &c).ok()?;
-                if a.entries.len() > 10_000 {
-                    return None;
-                }
-                let selection = selection.resolve(&a, &c).ok()?;
-                let mapped = crate::extract::map_with_control(&a, &selection, Some(&c)).ok()?;
-                let mut roots = HashSet::new();
-                for m in mapped {
-                    let first = m.output.split('/').next().filter(|s| !s.is_empty())?;
-                    // 改名可能写入同系列的“名称 (2).扩展名”，按整个系列保守串行。
-                    let family = first
-                        .split(" (")
-                        .next()
-                        .unwrap_or(first)
-                        .split('.')
-                        .next()
-                        .unwrap_or(first);
-                    roots.insert(Sha256::digest(key(family)).into());
-                }
-                Some(roots)
-            })
-            .as_ref()
-    }
-    fn overlaps(&self, other: &Self) -> bool {
-        let (Some(a), Some(b)) = (&self.plan.dest, &other.plan.dest) else {
-            return false;
-        };
-        if a != b {
-            return a.starts_with(b) || b.starts_with(a);
-        }
-        match (self.roots(), other.roots()) {
-            (Some(left), Some(right)) => !left.is_disjoint(right),
-            _ => true,
-        }
+    fn retryable(&self) -> bool {
+        !self.uncertain && matches!(self.status.as_str(), "failed" | "interrupted" | "cancelled")
     }
     fn pending(&self) -> bool {
         matches!(
@@ -448,13 +293,24 @@ impl Item {
         )
     }
     fn view(&self) -> Value {
-        let mut v = json!({"id":self.id,"source":self.plan.source,"dest":self.plan.dest,"status":self.status,"request_id":self.request_id,"error":self.error,"result":self.result,"bytes":self.bytes});
+        let mut v = json!({"id":self.id,"source":self.plan.source,"dest":self.plan.dest,"status":self.status,"request_id":self.request_id,"error":self.error,"result":self.result,"bytes":self.bytes,"retryable":self.retryable() && self.retried_as.is_none(),"retried_as":self.retried_as});
         if !self.review.is_empty() {
             v["review"] = json!(self.review);
         }
         if let Some((c, _)) = &self.active {
             let p = c.snapshot();
             v["phase"] = json!(p.phase.label());
+            v["phase_id"] = json!(p.phase.label_id());
+            v["stage_id"] = json!(p.stage_id);
+            v["pause_blocked"] = json!(p.pause_reason().is_some());
+            v["pause_reason"] = json!(p.pause_reason());
+            v["item"] = json!(p.item);
+            v["item_done"] = json!(p.item_bytes);
+            v["item_total"] = json!(p.item_total);
+            v["remaining"] = json!(p.remaining.map(|t| t.as_secs()));
+            v["ratio"] = json!(p.compression_ratio);
+            v["input_bytes"] = json!(p.input_bytes);
+            v["output_bytes"] = json!(p.output_bytes);
             v["stage"] = json!(p.stage);
             v["bytes"] = json!(p.bytes);
             v["done"] = json!(p.done);
@@ -474,7 +330,7 @@ impl Item {
         }
         v
     }
-    fn tick(&mut self) -> Result<bool> {
+    fn tick(&mut self, dir: &Path, job_id: &str) -> Result<bool> {
         let Some((c, t)) = &self.active else {
             return Ok(false);
         };
@@ -517,6 +373,13 @@ impl Item {
                 }
             }
         }
+        if self.plan.dest.is_some() && self.status != "completed" {
+            self.uncertain = !journal::empty(dir, job_id, self.id);
+            if self.uncertain {
+                self.status = "partial".into();
+                self.request_id = None;
+            }
+        }
         Ok(true)
     }
 }
@@ -549,7 +412,12 @@ impl Job {
         "partial"
     }
     fn view(&self) -> Value {
-        json!({"job_id":self.job_id,"query":format!("taba jobs show {} --json",self.job_id),"request_id":self.key,"attempt":self.attempt,"parent":self.parent,"created":self.created,"status":self.status(),"children":self.children.iter().map(Item::view).collect::<Vec<_>>()})
+        json!({
+            "job_id":self.job_id,"query":format!("taba jobs show {} --json",self.job_id),
+            "request_id":self.key,"attempt":self.attempt,"parent":self.parent,"created":self.created,
+            "restored":self.restored,"recovery":self.recovery,"retry_index_pending":self.retry_index_pending,
+            "status":self.status(),"children":self.children.iter().map(Item::view).collect::<Vec<_>>()
+        })
     }
     fn save(&self, dir: &Path) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -557,7 +425,7 @@ impl Job {
         tmp.as_file().sync_all()?;
         tmp.persist(dir.join(format!("{}.json", self.job_id)))
             .map_err(|e| e.error)?;
-        File::open(dir)?.sync_all()?;
+        journal::sync_directory(dir)?;
         Ok(())
     }
     /// 无法记录结果时停止新的交付，已交付的成品保留现场等待核对。
@@ -568,29 +436,18 @@ impl Job {
             }
         }
     }
-    fn tick(&mut self, dir: &Path) -> Result<()> {
+    fn reap(&mut self, dir: &Path) -> Result<()> {
         let mut changed = false;
         for i in &mut self.children {
-            changed |= i.tick()?
+            changed |= i.tick(dir, &self.job_id)?
         }
         if changed && let Err(e) = self.save(dir) {
             self.stop();
             return Err(e);
         }
-        if self.paused
-            || self.children.iter().any(|i| i.status == "running")
-            || self.children.iter().filter(|i| i.active.is_some()).count() >= 8
-        {
-            return Ok(());
-        }
-        let Some(idx) = self.children.iter().position(|i| {
-            i.status == "queued"
-                && !self.children.iter().any(|other| {
-                    matches!(other.status.as_str(), "conflict" | "password") && i.overlaps(other)
-                })
-        }) else {
-            return Ok(());
-        };
+        Ok(())
+    }
+    fn start(&mut self, idx: usize, dir: &Path) -> Result<()> {
         let item_id = self.children[idx].id;
         let log = match journal::open(dir, &self.job_id, item_id) {
             Ok(log) => log,
@@ -603,6 +460,7 @@ impl Job {
                 return Ok(());
             }
         };
+        self.children[idx].started = true;
         self.children[idx].status = "running".into();
         self.save(dir)?;
         let i = &mut self.children[idx];
@@ -610,18 +468,55 @@ impl Job {
         let pass = i.password.take();
         let c = Control::default();
         let control = c.clone();
+        let reservations = self.reservations.clone();
         i.active = Some((
             c,
             thread::spawn(move || {
-                journal::scoped(log, &control, || {
-                    run(&plan, pass.as_ref().map(|s| s.as_str()), &control)
+                reservations.run(|| {
+                    journal::scoped(log, &control, || {
+                        run(&plan, pass.as_ref().map(|s| s.as_str()), &control)
+                    })
                 })
             }),
         ));
         Ok(())
     }
 }
-type Store = BTreeMap<String, Job>;
+struct Store {
+    jobs: BTreeMap<String, Job>,
+    parallelism: usize,
+    invalid_records: usize,
+    boot_id: Option<String>,
+    index: schedule::Index,
+    after: after::After,
+}
+impl Store {
+    fn new() -> Self {
+        Self {
+            jobs: BTreeMap::new(),
+            parallelism: 2,
+            invalid_records: 0,
+            boot_id: boot_id(),
+            index: Default::default(),
+            after: Default::default(),
+        }
+    }
+    fn rows(&self) -> Value {
+        let mut rows = self.jobs.values().collect::<Vec<_>>();
+        rows.sort_by_key(|j| std::cmp::Reverse(j.created));
+        Value::Array(rows.into_iter().map(Job::view).collect())
+    }
+}
+#[cfg(target_os = "linux")]
+fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    (id.trim().len() == 36).then(|| sha256_hex(id.trim().as_bytes()))
+}
+#[cfg(windows)]
+fn boot_id() -> Option<String> {
+    super::windows::boot_id()
+}
+
 const SCAN_LIMIT: usize = 200_000;
 struct ScanEntry {
     path: PathBuf,
@@ -644,13 +539,21 @@ fn scan_files(
         let Ok(guard) = DirGuard::take(&path, false) else {
             continue;
         };
-        let Ok(dir) = guard.leaf().metadata() else {
+        let Ok((_, dir)) = stamped_metadata(&path) else {
             continue;
         };
-        if !visited.insert((dir.dev(), dir.ino())) {
+        if !visited.insert(dir.id) {
             continue;
         }
-        let Ok(entries) = fs::read_dir(guard.anchor()) else {
+        #[cfg(target_os = "linux")]
+        let anchor = guard.anchor();
+        #[cfg(windows)]
+        let anchor = {
+            // DirGuard holds every ancestor without FILE_SHARE_DELETE.
+            let _pin = &guard;
+            path.clone()
+        };
+        let Ok(entries) = fs::read_dir(anchor) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -658,9 +561,15 @@ fn scan_files(
             if seen > SCAN_LIMIT {
                 return (by_path, by_inode);
             }
-            let Ok(m) = entry.metadata() else { continue };
             let child = path.join(entry.file_name());
-            if recursive && m.is_dir() && m.dev() == dir.dev() {
+            let Ok((m, stamp)) = stamped_metadata(&child) else {
+                continue;
+            };
+            #[cfg(target_os = "linux")]
+            if guard.verify(&path).is_err() {
+                break;
+            }
+            if recursive && m.is_dir() && stamp.id >> 64 == dir.id >> 64 {
                 stack.push(child);
                 continue;
             }
@@ -669,15 +578,16 @@ fn scan_files(
             }
             let Some(text) = child.to_str() else { continue };
             let hash = name_id(text);
-            by_inode.insert((m.dev(), m.ino()), hash.clone());
+            let (device, inode, ctime) = journal::identity(&stamp);
+            by_inode.insert((device, inode), hash.clone());
             by_path.insert(
                 hash,
                 ScanEntry {
                     path: child,
-                    device: m.dev(),
-                    inode: m.ino(),
+                    device,
+                    inode,
                     bytes: m.len(),
-                    ctime: [m.ctime(), m.ctime_nsec()],
+                    ctime,
                 },
             );
         }
@@ -709,12 +619,12 @@ fn reconcile(
     remaining: &mut u64,
 ) -> Recovered {
     let mut published: HashMap<&str, &journal::Row> = HashMap::new();
-    let mut intents: HashSet<&str> = HashSet::new();
+    let mut intents: HashMap<&str, &journal::Row> = HashMap::new();
     for r in rows {
         if r.event == "published" {
             published.insert(&r.target_sha256, r);
         } else {
-            intents.insert(&r.target_sha256);
+            intents.insert(&r.target_sha256, r);
         }
     }
     let mut out = Recovered {
@@ -752,9 +662,15 @@ fn reconcile(
             },
         }
     }
-    for h in intents {
+    for (h, row) in intents {
         if !published.contains_key(h) {
-            if let Some(e) = files.get(h) {
+            // A rename can be visible before the published row is durable.
+            // File identity alone is only a lead for manual review.
+            if let Some(e) = files.get(h).or_else(|| {
+                inodes
+                    .get(&(row.device, row.inode))
+                    .and_then(|key| files.get(key))
+            }) {
                 out.review.push(e.path.display().to_string());
             } else {
                 out.unresolved += 1;
@@ -766,21 +682,53 @@ fn reconcile(
     out
 }
 
-fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> Result<Value> {
-    if r.version
-        != if r.action == "submit" {
-            plan_version(&r.plans)
-        } else {
-            1
-        }
+fn handle(mut r: Request, pass: Option<Secret>, store: &mut Store, dir: &Path) -> Result<Value> {
+    if r.version != 3
+        && r.version
+            != if r.action == "submit" {
+                plan_version(&r.plans)
+            } else {
+                1
+            }
     {
         return Err(Error::option("service.incompatible"));
     }
-    if r.action == "list" {
-        let mut rows = db.values().collect::<Vec<_>>();
-        rows.sort_by_key(|j| std::cmp::Reverse(j.created));
-        return Ok(Value::Array(rows.into_iter().map(Job::view).collect()));
+    if r.action != "submit" && !r.plans.is_empty() {
+        return Err(Error::option("service.invalid"));
     }
+    match r.action.as_str() {
+        "list" => return Ok(store.rows()),
+        "receipt" if r.version == 3 => {
+            return store
+                .jobs
+                .values()
+                .find(|job| job.key == r.id && job.fingerprint == r.answer)
+                .map(Job::view)
+                .ok_or_else(|| Error::option("service.missing"));
+        }
+        "arm" => {
+            return store
+                .after
+                .arm(&r, &store.jobs, Instant::now(), &reservation::lock_path()?);
+        }
+        "disarm" => return store.after.disarm(&r.id),
+        "dashboard" => {
+            return Ok(json!({"jobs":store.rows(),"parallelism":store.parallelism,
+            "invalid_records":store.invalid_records,"completion":store.after.view()}));
+        }
+        "limit" => {
+            store.parallelism = r
+                .answer
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=8).contains(n))
+                .ok_or_else(|| Error::option("service.parallelism"))?;
+            return Ok(json!({"parallelism":store.parallelism}));
+        }
+        _ => (),
+    }
+    let db = &mut store.jobs;
+    let mut retried_from = vec![];
     let mut parent = None;
     let mut attempt = 1;
     if r.action == "clear" {
@@ -790,12 +738,19 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
         if j.children.iter().any(Item::pending) {
             return Err(Error::option("service.clear"));
         }
+        // Never erase the only durable link between an accepted retry and
+        // its parent, even if the parent index update ran out of space.
+        if j.retry_index_pending
+            && let Some(parent) = j.parent.as_ref().and_then(|id| db.get(id))
+        {
+            parent.save(dir)?;
+        }
         fs::remove_file(dir.join(format!("{}.json", j.job_id)))?;
         for i in &j.children {
             // 只清理任务记录和交付清单，绝不删除已产出的成品。
             let _ = fs::remove_file(journal::path(dir, &j.job_id, i.id));
         }
-        File::open(dir)?.sync_all()?;
+        journal::sync_directory(dir)?;
         db.remove(&r.id);
         return Ok(json!({"cleared":r.id}));
     }
@@ -804,26 +759,60 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
             .get(&r.id)
             .ok_or_else(|| Error::option("service.original"))?;
         parent = Some(j.job_id.clone());
-        attempt = j.attempt + 1;
-        for i in &j.children {
-            if (matches!(i.status.as_str(), "failed" | "interrupted")
-                || (!r.answer.is_empty() && i.status == "cancelled"))
-                && (r.answer.is_empty() || r.answer == i.id.to_string())
+        attempt = j
+            .attempt
+            .checked_add(1)
+            .ok_or_else(|| Error::option("service.limit"))?;
+        let selected = j
+            .children
+            .iter()
+            .filter(|i| {
+                i.retryable()
+                    && if r.answer.is_empty() {
+                        i.status != "cancelled"
+                    } else {
+                        r.answer == i.id.to_string()
+                    }
+            })
+            .collect::<Vec<_>>();
+        if selected.is_empty() {
+            return Err(Error::option("service.retry_empty"));
+        }
+        retried_from = selected.iter().map(|i| i.id).collect();
+        if let Some(id) = selected.iter().find_map(|i| i.retried_as.as_ref()) {
+            return db
+                .get(id)
+                .filter(|next| {
+                    next.parent.as_ref() == parent.as_ref() && next.retried_from == retried_from
+                })
+                .map(Job::view)
+                .ok_or_else(|| Error::option("service.retry_taken"));
+        }
+        for i in selected {
+            if i.plan.dest.is_some()
+                && (i.started
+                    || journal::path(dir, &j.job_id, i.id)
+                        .try_exists()
+                        .unwrap_or(true))
+                && !journal::empty(dir, &j.job_id, i.id)
             {
-                let mut p = i.plan.clone();
-                if let Operation::Extract { conflict, .. } = &mut p.op
-                    && matches!(conflict, Conflict::Overwrite | Conflict::Newer)
-                {
-                    *conflict = Conflict::Ask
-                }
-                if let Err(e) = p.refresh() {
-                    p.diagnostic = Some(e.message)
-                }
-                if p.identities != i.plan.identities && r.request != "confirm" {
-                    return Err(Error::msg(Code::Changed, "service.changed"));
-                }
-                r.plans.push(p)
+                return Err(Error::option("service.retry_unsafe"));
             }
+            let mut p = i.plan.clone();
+            if let Operation::Extract { conflict, .. } = &mut p.op
+                && matches!(conflict, Conflict::Overwrite | Conflict::Newer)
+            {
+                *conflict = Conflict::Ask
+            }
+            if let Err(e) = p.refresh() {
+                p.diagnostic = Some(e.message)
+            }
+            if (p.identities != i.plan.identities || p.members != i.plan.members)
+                && r.request != "confirm"
+            {
+                return Err(Error::msg(Code::Changed, "service.changed"));
+            }
+            r.plans.push(p)
         }
         r.action = "submit".into();
         r.id = random()?;
@@ -851,7 +840,11 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
         if let Some(target) = occupied {
             return Err(Error::conflict(target));
         }
-        let version = plan_version(&r.plans);
+        let version = if r.version == 3 || parent.is_some() {
+            3
+        } else {
+            plan_version(&r.plans)
+        };
         let job_id = random()?;
         let children = r
             .plans
@@ -866,18 +859,27 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
                 request_id: None,
                 result: Value::Null,
                 bytes: 0,
+                retried_as: None,
+                uncertain: false,
+                started: false,
                 active: None,
                 review: Vec::new(),
                 scope: Default::default(),
             })
             .collect();
-        let j = Job {
+        let mut j = Job {
             version,
             job_id: job_id.clone(),
             key: r.id,
             fingerprint,
             attempt,
-            parent,
+            parent: parent.clone(),
+            retried_from: retried_from.clone(),
+            boot_id: store.boot_id.clone(),
+            recovery: None,
+            restored: false,
+            retry_index_pending: false,
+            reservations: Default::default(),
             created: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -885,10 +887,32 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
             paused: false,
             children,
         };
+        // A receipt must fit into a reply *before* accepting the request.
+        // Allow space for the envelope and a retry_index_pending transition.
+        let mut receipt = j.view();
+        if serde_json::to_vec(&receipt)
+            .map_err(io::Error::other)?
+            .len()
+            > MAX - 64
+        {
+            return Err(Error::msg(Code::Limit, "service.length"));
+        }
         j.save(dir)?;
-        let v = j.view();
+        store.after.cancel();
+        // Record the reverse index as well. A crash between these two atomic
+        // writes is repaired from the child's parent and original indices.
+        if let Some(old) = parent.and_then(|key| db.get_mut(&key)) {
+            for id in retried_from {
+                old.children[id - 1].retried_as = Some(job_id.clone());
+            }
+            old.version = 3;
+            // The child is already accepted and durable. Never report
+            // refusal for work the scheduler will actually run.
+            j.retry_index_pending = old.save(dir).is_err();
+        }
+        receipt["retry_index_pending"] = json!(j.retry_index_pending);
         db.insert(job_id, j);
-        return Ok(v);
+        return Ok(receipt);
     }
     let j = db
         .get_mut(&r.id)
@@ -896,14 +920,27 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
     match r.action.as_str() {
         "show" => return Ok(j.view()),
         "pause" | "resume" => {
-            j.paused = r.action == "pause";
-            for i in &j.children {
-                if let Some((c, _)) = &i.active {
-                    if j.paused { c.pause() } else { c.resume() }
+            if !j.children.iter().any(Item::pending) {
+                return Err(Error::option("service.expired"));
+            }
+            if r.action == "pause" {
+                for item in &j.children {
+                    if let Some((c, _)) = &item.active {
+                        c.try_pause()?;
+                    }
+                }
+                store.after.cancel();
+            } else {
+                for item in &j.children {
+                    if let Some((c, _)) = &item.active {
+                        c.resume();
+                    }
                 }
             }
+            j.paused = r.action == "pause";
         }
         "cancel" => {
+            store.after.cancel();
             let mut found = false;
             for i in &mut j.children {
                 if !r.answer.is_empty() && r.answer != i.id.to_string() {
@@ -964,8 +1001,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
     }
     Ok(j.view())
 }
-fn serve(mut s: UnixStream, db: &mut Store, dir: &Path) -> Result<()> {
-    peer(&s)?;
+fn serve(mut s: Stream, db: &mut Store, dir: &Path) -> Result<()> {
     let r = serde_json::from_slice(&recv(&mut s, MAX)?)
         .map_err(|_| Error::option("service.invalid"))?;
     let bytes = recv(&mut s, 4096)?;
@@ -980,138 +1016,83 @@ fn serve(mut s: UnixStream, db: &mut Store, dir: &Path) -> Result<()> {
         Ok(v) => json!({"version":1,"data":v}),
         Err(e) => json!({"version":1,"error":e.message,"code":e.code}),
     };
-    send(
-        &mut s,
-        &serde_json::to_vec(&response).map_err(io::Error::other)?,
+    send(&mut s, &response_bytes(&response)?)?;
+    #[cfg(windows)]
+    s.read_exact(&mut [0])?;
+    Ok(())
+}
+fn response_bytes(response: &Value) -> Result<Vec<u8>> {
+    let reply = serde_json::to_vec(response).map_err(io::Error::other)?;
+    if reply.len() <= MAX {
+        return Ok(reply);
+    }
+    // An oversized history is not an empty list, a disconnected worker
+    // or a reason to resubmit. Individual jobs remain addressable by ID.
+    let error = Error::msg(Code::Limit, "service.length");
+    Ok(serde_json::to_vec(
+        &json!({"version":1,"error":error.message,"code":error.code,"oversize":true}),
     )
+    .map_err(io::Error::other)?)
 }
 pub fn worker() -> Result<()> {
+    #[cfg(target_os = "linux")]
     unsafe {
         libc::umask(0o077);
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
     let dir = private(state()?.join("jobs-v1"))?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o600)
-        .open(dir.join("lock"))?;
+    let _pinned_dir = DirGuard::take(&dir, false)?;
+    let lock = journal::open_lock(&dir.join("lock"))?;
     if let Err(e) = lock.try_lock() {
         return match e {
             fs::TryLockError::WouldBlock => Ok(()),
             fs::TryLockError::Error(e) => Err(e.into()),
         };
     }
-    // 限制启动期间的额外内容读取，超出预算一律列为待复核。
-    let mut remaining = 128 * 1024 * 1024;
-    let mut db = Store::new();
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() || entry.path().extension() != Some("json".as_ref()) {
-            continue;
-        }
-        // 无法解析或版本不符的记录保留原文件并跳过，避免单条损坏拖垮整个任务库。
-        let parsed = File::open(entry.path()).and_then(|f| {
-            serde_json::from_reader::<_, Job>(f.take(32 * 1024 * 1024)).map_err(io::Error::other)
-        });
-        let mut job = match parsed {
-            Ok(job) => job,
-            Err(_) => continue,
-        };
-        if job.job_id.len() != 32
-            || !job.job_id.bytes().all(|b| b.is_ascii_hexdigit())
-            || !matches!(job.version, 1 | 2)
-            || job.version == 1 && job.children.iter().any(|child| extended(&child.plan))
-            || entry.file_name() != format!("{}.json", job.job_id).as_str()
-        {
-            continue;
-        }
-        let mut changed = false;
-        for i in &mut job.children {
-            let log = journal::path(&dir, &job.job_id, i.id);
-            let recorded = log.symlink_metadata().is_ok_and(|m| m.len() > 0);
-            if i.status == "password" {
-                i.request_id = Some(random()?);
-                changed = true;
-            } else if recorded
-                // Interrupted jobs have no final report. A normal partial
-                // delivery always has a report, in both old and new databases.
-                && (i.pending() || (i.status == "partial" && i.result.is_null()))
-            {
-                // 依据逐项交付清单和实际文件身份核对，不重放也不覆盖已完成项。
-                let rows = journal::load(&dir, &job.job_id, i.id);
-                let (files, inodes) = scan_root(&i.plan)
-                    .map(|r| scan_files(&r, matches!(i.plan.op, Operation::Extract { .. })))
-                    .unwrap_or_default();
-                let rec = reconcile(&rows, &files, &inodes, &mut remaining);
-                i.review = rec.review;
-                if i.pending() {
-                    i.status = "partial".into();
-                }
-                // v1 workers persist a language-invariant message. Clients only
-                // localize this historical field at presentation time.
-                let error = Language::Chinese.format(
-                    "error.stopped",
-                    &[
-                        ("done", &rec.confirmed.to_string()),
-                        ("pending", &(i.review.len() + rec.unresolved).to_string()),
-                    ],
-                );
-                if i.error.as_deref() != Some(error.as_str()) {
-                    i.error = Some(error);
-                    changed = true;
-                }
-                if i.request_id.is_some() {
-                    i.request_id = None;
-                    changed = true;
-                }
-            } else if i.pending() {
-                i.status = "interrupted".into();
-                i.request_id = None;
-                changed = true;
-            }
-        }
-        if changed {
-            job.save(&dir)?
-        }
-        db.insert(job.job_id.clone(), job);
-    }
-    let path = socket()?;
-    if let Ok(m) = path.symlink_metadata() {
-        if !m.file_type().is_socket() || m.uid() != uid() {
-            return Err(Error::option("service.busy"));
-        }
-        fs::remove_file(&path)?
-    }
-    let listener = UnixListener::bind(&path)?;
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
+    let mut db = Store::restore(&dir)?;
+    let mut listener = Listener::bind()?;
     let mut last = Instant::now();
     loop {
-        match listener.accept() {
-            Ok((s, _)) => {
-                let _ = serve(s, &mut db, &dir);
-                last = Instant::now()
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e.into()),
+        // Service already queued cancellation requests before a deadline.
+        let mut drained = false;
+        for _ in 0..16 {
+            let Some(s) = listener.accept()? else {
+                drained = true;
+                break;
+            };
+            let _ = serve(s, &mut db, &dir);
+            last = Instant::now();
         }
-        for j in db.values_mut() {
-            if j.children.iter().any(Item::pending) {
-                last = Instant::now();
-                j.tick(&dir)?
-            }
+        let active = db.advance(&dir)?;
+        if drained && db.after.pending() {
+            db.after
+                .tick(&db.jobs, Instant::now(), &mut completion::SystemBackend);
+        }
+        if active || db.after.pending() {
+            last = Instant::now();
         }
         if last.elapsed() > Duration::from_secs(30) {
             break;
         }
         thread::sleep(Duration::from_millis(40));
     }
-    fs::remove_file(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn large_history_returns_an_explicit_limit_instead_of_a_short_frame() {
+    let small = json!({"version":1, "data":[{"id":"ok"}]});
+    assert_eq!(
+        response_bytes(&small).unwrap(),
+        serde_json::to_vec(&small).unwrap()
+    );
+    let large = json!({"version":1, "data":["x".repeat(MAX)]});
+    let bytes = response_bytes(&large).unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["code"], "limit");
+    assert_eq!(reply["oversize"], true);
+    assert!(reply.get("data").is_none());
 }
 
 #[cfg(test)]
@@ -1129,7 +1110,8 @@ fn delivery_requires_both_identity_and_content() {
         })
     })
     .unwrap();
-    let mut rows = journal::load(root.path(), "sample", 1);
+    let (mut rows, damaged) = journal::load(root.path(), "sample", 1);
+    assert!(!damaged);
     let (files, inodes) = scan_files(root.path(), false);
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -1179,16 +1161,91 @@ fn smart_requests_cannot_run_on_an_older_worker_or_downgrade_to_strict() {
     };
     let mut db = Store::new();
     assert!(handle(request(1), None, &mut db, dir.path()).is_err());
-    assert!(db.is_empty());
+    assert!(db.jobs.is_empty());
     let first = handle(request(2), None, &mut db, dir.path()).unwrap();
     assert_eq!(
         first,
         handle(request(2), None, &mut db, dir.path()).unwrap()
     );
-    let job = db.values().next().unwrap();
+    let job = db.jobs.values().next().unwrap();
     assert_eq!(job.version, 2);
     let on_disk: Value =
         serde_json::from_slice(&fs::read(dir.path().join(format!("{}.json", job.job_id))).unwrap())
             .unwrap();
     assert_eq!(on_disk["version"], 2);
+}
+
+#[test]
+fn interrupted_publication_tracks_relocated_intent_without_confirming_it() {
+    let root = tempfile::tempdir().unwrap();
+    let from = root.path().join("before");
+    let to = root.path().join("published");
+    let moved = root.path().join("relocated");
+    fs::write(&from, b"preserved").unwrap();
+    let log = journal::open(root.path(), "example", 1).unwrap();
+    journal::scoped(log, &Control::default(), || {
+        journal::deliver(&from, &to, || {
+            fs::rename(&from, &to)?;
+            Ok(())
+        })
+    })
+    .unwrap();
+    let path = journal::path(root.path(), "example", 1);
+    let bytes = fs::read(&path).unwrap();
+    // Simulate a crash after the rename and during the second log write.
+    let cut = bytes.iter().position(|&b| b == b'\n').unwrap() + 12;
+    fs::write(path, &bytes[..cut]).unwrap();
+    fs::rename(&to, &moved).unwrap();
+    let (rows, damaged) = journal::load(root.path(), "example", 1);
+    assert!(damaged);
+    assert_eq!(rows.len(), 1);
+    let (files, inodes) = scan_files(root.path(), false);
+    let rec = reconcile(&rows, &files, &inodes, &mut 1024);
+    assert_eq!(rec.confirmed, 0);
+    assert_eq!(rec.review, [moved.display().to_string()]);
+    assert_eq!(rec.unresolved, 0);
+    assert_eq!(fs::read(moved).unwrap(), b"preserved");
+}
+
+#[test]
+fn durable_retry_cannot_lose_its_last_link_if_parent_save_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sample.zip");
+    fs::write(&source, b"placeholder").unwrap();
+    let mut store = Store::new();
+    let request = |action: &str, id: &str| Request {
+        version: 3,
+        action: action.into(),
+        id: id.into(),
+        request: String::new(),
+        answer: String::new(),
+        plans: vec![],
+    };
+    let mut submit = request("submit", "original");
+    submit.plans.push(Plan::read(source, None).unwrap());
+    let info = handle(submit, None, &mut store, dir.path()).unwrap();
+    let parent = info["job_id"].as_str().unwrap();
+    let old = store.jobs.get_mut(parent).unwrap();
+    old.children[0].status = "failed".into();
+    old.save(dir.path()).unwrap();
+    let target = dir.path().join(format!("{parent}.json"));
+    let backup = dir.path().join("saved");
+    fs::rename(&target, &backup).unwrap();
+    fs::create_dir(&target).unwrap();
+    let accepted = handle(request("retry", parent), None, &mut store, dir.path()).unwrap();
+    let child = accepted["job_id"].as_str().unwrap();
+    assert_eq!(accepted["retry_index_pending"], true);
+    assert_eq!(
+        handle(request("retry", parent), None, &mut store, dir.path()).unwrap()["job_id"],
+        child
+    );
+    handle(request("cancel", child), None, &mut store, dir.path()).unwrap();
+    assert!(handle(request("clear", child), None, &mut store, dir.path()).is_err());
+    assert!(dir.path().join(format!("{child}.json")).is_file());
+    fs::remove_dir(&target).unwrap();
+    fs::rename(backup, target).unwrap();
+    handle(request("clear", child), None, &mut store, dir.path()).unwrap();
+    let mut restored = Store::restore(dir.path()).unwrap();
+    assert!(handle(request("retry", parent), None, &mut restored, dir.path()).is_err());
+    assert_eq!(restored.jobs.len(), 1);
 }

@@ -91,6 +91,8 @@ pub fn salvage(
     )?;
     let before = stamp(&source)?;
     let output = normal(output)?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(&output, c)?;
     let target = delivery::Target::new(&output, 0)?;
     let archive = engine::list_with(&source, password, c, true)?;
     let ambiguous = extract::ambiguous_names(&archive, c)?;

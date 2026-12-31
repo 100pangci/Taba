@@ -99,8 +99,16 @@ pub struct Progress {
     pub input_bytes: Option<u64>,
     pub output_bytes: Option<u64>,
     pub compression_ratio: Option<f64>,
+    pause_block: Option<&'static str>,
 }
 impl Progress {
+    pub fn pause_reason(&self) -> Option<&'static str> {
+        if matches!(self.phase, Phase::Commit | Phase::Cancelling) {
+            Some("queue.pause_blocked")
+        } else {
+            self.pause_block
+        }
+    }
     pub fn localized_stage(&self, lang: crate::Language) -> &str {
         self.stage_id
             .map_or(self.stage.as_str(), |id| lang.text(id))
@@ -170,6 +178,16 @@ impl State {
 }
 #[derive(Clone)]
 pub struct Control(Arc<(Mutex<State>, Condvar)>);
+
+#[cfg(any(windows, test))]
+pub(crate) struct PauseGuard<'a>(&'a Control, Option<&'static str>);
+
+#[cfg(any(windows, test))]
+impl Drop for PauseGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().p.pause_block = self.1;
+    }
+}
 impl Default for Control {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -195,6 +213,7 @@ impl Default for Control {
                     input_bytes: None,
                     output_bytes: None,
                     compression_ratio: None,
+                    pause_block: None,
                 },
                 started: Instant::now(),
                 baseline: (Duration::ZERO, 0, 0),
@@ -233,10 +252,23 @@ impl Control {
         self.lock().pause_at = Some((stage, bytes));
     }
     pub fn pause(&self) {
+        let _ = self.try_pause();
+    }
+    pub fn try_pause(&self) -> Result<()> {
         let mut s = self.lock();
+        if let Some(reason) = s.p.pause_reason() {
+            return Err(Error::msg(crate::Code::Unsupported, reason));
+        }
         if s.p.phase == Phase::Running {
             s.change(Phase::Pausing)
         }
+        Ok(())
+    }
+    /// Honor earlier requests at a safe checkpoint before blocking pause.
+    #[cfg(any(windows, test))]
+    pub(crate) fn block_pause(&self, reason: &'static str) -> Result<PauseGuard<'_>> {
+        let mut state = self.checkpoint()?;
+        Ok(PauseGuard(self, state.p.pause_block.replace(reason)))
     }
     pub fn resume(&self) {
         let mut s = self.lock();
@@ -492,6 +524,27 @@ mod tests {
         assert_eq!(state.baseline.2, 90);
         assert_eq!(state.p.rate, None);
         assert_eq!(state.p.remaining, None);
+    }
+
+    #[test]
+    fn non_suspendable_engine_keeps_running_until_cancelled_or_released() {
+        let control = Control::default();
+        {
+            let _guard = control.block_pause("runner.pause").unwrap();
+            assert_eq!(control.snapshot().pause_reason(), Some("runner.pause"));
+            assert!(control.try_pause().is_err());
+            control.pause();
+            assert_eq!(control.snapshot().phase, Phase::Running);
+            control.sample(|p| p.bytes = 123).unwrap();
+        }
+        assert_eq!(control.snapshot().pause_reason(), None);
+        control.try_pause().unwrap();
+        assert_eq!(control.snapshot().phase, Phase::Pausing);
+        control.resume();
+        let _guard = control.block_pause("runner.pause").unwrap();
+        control.cancel();
+        assert!(control.check().is_err());
+        assert_eq!(control.snapshot().bytes, 123);
     }
 
     #[test]

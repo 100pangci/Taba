@@ -4,8 +4,7 @@ use serde_json::json;
 use std::{
     cell::RefCell,
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Write},
-    os::unix::fs::OpenOptionsExt,
+    io::{BufRead, BufReader, Read, Write},
 };
 thread_local! {
     static LOG: RefCell<Option<(File,Control)>> = const { RefCell::new(None) };
@@ -22,45 +21,88 @@ pub(super) fn scoped<T>(file: File, control: &Control, work: impl FnOnce() -> T)
     LOG.set(None);
     result
 }
-pub(super) fn open(dir: &Path, job: &str, item: usize) -> Result<File> {
-    let log = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o600)
-        .open(path(dir, job, item))?;
-    let m = log.metadata()?;
-    if !m.is_file() || m.nlink() != 1 || m.len() != 0 || m.mode() & 0o077 != 0 {
+// Delivery rows retain the original Linux dev, ino and timespec layout.
+// Windows stamps combine the volume serial and file index in the same order.
+pub(super) fn identity(stamp: &Stamp) -> (u64, u64, [i64; 2]) {
+    let change = stamp.changed.unwrap_or_default();
+    (
+        (stamp.id >> 64) as u64,
+        stamp.id as u64,
+        [
+            change.div_euclid(1_000_000_000),
+            change.rem_euclid(1_000_000_000),
+        ],
+    )
+}
+
+pub(super) fn sync_directory(_dir: &Path) -> Result<()> {
+    // Windows does not expose a directory fsync to an ordinary user. Each
+    // file is flushed through its own handle before atomic replacement.
+    #[cfg(target_os = "linux")]
+    File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn open_private(path: &Path, append: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).append(append).create(append);
+    open_checked(path, options)
+}
+
+pub(super) fn open_lock(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    open_checked(path, options)
+}
+
+fn open_checked(path: &Path, mut options: OpenOptions) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|e| Error::io(e, path))?;
+    let m = file.metadata()?;
+    if !m.is_file() || reparse(&m) || file_identity(&file, path)? != stamp(path)?.id {
         return Err(Error::msg(Code::Changed, "journal.replay"));
     }
-    File::open(dir)?.sync_all()?;
+    #[cfg(target_os = "linux")]
+    if m.nlink() != 1 || m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } {
+        return Err(Error::msg(Code::Permission, "service.permissions"));
+    }
+    #[cfg(windows)]
+    crate::update::permissions(&file, path)?;
+    Ok(file)
+}
+
+pub(super) fn open(dir: &Path, job: &str, item: usize) -> Result<File> {
+    let log = open_private(&path(dir, job, item), true)?;
+    if log.metadata()?.len() != 0 {
+        return Err(Error::msg(Code::Changed, "journal.replay"));
+    }
+    sync_directory(dir)?;
     Ok(log)
 }
 pub(super) fn content(path: &Path, control: &Control, expected: Option<&Row>) -> Result<String> {
-    let file = linux::open(path, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    let before = file.metadata()?;
-    if !before.is_file() {
-        return Err(Error::option("journal.regular"));
-    }
+    let before = stamp(path)?;
     if let Some(row) = expected
-        && (before.dev() != row.device
-            || before.ino() != row.inode
-            || before.len() != row.bytes
-            || [before.ctime(), before.ctime_nsec()] != row.ctime)
+        && (before.size != row.bytes || identity(&before) != (row.device, row.inode, row.ctime))
     {
         return Err(Error::msg(Code::Changed, "journal.changed"));
     }
+    let file = open_snapshot(path, &before)?;
     let hash = crate::extract::hash_open(&file, control)?;
-    let after = path.symlink_metadata()?;
-    let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
-    if identity(&before) != identity(&after) {
+    if stamp(path)? != before {
         return Err(Error::msg(Code::Changed, "journal.output"));
     }
-    Ok(hash
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .concat())
+    Ok(hex_lower(&hash))
 }
 fn record(
     log: &mut File,
@@ -69,8 +111,13 @@ fn record(
     source: &Path,
     digest: Option<&str>,
 ) -> Result<()> {
-    let m = source.symlink_metadata()?;
-    let row = json!({"content_sha256":digest,"event":event,"target_sha256":name_id(target.to_str().ok_or_else(||Error::option("journal.encoding"))?),"device":m.dev(),"inode":m.ino(),"bytes":m.len(),"ctime":[m.ctime(),m.ctime_nsec()]});
+    let version = stamp(source)?;
+    let (device, inode, ctime) = identity(&version);
+    let row = json!({
+        "content_sha256":digest,"event":event,
+        "target_sha256":name_id(target.to_str().ok_or_else(||Error::option("journal.encoding"))?),
+        "device":device,"inode":inode,"bytes":version.size,"ctime":ctime
+    });
     let line = format!("{row}\n");
     // 意图写入前为发布记录留出空间，加载器拒绝超限日志。
     let reserve = if event == "intent" { 512 } else { 0 };
@@ -93,30 +140,45 @@ pub(super) struct Row {
     pub bytes: u64,
     pub ctime: [i64; 2],
 }
-/// 读取按尝试记录的交付清单。中断可能截断最后一行，只采用此前完整可解析的记录。
-pub(super) fn load(dir: &Path, job: &str, item: usize) -> Vec<Row> {
+pub(super) fn empty(dir: &Path, job: &str, item: usize) -> bool {
+    open_private(&path(dir, job, item), false)
+        .is_ok_and(|file| file.metadata().is_ok_and(|m| m.len() == 0))
+}
+
+/// A torn tail never invalidates an earlier complete row. Never consume
+/// content after corruption or infer a safe retry from a damaged/oversize log.
+pub(super) fn load(dir: &Path, job: &str, item: usize) -> (Vec<Row>, bool) {
     let mut rows = Vec::new();
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path(dir, job, item))
-    else {
-        return rows;
+    let Ok(file) = open_private(&path(dir, job, item), false) else {
+        return (rows, true);
     };
-    let Ok(m) = file.metadata() else {
-        return rows;
-    };
-    if !m.is_file() || m.nlink() != 1 || m.mode() & 0o077 != 0 || m.len() > MAX_LOG {
-        return rows;
+    if !file.metadata().is_ok_and(|m| m.len() <= MAX_LOG) {
+        return (rows, true);
     }
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        match serde_json::from_str::<Row>(&line) {
-            Ok(row) => rows.push(row),
-            Err(_) => break,
+    let mut reader = BufReader::new(file.take(MAX_LOG + 1));
+    let mut line = Vec::new();
+    let valid_digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    loop {
+        line.clear();
+        match reader.by_ref().take(1024).read_until(b'\n', &mut line) {
+            Ok(0) => return (rows, false),
+            Ok(_) if line.last() == Some(&b'\n') => (),
+            _ => return (rows, true),
         }
+        let Ok(row) = serde_json::from_slice::<Row>(&line) else {
+            return (rows, true);
+        };
+        if !valid_digest(&row.target_sha256)
+            || !matches!(row.event.as_str(), "intent" | "published")
+            || row
+                .content_sha256
+                .as_deref()
+                .is_some_and(|s| !valid_digest(s))
+        {
+            return (rows, true);
+        }
+        rows.push(row);
     }
-    rows
 }
 /// 持久化目标及内容摘要和文件身份；目录索引和解密后的名称不落盘。
 pub(crate) fn deliver(from: &Path, to: &Path, apply: impl FnOnce() -> Result<()>) -> Result<()> {

@@ -930,6 +930,8 @@ fn extract_mapped(
         return Err(Error::msg(Code::PasswordRequired, "extract.password").at(&archive.path));
     }
     let root = normal(&req.dest)?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _reservation = crate::queue::reserve(&root, c)?;
     archive.check_source_with(c)?;
     let base = nearest(&root)?;
     let _guard = DirGuard::take(&base, false)?;

@@ -577,15 +577,20 @@ fn finish_cut_disk(
     // The destination commit may have deferred a cancellation. It must
     // revoke deletion before we even start validating the second commit.
     let partial = |error| source_partial(error, std::mem::take(report), failed_sources(source));
-    (|| {
+    let _reservation = (|| {
         c.after_publication()?;
+        #[cfg(any(windows, target_os = "linux"))]
+        let reservation = crate::queue::reserve(&source.base, c)?;
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let reservation = ();
         c.begin("stage.recheck", Some(source.roots.len() as u64))?;
         c.update(|progress| {
             progress.item = source.roots.first().map_or("", |v| v.0.as_str()).into();
         })?;
         source.verify(c)?;
         check_target()?;
-        c.commit()
+        c.commit()?;
+        Ok(reservation)
     })()
     .map_err(partial)?;
     source.remove_selected(c, report, false).map_err(|error| {
@@ -1033,6 +1038,8 @@ impl Plan {
         let PlanKind::DiskDelete(source) = &self.kind else {
             return Err(Error::msg(Code::Internal, "modify.changed"));
         };
+        #[cfg(any(windows, target_os = "linux"))]
+        let _reservation = crate::queue::reserve(&source.base, c)?;
         source.verify(c)?;
         verify_output()?;
         c.commit()?;
@@ -1051,6 +1058,8 @@ impl Plan {
                 cut,
             } => {
                 check_conflicts(target, &self.conflicts, self.mismatch.as_deref(), overwrite)?;
+                #[cfg(any(windows, target_os = "linux"))]
+                let reservation = crate::queue::reserve(&target.base, c)?;
                 source.verify(c)?;
                 target.verify(overwrite, c)?;
                 Stage::write(&target.base, |stage| {
@@ -1070,6 +1079,8 @@ impl Plan {
                         }
                         return Err(attach_partial(error, report));
                     }
+                    #[cfg(any(windows, target_os = "linux"))]
+                    drop(reservation);
                     finish_cut_disk(source, &mut report, c, *cut, || {
                         target.verify_published(
                             &published.identities,
@@ -1138,6 +1149,8 @@ impl Plan {
                 remove,
             } => {
                 check_conflicts(target, &self.conflicts, self.mismatch.as_deref(), overwrite)?;
+                #[cfg(any(windows, target_os = "linux"))]
+                let reservation = crate::queue::reserve(&target.base, c)?;
                 source.archive.check_source_with(c)?;
                 target.verify(overwrite, c)?;
                 Stage::write(&target.base, |stage| {
@@ -1156,6 +1169,8 @@ impl Plan {
                         }
                         return Err(attach_partial(error, report));
                     }
+                    #[cfg(any(windows, target_os = "linux"))]
+                    drop(reservation);
                     if *cut {
                         let change = remove
                             .as_ref()
@@ -1282,6 +1297,8 @@ impl Plan {
                 if !self.conflicts.is_empty() {
                     return Err(Error::conflict(destination));
                 }
+                #[cfg(any(windows, target_os = "linux"))]
+                let _reservation = crate::queue::reserve(&source.base, c)?;
                 if existing(destination)?.is_some() {
                     return Err(Error::conflict(destination));
                 }
