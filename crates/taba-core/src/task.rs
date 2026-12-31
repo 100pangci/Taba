@@ -83,7 +83,7 @@ impl Phase {
 pub struct Progress {
     pub id: u64,
     pub stage: String,
-    stage_id: Option<&'static str>,
+    pub(crate) stage_id: Option<&'static str>,
     pub item: String,
     pub phase: Phase,
     pub done: u64,
@@ -94,12 +94,37 @@ pub struct Progress {
     pub collision: Option<Collision>,
     pub rate: Option<u64>,
     pub remaining: Option<Duration>,
+    pub item_bytes: Option<u64>,
+    pub item_total: Option<u64>,
+    pub input_bytes: Option<u64>,
+    pub output_bytes: Option<u64>,
+    pub compression_ratio: Option<f64>,
 }
 impl Progress {
     pub fn localized_stage(&self, lang: crate::Language) -> &str {
         self.stage_id
             .map_or(self.stage.as_str(), |id| lang.text(id))
     }
+}
+
+fn estimates(
+    elapsed: Duration,
+    baseline: (Duration, u64, u64),
+    bytes: u64,
+    done: u64,
+    total: Option<u64>,
+) -> (Option<u64>, Option<Duration>) {
+    let (since, baseline_bytes, baseline_done) = baseline;
+    let secs = elapsed.saturating_sub(since).as_secs_f64();
+    let rate = (secs >= 0.5 && bytes > baseline_bytes)
+        .then(|| ((bytes - baseline_bytes) as f64 / secs) as u64);
+    let remaining = total
+        .filter(|total| *total > done && done > baseline_done && secs >= 1.0)
+        .and_then(|total| {
+            let seconds = secs * (total - done) as f64 / (done - baseline_done) as f64;
+            (seconds.is_finite() && seconds < 31536000.0).then(|| Duration::from_secs_f64(seconds))
+        });
+    (rate, remaining)
 }
 
 struct State {
@@ -127,7 +152,9 @@ impl State {
             self.paused += stop.elapsed();
         }
         if next == Phase::Running {
-            self.baseline = (self.elapsed(), self.p.bytes, self.p.done)
+            self.baseline = (self.elapsed(), self.p.bytes, self.p.done);
+            self.p.rate = None;
+            self.p.remaining = None;
         }
         self.p.phase = next;
         if next.terminal() {
@@ -163,6 +190,11 @@ impl Default for Control {
                     collision: None,
                     rate: None,
                     remaining: None,
+                    item_bytes: None,
+                    item_total: None,
+                    input_bytes: None,
+                    output_bytes: None,
+                    compression_ratio: None,
                 },
                 started: Instant::now(),
                 baseline: (Duration::ZERO, 0, 0),
@@ -192,21 +224,7 @@ impl Control {
         if !p.phase.terminal() {
             p.elapsed = s.elapsed()
         }
-        let (since, bytes, done) = s.baseline;
-        let secs = p.elapsed.saturating_sub(since).as_secs_f64();
-        if secs >= 0.5 && p.bytes > bytes {
-            p.rate = Some(((p.bytes - bytes) as f64 / secs) as u64);
-        }
-        if let Some(total) = p.total
-            && total > p.done
-            && p.done > done
-            && secs >= 1.0
-        {
-            let eta = secs * (total - p.done) as f64 / (p.done - done) as f64;
-            if eta.is_finite() && eta < 31536000.0 {
-                p.remaining = Some(Duration::from_secs_f64(eta))
-            }
-        }
+        (p.rate, p.remaining) = estimates(p.elapsed, s.baseline, p.bytes, p.done, p.total);
         p
     }
     /// Arm a one-shot pause before dispatch, so even a fast worker cannot
@@ -345,11 +363,24 @@ impl Control {
             p.done = 0;
             p.total = total;
             p.items = 0;
-            p.item.clear()
+            p.item.clear();
+            p.item_bytes = None;
+            p.item_total = None;
+            p.rate = None;
+            p.remaining = None;
         })?;
         let mut s = self.lock();
         s.baseline = (s.elapsed(), s.p.bytes, 0);
         Ok(())
+    }
+    pub(crate) fn reset_io(&self) -> Result<()> {
+        self.update(|p| {
+            p.item_bytes = None;
+            p.item_total = None;
+            p.input_bytes = Some(0);
+            p.output_bytes = Some(0);
+            p.compression_ratio = None;
+        })
     }
     pub fn commit(&self) -> Result<()> {
         let mut s = self.checkpoint()?;
@@ -397,5 +428,80 @@ impl Control {
             s.change(Phase::Running);
             self.0.1.notify_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_change_clears_stale_rate_and_remaining() {
+        let control = Control::default();
+        control
+            .update(|progress| {
+                progress.rate = Some(2048);
+                progress.remaining = Some(Duration::from_secs(7));
+            })
+            .unwrap();
+
+        control.begin("stage.compress", Some(9)).unwrap();
+
+        let progress = control.snapshot();
+        assert_eq!(progress.rate, None);
+        assert_eq!(progress.remaining, None);
+    }
+
+    #[test]
+    fn estimates_use_only_active_elapsed_and_observed_bytes() {
+        let (rate, remaining) = estimates(
+            Duration::from_secs(2),
+            (Duration::ZERO, 100, 10),
+            1300,
+            30,
+            Some(130),
+        );
+
+        assert_eq!(rate, Some(600));
+        assert_eq!(remaining, Some(Duration::from_secs(10)));
+        assert_eq!(
+            estimates(
+                Duration::from_millis(499),
+                (Duration::ZERO, 100, 10),
+                1300,
+                30,
+                Some(130),
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn resume_resets_rate_baseline_without_carrying_old_estimates() {
+        let control = Control::default();
+        let mut state = control.lock();
+        state.p.rate = Some(1000);
+        state.p.remaining = Some(Duration::from_secs(4));
+        state.p.bytes = 9000;
+        state.p.done = 90;
+
+        state.change(Phase::Paused);
+        state.change(Phase::Running);
+
+        assert_eq!(state.baseline.1, 9000);
+        assert_eq!(state.baseline.2, 90);
+        assert_eq!(state.p.rate, None);
+        assert_eq!(state.p.remaining, None);
+    }
+
+    #[test]
+    fn commit_phase_exposes_why_pause_is_unavailable() {
+        let control = Control::default();
+        control.commit().unwrap();
+        control.pause();
+
+        let progress = control.snapshot();
+        assert_eq!(progress.phase, Phase::Commit);
+        assert_eq!(progress.phase.label_id(), "phase.commit");
     }
 }

@@ -246,6 +246,12 @@ impl Run<'_> {
                 [("format", self.format.name().to_string())],
             ));
         }
+        if matches!(
+            self.mode,
+            Mode::Create | Mode::Update | Mode::Retain | Mode::Extract | Mode::SalvageExtract
+        ) {
+            c.reset_io()?;
+        }
         #[cfg(windows)]
         {
             win::execute(self, c)
@@ -260,6 +266,259 @@ impl Run<'_> {
         }
     }
 }
+
+fn progress_notify(
+    c: &Control,
+    items: &[FileItem],
+    entries: &[Entry],
+    mode: Mode,
+    kind: u32,
+    index: u32,
+    value: u64,
+) -> bool {
+    c.update(|p| match kind {
+        1 => p.total = (value > 0 && value != u64::MAX).then_some(value),
+        2 => p.done = value,
+        3 => {
+            let item = match mode {
+                Mode::Create | Mode::Update | Mode::Retain => items.get(index as usize),
+                _ => items
+                    .binary_search_by_key(&index, |item| item.index)
+                    .ok()
+                    .map(|position| &items[position]),
+            };
+            p.item = item
+                .map(|item| item.path.clone())
+                .or_else(|| entries.get(index as usize).map(|entry| entry.path.clone()))
+                .unwrap_or_else(|| format!("#{}", index + 1));
+            if matches!(
+                mode,
+                Mode::Create | Mode::Update | Mode::Retain | Mode::Extract | Mode::SalvageExtract
+            ) {
+                p.item_bytes = match mode {
+                    Mode::Create | Mode::Extract | Mode::SalvageExtract => Some(0),
+                    Mode::Update if item.is_some_and(|item| item.source_id != 0) => Some(0),
+                    _ => None,
+                };
+                p.item_total = match mode {
+                    Mode::Create => item.map(|item| item.size),
+                    Mode::Update => item
+                        .filter(|item| item.source_id != 0)
+                        .map(|item| item.size),
+                    Mode::Extract | Mode::SalvageExtract => entries
+                        .binary_search_by_key(&index, |entry| entry.index)
+                        .ok()
+                        .and_then(|position| entries[position].size),
+                    _ => None,
+                };
+            }
+        }
+        4..=6 => {
+            p.bytes = p.bytes.saturating_add(value);
+            if matches!(
+                mode,
+                Mode::Create | Mode::Update | Mode::Retain | Mode::Extract | Mode::SalvageExtract
+            ) {
+                match kind {
+                    4 | 5 => {
+                        p.input_bytes =
+                            Some(p.input_bytes.unwrap_or_default().saturating_add(value));
+                        if kind == 4
+                            && matches!(mode, Mode::Create | Mode::Update)
+                            && p.item_bytes.is_some()
+                        {
+                            p.item_bytes =
+                                Some(p.item_bytes.unwrap_or_default().saturating_add(value));
+                        }
+                    }
+                    6 => {
+                        p.output_bytes =
+                            Some(p.output_bytes.unwrap_or_default().saturating_add(value));
+                        if matches!(mode, Mode::Extract | Mode::SalvageExtract) {
+                            p.item_bytes =
+                                Some(p.item_bytes.unwrap_or_default().saturating_add(value));
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if matches!(mode, Mode::Create | Mode::Update | Mode::Retain) {
+                    p.compression_ratio = p
+                        .input_bytes
+                        .filter(|input| *input > 0)
+                        .zip(p.output_bytes)
+                        .map(|(input, output)| output as f64 / input as f64 * 100.0);
+                }
+            }
+        }
+        7 => p.items += 1,
+        _ => (),
+    })
+    .is_err()
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn create_callbacks_track_item_totals_and_output_percent() {
+        let control = Control::default();
+        control.begin("stage.compress", Some(100)).unwrap();
+        control.reset_io().unwrap();
+        let items = [FileItem {
+            path: "sample.bin".into(),
+            size: 100,
+            ..Default::default()
+        }];
+
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Create,
+            1,
+            0,
+            100
+        ));
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Create,
+            2,
+            0,
+            60
+        ));
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Create,
+            3,
+            0,
+            0
+        ));
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Create,
+            4,
+            0,
+            80
+        ));
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Create,
+            6,
+            0,
+            60
+        ));
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Test,
+            4,
+            0,
+            1000
+        ));
+
+        let progress = control.snapshot();
+        assert_eq!(progress.item, "sample.bin");
+        assert_eq!(progress.item_bytes, Some(80));
+        assert_eq!(progress.item_total, Some(100));
+        assert_eq!(progress.done, 60);
+        assert_eq!(progress.total, Some(100));
+        assert_eq!(progress.input_bytes, Some(80));
+        assert_eq!(progress.output_bytes, Some(60));
+        assert_eq!(progress.compression_ratio, Some(75.0));
+        assert_eq!(progress.bytes, 1140);
+    }
+
+    #[test]
+    fn extract_callbacks_leave_unknown_item_total_unset() {
+        let control = Control::default();
+        control.begin("stage.extract", None).unwrap();
+        control.reset_io().unwrap();
+        let items = [FileItem {
+            index: 7,
+            path: "sample.bin".into(),
+            size: 4096,
+            ..Default::default()
+        }];
+
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Extract,
+            3,
+            7,
+            0
+        ));
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &[],
+            Mode::Extract,
+            6,
+            7,
+            19
+        ));
+
+        let progress = control.snapshot();
+        assert_eq!(progress.item, "sample.bin");
+        assert_eq!(progress.item_bytes, Some(19));
+        assert_eq!(progress.item_total, None);
+        assert_eq!(progress.input_bytes, Some(0));
+        assert_eq!(progress.output_bytes, Some(19));
+        assert_eq!(progress.compression_ratio, None);
+    }
+
+    #[test]
+    fn extract_callbacks_use_known_archive_item_total() {
+        let control = Control::default();
+        control.begin("stage.extract", None).unwrap();
+        control.reset_io().unwrap();
+        let items = [FileItem {
+            index: 7,
+            path: "sample.bin".into(),
+            size: 4096,
+            ..Default::default()
+        }];
+        let entries = [Entry {
+            index: 7,
+            path: "sample.bin".into(),
+            raw_path: "sample.bin".into(),
+            kind: Kind::File,
+            size: Some(4096),
+            packed_size: None,
+            modified: None,
+            created: None,
+            accessed: None,
+            crc: None,
+            method: String::new(),
+            encrypted: false,
+            link: false,
+            attributes: 0,
+        }];
+
+        assert!(!progress_notify(
+            &control,
+            &items,
+            &entries,
+            Mode::Extract,
+            3,
+            7,
+            0
+        ));
+        assert_eq!(control.snapshot().item_total, Some(4096));
+    }
+}
+
 fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
     let base = path
         .file_stem()
@@ -658,29 +917,7 @@ mod win {
                     }
                 }
             }
-            ctx.c
-                .update(|p| match k {
-                    1 => p.total = (n > 0 && n != u64::MAX).then_some(n),
-                    2 => p.done = n,
-                    3 => {
-                        let item = match ctx.mode {
-                            Mode::Create | Mode::Update => ctx.items.get(i as usize),
-                            _ => ctx
-                                .items
-                                .binary_search_by_key(&i, |v| v.index)
-                                .ok()
-                                .map(|j| &ctx.items[j]),
-                        };
-                        p.item = item
-                            .map(|it| it.path.clone())
-                            .or_else(|| ctx.test_entries.get(i as usize).map(|e| e.path.clone()))
-                            .unwrap_or_else(|| format!("#{}", i + 1));
-                    }
-                    4..=6 => p.bytes = p.bytes.saturating_add(n),
-                    7 => p.items += 1,
-                    _ => (),
-                })
-                .is_err() as i32
+            progress_notify(ctx.c, ctx.items, ctx.test_entries, ctx.mode, k, i, n) as i32
         }))
         .unwrap_or(1)
     }
@@ -1020,29 +1257,7 @@ mod unix {
                     }
                 }
             }
-            ctx.c
-                .update(|p| match k {
-                    1 => p.total = (n > 0 && n != u64::MAX).then_some(n),
-                    2 => p.done = n,
-                    3 => {
-                        let item = match ctx.mode {
-                            Mode::Create | Mode::Update => ctx.items.get(i as usize),
-                            _ => ctx
-                                .items
-                                .binary_search_by_key(&i, |v| v.index)
-                                .ok()
-                                .map(|j| &ctx.items[j]),
-                        };
-                        p.item = item
-                            .map(|it| it.path.clone())
-                            .or_else(|| ctx.test_entries.get(i as usize).map(|e| e.path.clone()))
-                            .unwrap_or_else(|| format!("#{}", i + 1));
-                    }
-                    4..=6 => p.bytes = p.bytes.saturating_add(n),
-                    7 => p.items += 1,
-                    _ => (),
-                })
-                .is_err() as i32
+            progress_notify(ctx.c, ctx.items, ctx.test_entries, ctx.mode, k, i, n) as i32
         }))
         .unwrap_or(1)
     }
