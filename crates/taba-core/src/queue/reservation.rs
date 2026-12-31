@@ -123,7 +123,28 @@ const FOREGROUND: u64 = 1 << 62;
 const POWER: u64 = FOREGROUND + 1;
 
 pub fn foreground(c: &Control) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    if let Some(root) = super::unix::runtime_root()?
+        && let Some(guard) = before_first_lock(&root)?
+    {
+        return Ok(guard);
+    }
     enter(&lock_path()?, c)
+}
+
+// An isolated, read-only client should leave no files behind. Before the
+// per-user lock file exists, announce on the private runtime directory.
+// Check again while holding the shared lock to close the first-creation race.
+#[cfg(target_os = "linux")]
+fn before_first_lock(root: &Path) -> Result<Option<File>> {
+    let lock = root.join("taba/targets.lock");
+    if !lock.try_exists()? {
+        let file = File::open(root)?;
+        if file.try_lock_shared().is_ok() && !lock.try_exists()? {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn enter(path: &Path, c: &Control) -> Result<File> {
@@ -147,6 +168,18 @@ impl Power {
         let gate = journal::open_lock(path)?;
         if !lock(&gate, POWER, true).map_err(|e| Error::io(e, path))? {
             return Err(Error::option("service.arm_unsafe"));
+        }
+        // Readers that started before targets.lock was created still hold
+        // the directory lock. Later commands announce on the file itself.
+        #[cfg(target_os = "linux")]
+        if let Some(root) = path
+            .parent()
+            .filter(|dir| dir.ends_with("taba"))
+            .and_then(Path::parent)
+        {
+            File::open(root)?
+                .try_lock()
+                .map_err(|_| Error::option("service.arm_unsafe"))?;
         }
         let guard = Self {
             path: path.to_owned(),
@@ -217,6 +250,21 @@ pub(crate) fn reserve(target: &Path, c: &Control) -> Result<Arc<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_reader_leaves_no_files_and_blocks_power_across_lock_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = before_first_lock(dir.path()).unwrap().unwrap();
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+        let runtime = dir.path().join("taba");
+        fs::create_dir(&runtime).unwrap();
+        let lock = runtime.join("targets.lock");
+        assert!(Power::take(&lock).is_err());
+        assert!(before_first_lock(dir.path()).unwrap().is_none());
+        drop(guard);
+        drop(Power::take(&lock).unwrap());
+    }
 
     #[test]
     fn subtree_exclusion_does_not_serialize_siblings() {

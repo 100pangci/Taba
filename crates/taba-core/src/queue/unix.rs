@@ -48,9 +48,12 @@ pub(super) fn state_path() -> Result<PathBuf> {
 pub(super) fn state() -> Result<PathBuf> {
     private(state_path()?)
 }
+pub(super) fn runtime_root() -> Result<Option<PathBuf>> {
+    xdg("XDG_RUNTIME_DIR").map(private).transpose()
+}
 pub(super) fn runtime() -> Result<PathBuf> {
-    let d = if let Some(r) = xdg("XDG_RUNTIME_DIR") {
-        private(private(r)?.join("taba"))?
+    let d = if let Some(r) = runtime_root()? {
+        private(r.join("taba"))?
     } else {
         private(PathBuf::from(format!("/tmp/taba-{}", uid())))?
     };
