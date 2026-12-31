@@ -204,6 +204,9 @@ def keyboard_route(root, work, initial_hashes, evidence):
     counts = {"keys": 0, "mouse": 0, "text": 0}
     terminal, _ = launch(work, root, "keys", counts)
     try:
+        if not terminal.at_path(str(work)) or terminal.at_path(str(root / "other" / work.name)):
+            raise AssertionError("full path and breadcrumb do not identify the current directory")
+        evidence.append("keyboard_path_requires_parent_match")
         terminal.move_to("01-disk.txt")
         terminal.key("f4")
         screen_wait(terminal, "line-00001-data", root, UI.exe, UI.output)

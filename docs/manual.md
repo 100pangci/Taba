@@ -314,6 +314,8 @@ taba view file.txt --compare 352441c2 --json
 
 在源码目录运行 `python -I scripts/verify_viewer.py <程序路径>` 可复验内容编码、嵌套路径、校验值与图片元数据。Windows 和 Linux 的脚本均用 UTF-8 输出结果和报错，重定向日志时请按 UTF-8 打开。
 
+Linux 在已准备好校验文件的包目录下设置 `TABA_DIST_DIR`，从仓库运行 `bash scripts/verify-linux.sh --phase26 --virtual-kwin --suite ui --scenario 4 --package full`，再以 `--package terminal` 复验独立终端包。此项从十万条记录中查找文档、打开 F4、返回成员目录并提取。桌面核对预览正文截图和提取字节，终端核对完整目录、面包屑、文档路径和正文。单项复验不能替代整套交互矩阵。
+
 ## 编辑副本与恢复
 
 可编辑的成员先单独取到用户私有目录。Linux 使用 XDG_STATE_HOME 下的 taba/edits，未指定时用 ~/.local/state/taba/edits。Windows 使用 LOCALAPPDATA 下的 taba/edits。副本是明文，记录包含源包位置、归档链、索引和校验信息，绝不存口令。最多 64 份，单份取出上限 512 MiB，取出时合计上限 8 GiB。外部编辑器自己写入的备份和后续增长不由 Taba 控制。

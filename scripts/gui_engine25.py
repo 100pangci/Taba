@@ -353,9 +353,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             for _ in range(count):
                 xtest.fake_input(d,X.ButtonPress,1);xtest.fake_input(d,X.ButtonRelease,1);d.sync();clicks+=1;time.sleep(.06)
             time.sleep(.3)
+        def current_layout():
+            return [line for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI layout ')][-1]
         def click_control(identifier,group='buttons'):
             import re
-            layout=[line for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI layout ')][-1]
+            layout=current_layout()
             area=layout.split(group+'=',1)[1].split(' ',1)[0]
             match=re.search(r'(?:^|[|])'+re.escape(identifier)+r'@(\d+),(\d+),(\d+),(\d+)[|]',area)
             if not match:raise RuntimeError('控件未出现',identifier)
@@ -444,7 +446,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if mouse:click(115,48)
                 else:key('F6')
                 wait_frame('field=path');capture(stage+'-request')
-                if mouse:click(702,462)
+                if mouse:click_control('Ok')
                 else:key('Return')
                 wait_frame('depth=2');capture(stage+'-conflict')
                 if stage=='replace':replace_conflict()
@@ -734,7 +736,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(19,218);click(115,48)
             else:key('Down','space','F6')
             wait_frame('depth=1','field=path');capture('extract')
-            if mouse:click(181,396);click(704,462)
+            if mouse:click(181,396);click_control('Ok')
             else:key(*['Tab']*4,'space','Tab','Return')
             first=observe('conflict',1);capture('pending')
             if mouse:click(800,388)
@@ -943,7 +945,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     if mouse:click(270,50)
                     else:key('F4')
                     wait_frame('depth=1','busy=false');capture('preview')
-                    if mouse:click(703,376)
+                    layout=current_layout()
+                    assert 'ViewFind@' in layout and 'ViewHash@' in layout
+                    left,top,width,height=map(int,layout.split(' modal=')[1].split()[0].split(','))
+                    assert width>=410 and height>=75
+                    if mouse:click_control('Ok')
                     else:key('Escape')
                     wait_frame('depth=0')
                     if mouse:click(85,15);capture('commands');click(121,216)
@@ -957,11 +963,11 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                 if mouse:click(115,48)
                 else:key('F6')
                 wait_frame('depth=1','field=path');capture('extract');boundary=trace.stat().st_size
-                if mouse:click(702,462)
+                if mouse:click_control('Ok')
                 else:key('Return')
                 if scenario=='11':
                     wait_frame('depth=2',after=boundary);capture('conflict');boundary=trace.stat().st_size
-                    if mouse:click(592,439)
+                    if mouse:click_control('Skip')
                     else:key('Tab','Return')
                 wait_frame('busy=false','depth=1','field=-',after=boundary);capture('result')
                 files=[f for f in work.rglob('*.txt')]
@@ -976,7 +982,9 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     observed={}
                     for stage,y in [('sorted',218),('sorted',242),('scrolled',170),('found',194),('located',194),('located',218),('filtered',194)]:
                         observed[f'{stage}-{y}']=read_crop(stage,f'210x22+64+{y-11}','abcdefghijklmnopqrstuvwxyz0123456789./')
-                    observed['preview']=read_crop('preview','350x30+165+300','ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')
+                    # Skip the line-number gutter, then read the whole first
+                    # line from the saved frame, independently of the UI probe.
+                    observed['preview']=read_crop('preview',f'350x30+{left+60}+{top+45}','ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')
                     observed['only_output']=files[0].name
                     observed['sha256']=hashlib.sha256(files[0].read_bytes()).hexdigest()
                     (out/'observed.json').write_text(json.dumps(observed,indent=2))
@@ -1091,7 +1099,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             else:key('F6')
             wait_frame('depth=1','field=path');capture('extract')
             boundary=trace.stat().st_size
-            if mouse:click(702,462)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('result')
             files=list(work.rglob('sample.bin'))
@@ -1123,7 +1131,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(19,194);click(115,48)
             else:key('space','F6')
             wait_frame('depth=1','field=path');capture('selection');boundary=trace.stat().st_size
-            if mouse:click(702,462)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('partial')
             if mouse:click(793,399)
@@ -1226,7 +1234,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
             if mouse:click(793,404);click(115,48)
             else:key('Escape','F6')
             wait_frame('depth=1','field=path');capture('extract');boundary=trace.stat().st_size
-            if mouse:click(702,462)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('depth=1','busy=false',after=boundary);capture('extracted');checks=front.delivered()
             if mouse:click(793,399)
@@ -1461,7 +1469,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     click(110,y,2)
                     wait_frame('loading=false','depth=0',after=boundary)
                 capture('folder');click(19,194);click(19,218);click(115,48);capture('extract')
-                boundary=trace.stat().st_size;click(702,462)
+                boundary=trace.stat().st_size;click_control('Ok')
             else:
                 key('Return','Return','Down','Return');capture('folder')
                 key('space','Down','space','F6');capture('extract');boundary=trace.stat().st_size;key('Return')
@@ -1632,7 +1640,7 @@ with tempfile.TemporaryDirectory(prefix='taba-x-') as tmp:
                     if mouse:click(115,48)
                     else:key('F6')
                     wait_frame('field=path');capture('read-target');boundary=trace.stat().st_size
-                    if mouse:click(703,462)
+                    if mouse:click_control('Ok')
                     else:key('Return')
                     wait_frame('busy=false','depth=1','field=-',after=boundary);capture('read-result')
                     if (work/'source/record.txt').read_bytes()!=b'RAR read check':raise RuntimeError('缺引擎时读取失败')
