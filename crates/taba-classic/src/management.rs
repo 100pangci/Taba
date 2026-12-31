@@ -1384,9 +1384,15 @@ mod tests {
                 fs::create_dir(source.join("child")).unwrap();
                 fs::create_dir(destination.join("child")).unwrap();
                 fs::write(source.join("first.txt"), b"first").unwrap();
-                let spelled = std::path::absolute(source.join("child/..")).unwrap();
-                let destination_spelled =
-                    std::path::absolute(destination.join("child/..")).unwrap();
+                // Windows resolves ".." in absolute(). Preserve the spelling we want to test.
+                let spelled = std::path::absolute(&source)
+                    .unwrap()
+                    .join("child")
+                    .join("..");
+                let destination_spelled = std::path::absolute(&destination)
+                    .unwrap()
+                    .join("child")
+                    .join("..");
                 assert!(
                     spelled
                         .components()

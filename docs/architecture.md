@@ -47,7 +47,7 @@ taba --tui / tui    → taba-console::tui (Ratatui, Crossterm) ─────�
 taba <command>      → taba-console::cli (Clap) ────────────────────────────────────────────────┴→ taba-core → 7z.dll
 ```
 
-四个 Cargo 包，一个可执行文件，三个入口。`taba --gui` 需要完整包的 `gui` 特性，`taba-desktop` 作为库被 `taba-console` 引入。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。每个平台只分发一个完整包。可执行文件加载同目录下的 `engine/7z.dll`。没有进程间服务。
+四个 Cargo 包，一个可执行文件，三个入口。`taba --gui` 需要完整包的 `gui` 特性，`taba-desktop` 作为库被 `taba-console` 引入。`taba-classic` 是两个前端共享的 Rust 交互控制器。每个窗口自己持有一个 `Ui`。控制器不依赖窗口、终端和命令行框架。`taba-core` 不接收键盘事件，不弹窗、不打印。每个平台只分发一个完整包。分发程序只从自身目录下的 `engine/7z.dll` 或 `engine/7z.so` 加载引擎。Windows 和 Linux 的调试测试程序若位于本次构建的 `build/<crate>/<hash>/out`，则复用构建脚本已部署在同一配置目录的引擎，避免并发测试的首次探测依赖其他用例先复制库。没有进程间服务。
 
 ## 从两次勾选到文件提交
 
