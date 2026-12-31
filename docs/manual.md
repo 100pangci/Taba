@@ -486,3 +486,7 @@ python3 -I scripts/verify_packing_ui.py "$exe" "$out" wayland
 当前文件与整个阶段各有一组进度。阶段切换后重新估算速度和剩余时间，暂停和等待答复的时间不计入速度。引擎没给出总量时只显示实际处理量，时间样本不足时没有预计完成时间。引擎的累计读写量可能包含多次读取和回查，不能据此反推源文件大小。压缩率是本次编码输出字节与输入字节之比，可能超过 100%。分卷及归档最终大小以落盘并通过校验的文件为准。
 
 完整性测试、压缩和提取共用控制器。可用 `cargo test --locked -p taba-core --lib progress` 检查已知大小、未知大小、阶段重置、实际 ZIP 读写及各类引擎回调。真实 ZIP 进度回归在 Linux 上运行。
+
+移动分两次提交。第一步交付并核验目标。第二步重新核对来源及刚才交付的目标，才会删除源项。文件替换期间发出的取消会在安全边界生效，阻止后面的删源。若已交付而未删源，报告会同时列出目标交付情况和未完成的来源。请先核对两份内容，再决定保留哪份。多个对象在不同时间落盘，已经完成的提交不会被整体回滚。
+
+用 `cargo test --locked -p taba-core --test manage_files cancelling_the_second_move_step` 检查磁盘间、磁盘与归档双向、跨包和同包的第二步取消。另用 `cargo test --locked -p taba-core --lib cancellation_during_destination_publication` 检查替换期间收到取消时原件是否保留。
