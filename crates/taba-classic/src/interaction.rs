@@ -6,6 +6,11 @@ pub enum Target {
     None,
     Background,
     Menu(usize),
+    Tab(u64),
+    CloseTab(u64),
+    Branch(usize),
+    TreeNode(usize),
+    Completion(usize),
     Command(Cmd),
     More,
     MenuItem(usize),
@@ -75,6 +80,10 @@ const SECONDARY: &[Cmd] = &[
     Cmd::OpenArchive,
     Cmd::OpenWith,
     Cmd::Salvage,
+    Cmd::Rename,
+    Cmd::CutFiles,
+    Cmd::CopyToTab,
+    Cmd::MoveToTab,
 ];
 
 impl Ui {
@@ -192,6 +201,10 @@ impl Ui {
                 | Cmd::Extract
                 | Cmd::Test
                 | Cmd::Delete
+                | Cmd::Rename
+                | Cmd::CutFiles
+                | Cmd::CopyToTab
+                | Cmd::MoveToTab
                 | Cmd::Info
                 | Cmd::Enter
                 | Cmd::OpenWith
@@ -299,6 +312,9 @@ impl Ui {
             self.stop_navigation(false);
             self.message.clear();
         }
+        if self.manage_command(cmd) {
+            return;
+        }
         // A disk level batch selection is resolved before the view is
         // borrowed mutably by the command match below.
         let batch_paths = if matches!(cmd, Cmd::Extract | Cmd::Test) {
@@ -308,6 +324,11 @@ impl Ui {
         };
         let b = &mut self.browser;
         match cmd {
+            NewTab | DuplicateTab | CloseTab | ReopenTab | NextTab | PrevTab | TabLeft
+            | TabRight | DetachTab | Tree | Favorite | Favorites | SaveSession | RestoreSession => {
+                self.tab_command(cmd)
+            }
+            Rename | CutFiles | CopyToTab | MoveToTab => unreachable!("handled above"),
             Open => {
                 let mut d =
                     Dialog::named(Sheet::Open, "nav.open_title", &[Button::Ok, Button::Close]);
@@ -421,6 +442,7 @@ impl Ui {
             Find | Filter => {
                 let mut d = Dialog::named(Sheet::Find, "form.find", &[Button::Ok, Button::Close]);
                 d.lines = vec![b.address()];
+                d.message(Message::text("tabs.search_hint"));
                 d.fields = vec![Field::text("query", "form.query", "")];
                 if b.archive().is_some() {
                     d.fields
@@ -548,7 +570,7 @@ impl Ui {
                     let path = backend_path();
                     let _ = tx.send((path.is_file(), path));
                 });
-                for id in ["help.open", "help.keys", "help.extract"] {
+                for id in ["help.open", "help.keys", "help.extract", "tabs.help"] {
                     d.message(Message::new(id, []));
                 }
                 if cmd == Help && !self.terminal {
@@ -558,6 +580,7 @@ impl Ui {
                     for &command in COMMANDS {
                         if command.displayed_keys(self.terminal).is_empty()
                             || !self.terminal && command == Mouse
+                            || self.terminal && command == DetachTab
                         {
                             continue;
                         }
@@ -778,6 +801,9 @@ impl Ui {
         }
     }
     pub fn changed(&mut self) {
+        if self.dialogs.is_empty() && self.focus == Focus::Address {
+            self.address_changed(false);
+        }
         if self.dialogs.last().is_some_and(|d| {
             matches!(
                 d.sheet,
@@ -897,6 +923,9 @@ impl Ui {
             self.invalidate_input();
             return;
         }
+        if self.manage_button(Button::Close) {
+            return;
+        }
         if let Some(d) = self.pop() {
             match d.sheet {
                 Sheet::Password { job } => {
@@ -979,7 +1008,11 @@ impl Ui {
             }
             return Success(());
         }
-        if self.transfer_button(b)? || self.document_button(b)? || self.business(b)? {
+        if self.manage_button(b)
+            || self.transfer_button(b)?
+            || self.document_button(b)?
+            || self.business(b)?
+        {
             return Success(());
         }
         let language = self.language();
@@ -1475,11 +1508,22 @@ impl Ui {
                 return;
             }
             if !self.busy() && !self.is_loading() {
-                if k == "alt-c" && !self.terminal && self.reason(Cmd::CopyFiles).is_none() {
+                if k == "alt-c"
+                    && !self.terminal
+                    && self.browser.archive().is_some()
+                    && self.reason(Cmd::CopyFiles).is_none()
+                {
                     self.choose_copy_range();
                     return;
                 }
-                if k == "ctrl-c" && self.reason(Cmd::CopyFiles).is_none() {
+                // An unmarked disk row in a terminal keeps the existing
+                // interrupt/exit shortcut. Use the menu to copy that row.
+                if k == "ctrl-c"
+                    && (!self.terminal
+                        || self.browser.archive().is_some()
+                        || !self.browser.pos.marked.is_empty())
+                    && self.reason(Cmd::CopyFiles).is_none()
+                {
                     self.execute(Cmd::CopyFiles);
                     return;
                 }
@@ -1571,10 +1615,10 @@ impl Ui {
                     self.select_menu(
                         Menu::Main(
                             (idx + if k == "left" || k == "shift-tab" {
-                                4
+                                MENUS.len() - 1
                             } else {
                                 1
-                            }) % 5,
+                            }) % MENUS.len(),
                         ),
                         0,
                         0,
@@ -1589,6 +1633,28 @@ impl Ui {
             self.dialog_key(k);
             return;
         }
+        if let Some(n) = k.strip_prefix("alt-").and_then(|s| s.parse::<usize>().ok())
+            && (1..=9).contains(&n)
+            && let Some(&id) = self.tabs.order.get(n - 1)
+        {
+            self.activate_tab(id);
+            return;
+        }
+        if let Some(&cmd) = COMMANDS
+            .iter()
+            .find(|cmd| cmd.menu() == 5 && cmd.keys().contains(&k))
+            && !(self.focus == Focus::Address
+                && matches!(k, "ctrl-shift-left" | "ctrl-shift-right"))
+        {
+            self.execute(cmd);
+            return;
+        }
+        if self.focus == Focus::Tree && self.tree_key(k) {
+            return;
+        }
+        if self.focus == Focus::Address && self.completion_key(k) {
+            return;
+        }
         if self.focus == Focus::Address && !matches!(k, "tab" | "shift-tab") {
             match k {
                 "escape" => {
@@ -1597,12 +1663,17 @@ impl Ui {
                 }
                 "enter" => self.submit_address(),
                 "down" | "alt-down" => self.execute(Cmd::History),
-                _ => self.address.key(k),
+                _ => {
+                    self.address.key(k);
+                    if matches!(k, "backspace" | "delete") {
+                        self.address_changed(false);
+                    }
+                }
             }
             return;
         }
         if k == "tab" || k == "shift-tab" {
-            let zones = [
+            let mut zones = vec![
                 Focus::List,
                 Focus::Menu,
                 Focus::Tools,
@@ -1610,9 +1681,12 @@ impl Ui {
                 Focus::Header,
                 Focus::Status,
             ];
-            self.focus = zones[(zones.iter().position(|&v| v == self.focus).unwrap()
-                + if k == "tab" { 1 } else { 5 })
-                % 6];
+            if self.sidebar.visible {
+                zones.push(Focus::Tree);
+            }
+            self.focus = zones[(zones.iter().position(|&v| v == self.focus).unwrap_or(0)
+                + if k == "tab" { 1 } else { zones.len() - 1 })
+                % zones.len()];
             self.active = 0;
             if self.focus == Focus::Address {
                 self.address.select()
@@ -1638,7 +1712,7 @@ impl Ui {
                     self.visible_tools
                         + usize::from(self.terminal || self.visible_tools < TOOLBAR.len())
                 }
-                Focus::Menu => 5,
+                Focus::Menu => MENUS.len(),
                 Focus::Header => {
                     if self.browser.archive().is_some() {
                         6
@@ -1657,7 +1731,7 @@ impl Ui {
                 }
             } else {
                 match self.focus {
-                    Focus::Menu => self.select_menu(Menu::Main(self.active % 5), 0, 0),
+                    Focus::Menu => self.select_menu(Menu::Main(self.active % MENUS.len()), 0, 0),
                     Focus::Tools if self.active >= self.visible_tools => {
                         self.select_menu(Menu::More, 0, 0)
                     }
@@ -1693,7 +1767,12 @@ impl Ui {
                     "end" => self.browser.count(),
                     "pageup" => i.saturating_sub(self.page),
                     "pagedown" => i + self.page,
-                    _ => return,
+                    _ => {
+                        if self.focus == Focus::List {
+                            self.type_to_locate(k.trim_start_matches("shift-"), Instant::now());
+                        }
+                        return;
+                    }
                 };
                 self.browser.cursor(next, k.starts_with("shift-"));
                 self.browser.ensure_visible(self.page);
@@ -1771,6 +1850,15 @@ impl Ui {
                     }
                     self.dirty = true;
                 }
+            } else if matches!(hit, Target::TreeNode(_)) {
+                let s = &mut self.sidebar;
+                s.top = s
+                    .top
+                    .saturating_add_signed(n as isize)
+                    .min(s.len().saturating_sub(s.page));
+                self.dirty = true;
+            } else if matches!(hit, Target::Tab(_) | Target::CloseTab(_)) {
+                self.execute(if n > 0 { Cmd::NextTab } else { Cmd::PrevTab });
             } else if scene.list.contains(x, y) {
                 self.browser.scroll(n as isize, self.page);
                 self.dirty = true
@@ -1856,6 +1944,46 @@ impl Ui {
             return;
         }
         let Some(c) = self.capture.take() else { return };
+        if !right
+            && !c.right
+            && (c.moved || c.target != hit)
+            && self.dialogs.is_empty()
+            && self.menu.is_none()
+        {
+            match (&c.target, &hit) {
+                (Target::Tab(id), Target::Tab(dest) | Target::CloseTab(dest)) => {
+                    self.reorder_tab(*id, *dest);
+                    return;
+                }
+                (Target::Tab(id), _)
+                    if !self.terminal
+                        && (x < 0
+                            || x >= scene.w
+                            || y < 0
+                            || y >= scene.h
+                            || y > scene.list.y + scene.row) =>
+                {
+                    self.activate_tab(*id);
+                    self.execute(Cmd::DetachTab);
+                    return;
+                }
+                (Target::Row(pos), Target::Tab(dest) | Target::CloseTab(dest))
+                    if *pos > 0 && *dest != self.tab_id() =>
+                {
+                    self.browser.cursor(*pos, false);
+                    if self
+                        .browser
+                        .row()
+                        .is_some_and(|r| !self.browser.pos.marked.contains(&r.id))
+                    {
+                        self.browser.clear_marks();
+                    }
+                    self.transfer_to_tab(*dest, c.modifiers.shift || mods.shift);
+                    return;
+                }
+                _ => (),
+            }
+        }
         if c.target != hit || c.right != right || c.moved || c.text_drag.is_some() {
             return;
         }
@@ -1865,6 +1993,11 @@ impl Ui {
             return;
         }
         if right && self.dialogs.is_empty() {
+            if let Target::Tab(id) | Target::CloseTab(id) = hit {
+                self.activate_tab(id);
+                self.select_menu(Menu::Main(5), x, y);
+                return;
+            }
             if let Target::Row(pos) | Target::Mark(pos) = hit
                 && pos > 0
             {
@@ -1904,6 +2037,10 @@ impl Ui {
             self.last_click = Some((hit.clone(), Instant::now(), self.browser.generation))
         }
         match hit {
+            Target::Tab(id) => self.activate_tab(id),
+            Target::CloseTab(id) => self.close_tab(id, true),
+            Target::Completion(i) => self.accept_completion(i),
+            Target::TreeNode(i) | Target::Branch(i) => self.visit_tree(i),
             Target::Menu(i) => {
                 if self.menu == Some(Menu::Main(i)) {
                     self.close_menu()

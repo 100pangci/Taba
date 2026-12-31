@@ -1,4 +1,5 @@
 use crate::*;
+mod navigation;
 mod window;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -211,7 +212,12 @@ impl Scene {
             );
             return s;
         }
+        ui.poll_sidebar();
         s.main(ui);
+        if s.list.x > 0 {
+            s.tree(ui, s.list.x, if t { 1 } else { 26 });
+        }
+        s.completion_list(ui);
         if let Some(menu) = ui.menu {
             s.menu(ui, menu)
         }
@@ -394,6 +400,10 @@ impl Scene {
             );
         }
         y += tool;
+        if ui.tab_count() > 1 {
+            self.tab_strip(ui, y, bar);
+            y += bar;
+        }
         self.put(0, y, w, addr, Bar, "", Target::Background, false);
         let seg = if t { 4 } else { 34 };
         for (i, (label, cmd)) in [("←", Cmd::Back), ("→", Cmd::Next), ("↑", Cmd::Up)]
@@ -447,11 +457,14 @@ impl Scene {
             if editing {
                 ui.address.text.to_string()
             } else {
-                b.address()
+                String::new()
             },
             Target::Address,
             false,
         );
+        if !editing {
+            self.breadcrumbs(ui, x, y, edit_end - x - i32::from(t), addr);
+        }
         if editing {
             self.put(
                 edit_end - clear_width,
@@ -499,13 +512,18 @@ impl Scene {
             true,
         );
         y += addr;
+        let side = if ui.sidebar.visible {
+            (w / 4).min(32 * u)
+        } else {
+            0
+        };
         let mark = if t { 5 } else { 40 };
         let sb = if t { 1 } else { 16 };
         let header = if t { 1 } else { 26 };
         let mut columns = vec![];
         let limit = if a { 6 } else { 4 };
         let mut hidden;
-        x = mark;
+        x = side + mark;
         let mut widths = ui.prefs.widths.map(|s| s as i32 * u);
         if !t {
             if a && w < 918 {
@@ -516,6 +534,7 @@ impl Scene {
                 }
             }
             let flexible = w
+                - side
                 - mark
                 - sb
                 - (1..limit)
@@ -537,7 +556,7 @@ impl Scene {
         // Keep the mark and name visible, while reserving room for at least
         // one data column. A focused header is scrolled into view as a unit.
         if (1..limit).any(|i| ui.prefs.visible[i]) {
-            widths[0] = widths[0].min((w - mark - sb - 15 * u).max(8 * u));
+            widths[0] = widths[0].min((w - side - mark - sb - 15 * u).max(8 * u));
         }
         let width = widths[..limit]
             .iter()
@@ -545,9 +564,9 @@ impl Scene {
             .filter(|(i, _)| ui.prefs.visible[*i])
             .map(|(_, v)| v)
             .sum::<i32>();
-        let max_offset = (width + mark + sb - w).max(0);
+        let max_offset = (width + side + mark + sb - w).max(0);
         if ui.focus == Focus::Header && ui.active < limit {
-            let space = (w - mark - sb - widths[0]).max(0);
+            let space = (w - side - mark - sb - widths[0]).max(0);
             let before = (1..ui.active)
                 .filter(|&i| ui.prefs.visible[i])
                 .map(|i| widths[i])
@@ -581,7 +600,7 @@ impl Scene {
         }
         self.put(0, y, w, header, Head, "", Target::Background, false);
         self.put(
-            0,
+            side,
             y,
             mark,
             header,
@@ -669,9 +688,9 @@ impl Scene {
         let available = (h - y - footer).max(1);
         ui.page = (available / r).max(1) as usize;
         self.list = Rect {
-            x: 0,
+            x: side,
             y,
-            w,
+            w: w - side,
             h: available,
         };
         let top = b.pos.top.min((b.count() + 1).saturating_sub(ui.page));
@@ -691,7 +710,7 @@ impl Scene {
                 Row
             };
             let py = y + n as i32 * r;
-            self.put(0, py, w - sb, r, bg, "", Target::Row(pos), false);
+            self.put(side, py, w - sb - side, r, bg, "", Target::Row(pos), false);
             let prefix = if current {
                 ">"
             } else if is_anchor {
@@ -707,7 +726,7 @@ impl Scene {
                 "[ ]"
             };
             self.put(
-                0,
+                side,
                 py,
                 mark,
                 r,

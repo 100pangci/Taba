@@ -176,7 +176,7 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 } else {
                     run(dir, terminal)
                 };
-                if !terminal && cmd == Mouse {
+                if !terminal && cmd == Mouse || terminal && cmd == DetachTab {
                     assert!(!ui.commands(Menu::Main(cmd.menu())).contains(&cmd));
                     continue;
                 }
@@ -246,8 +246,99 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                     ui.reset_rar();
                     ui.rar_probe = Some(serde_json::json!({"repair":true}));
                 }
+                if matches!(
+                    cmd,
+                    CloseTab
+                        | PrevTab
+                        | NextTab
+                        | TabLeft
+                        | TabRight
+                        | DetachTab
+                        | ReopenTab
+                        | CopyToTab
+                        | MoveToTab
+                ) {
+                    ui.execute(DuplicateTab);
+                    if cmd == ReopenTab {
+                        ui.execute(CloseTab);
+                    } else if matches!(cmd, CopyToTab | MoveToTab) {
+                        ui.navigate(Place::disk(dir.join("输出")).into(), Travel::Visit, None);
+                        settle(&mut ui);
+                        ui.execute(PrevTab);
+                    }
+                }
+                if matches!(cmd, Rename | CutFiles | CopyToTab | MoveToTab) {
+                    focus(&mut ui, "说明.txt");
+                }
+                if matches!(cmd, Favorite | Favorites | SaveSession | RestoreSession) {
+                    ui.prefs.navigation = Preferences::read(&Preferences::write_path())
+                        .unwrap()
+                        .0
+                        .navigation;
+                    if cmd == Favorites && ui.reason(Favorites).is_some() {
+                        ui.execute(Favorite);
+                        settle(&mut ui);
+                    }
+                    if cmd == RestoreSession {
+                        ui.execute(SaveSession);
+                        settle(&mut ui);
+                    }
+                }
+                let old_id = ui.tab_id();
+                let before = ui.tab_index();
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    NewTab | DuplicateTab | ReopenTab | RestoreSession => {
+                        settle(&mut ui);
+                        assert_eq!(ui.tab_count(), 2);
+                        assert_ne!(ui.tab_id(), old_id);
+                        assert_eq!(ui.current_dir(), std::path::absolute(dir).unwrap());
+                    }
+                    CloseTab => {
+                        assert_eq!(ui.tab_count(), 1);
+                        assert_ne!(ui.tab_id(), old_id);
+                        assert!(ui.reason(ReopenTab).is_none());
+                    }
+                    PrevTab | NextTab => assert_ne!(ui.tab_id(), old_id),
+                    TabLeft | TabRight => {
+                        assert_eq!(ui.tab_id(), old_id);
+                        assert_ne!(ui.tab_index(), before);
+                    }
+                    DetachTab => {
+                        let window = ui.take_detached().unwrap();
+                        assert_eq!(window.browser.address(), ui.browser.address());
+                        ui.finish_detach(true);
+                        assert_eq!(ui.tab_count(), 1);
+                    }
+                    Tree => assert_eq!(ui.focus, Focus::Tree),
+                    Favorite | SaveSession => {
+                        settle(&mut ui);
+                        assert!(ui.dialogs.is_empty());
+                        let saved = Preferences::read(&Preferences::write_path()).unwrap().0;
+                        assert_eq!(saved.navigation, ui.prefs.navigation);
+                    }
+                    Favorites => assert!(matches!(
+                        ui.dialogs.last().map(|d| &d.sheet),
+                        Some(Sheet::History)
+                    )),
+                    Rename => fields(&ui, &["name"]),
+                    CopyToTab | MoveToTab => fields(&ui, &["member"]),
+                    CutFiles => {
+                        settle(&mut ui);
+                        assert!(
+                            ui.manages_command(PasteFiles),
+                            "terminal={terminal} mouse={mouse} {} dialogs={} menu={:?}, history={:?}",
+                            ui.message,
+                            ui.dialogs.len(),
+                            ui.menu,
+                            ui.history
+                                .iter()
+                                .flatten()
+                                .map(|line| line.render(ui.language()))
+                                .collect::<Vec<_>>()
+                        );
+                        assert!(ui.take_file_request().is_none());
+                    }
                     CopyFiles => {
                         settle(&mut ui);
                         assert!(ui.has_session_files());
@@ -4523,4 +4614,311 @@ fn manager_rechecks_each_confirmed_copy_and_keeps_later_saves() {
         assert_eq!(fs::read(copies[2].path()).unwrap(), b"pending");
         assert_eq!(fs::read(&source).unwrap(), original);
     }
+}
+
+#[test]
+fn tabs_keep_file_managers_independent_across_close_reopen_and_refresh() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = x64(root.path(), terminal);
+        focus(&mut ui, "Drivers/x64/说明.txt");
+        ui.browser.toggle(ui.browser.pos.cursor);
+        ui.prefs.widths[0] = 42;
+        let first = ui.browser.address();
+        keys(&mut ui, "ctrl-t");
+        settle(&mut ui);
+        assert!(
+            ui.browser.archive().is_none(),
+            "new tab opens the enclosing disk directory"
+        );
+        assert!(ui.browser.pos.marked.is_empty());
+        let second = ui.browser.address();
+        ui.prefs.widths[0] = 21;
+        keys(&mut ui, "ctrl-tab");
+        assert_eq!(ui.browser.address(), first);
+        assert_eq!(ui.prefs.widths[0], 42);
+        assert_eq!(ui.browser.row().unwrap().name(), "说明.txt");
+        assert_eq!(ui.browser.pos.marked.len(), 1);
+        keys(&mut ui, "ctrl-w");
+        assert_eq!(ui.browser.address(), second);
+        assert_eq!(ui.prefs.widths[0], 21);
+        keys(&mut ui, "ctrl-shift-t f5");
+        settle(&mut ui);
+        assert_eq!(ui.browser.address(), first);
+        assert_eq!(ui.browser.row().unwrap().name(), "说明.txt");
+        assert_eq!(ui.browser.pos.marked.len(), 1);
+        keys(&mut ui, "ctrl-shift-tab");
+        assert_eq!(ui.browser.address(), second);
+    }
+}
+
+#[test]
+fn switching_cancels_only_the_in_flight_page_and_restores_its_location() {
+    let temp = sandbox();
+    let dir = temp.path();
+    let mut ui = run(dir, false);
+    let initial = ui.browser.address();
+    let id = ui.tab_id();
+    ui.execute(Cmd::DuplicateTab);
+    let next = ui.tab_id();
+    let dest = dir.join("素材");
+    let gate = Control::default();
+    let (tx, rx) = mpsc::channel();
+    let (started, wait) = mpsc::channel();
+    let worker = gate.clone();
+    ui.readers.latest(ReadKind::List(dest.clone()), move || {
+        started.send(()).unwrap();
+        rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        worker.check().unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(2)).unwrap();
+    ui.navigate(Place::disk(&dest).into(), Travel::Visit, None);
+    let pending = ui.nav.as_ref().unwrap().control.clone();
+    ui.activate_tab(id);
+    assert!(pending.check().is_err());
+    assert!(ui.nav.is_none());
+    for _ in 0..16 {
+        ui.activate_tab(next);
+        ui.activate_tab(id);
+        assert_eq!(ui.browser.address(), initial);
+    }
+    tx.send(()).unwrap();
+    ui.activate_tab(next);
+    settle(&mut ui);
+    assert_eq!(ui.current_dir(), std::path::absolute(&dest).unwrap());
+    ui.activate_tab(id);
+    assert_eq!(ui.browser.address(), initial);
+    assert!(ui.dialogs.is_empty());
+}
+
+#[test]
+fn tab_drag_and_failed_detach_keep_the_selected_view() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = x64(root.path(), terminal);
+        let start = ui.tab_id();
+        let src = ui.browser.address();
+        keys(&mut ui, "ctrl-t");
+        settle(&mut ui);
+        let second = ui.tab_id();
+        let frame = frame(&mut ui);
+        let from = point(&frame, &Target::Tab(start));
+        let to = point(&frame, &Target::Tab(second));
+        for (event, (x, y)) in [
+            (Pointer::Left, from),
+            (Pointer::Move, to),
+            (Pointer::Up, to),
+        ] {
+            ui.pointer(&frame, x, y, event, Mods::default());
+        }
+        assert_eq!(ui.tabs.order, [second, start]);
+        click(&mut ui, Target::Tab(start));
+        assert_eq!(ui.browser.address(), src);
+        if terminal {
+            assert!(ui.reason(Cmd::DetachTab).is_some());
+            assert!(ui.take_detached().is_none());
+        } else {
+            ui.execute(Cmd::DetachTab);
+            let detached = ui.take_detached().unwrap();
+            assert_eq!(detached.browser.address(), src);
+            assert!(ui.take_detached().is_none());
+            ui.finish_detach(false);
+            assert_eq!(ui.tab_count(), 2);
+            assert_eq!(ui.browser.address(), src);
+            assert!(!ui.dialogs.is_empty());
+        }
+    }
+}
+
+#[test]
+fn tabs_restore_location_scroll_and_columns_without_serializing_input_or_marks() {
+    let temp = sandbox();
+    let root = temp.path();
+    for i in 0..100 {
+        fs::write(root.join(format!("item{i}.txt")), b"row").unwrap();
+    }
+    let mut ui = run(root, true);
+    frame(&mut ui);
+    focus(&mut ui, "item70.txt");
+    ui.browser.toggle(ui.browser.pos.cursor);
+    ui.prefs.widths[0] = 47;
+    ui.horizontal = 7;
+    let top = ui.browser.pos.top;
+    assert!(top > 0);
+    ui.execute(Cmd::Favorite);
+    settle(&mut ui);
+    ui.execute(Cmd::DuplicateTab);
+    ui.navigate(Place::disk(root.join("输出")).into(), Travel::Visit, None);
+    settle(&mut ui);
+    keys(&mut ui, "ctrl-l");
+    ui.address.set("private-unsent-draft");
+    ui.execute(Cmd::SaveSession);
+    settle(&mut ui);
+    assert!(ui.dialogs.is_empty(), "{}", ui.message);
+    let path = Preferences::write_path();
+    let json = fs::read_to_string(&path).unwrap();
+    assert!(!json.contains("private-unsent-draft"));
+    assert!(!json.contains("password"));
+    let saved = Preferences::read(&path).unwrap().0;
+    drop(ui);
+    let mut restored = Ui::new(root, true, saved);
+    settle(&mut restored);
+    frame(&mut restored);
+    keys(&mut restored, "alt-u");
+    settle(&mut restored);
+    assert_eq!(restored.tab_count(), 3);
+    assert_eq!(
+        restored.current_dir(),
+        std::path::absolute(root.join("输出")).unwrap()
+    );
+    keys(&mut restored, "alt-p");
+    settle(&mut restored);
+    assert_eq!(restored.browser.row().unwrap().id, "item70.txt");
+    assert_eq!(restored.browser.pos.top, top);
+    assert_eq!(restored.horizontal, 7);
+    assert_eq!(restored.prefs.widths[0], 47);
+    assert!(restored.browser.pos.marked.is_empty());
+    keys(&mut restored, "alt-b");
+    assert!(matches!(
+        restored.dialogs.last().map(|d| &d.sheet),
+        Some(Sheet::History)
+    ));
+}
+
+#[test]
+fn location_bar_tree_breadcrumb_and_prefix_search_work_on_each_surface() {
+    let root = sandbox();
+    let root_path = root.path();
+    for terminal in [false, true] {
+        let mut ui = run(root_path, terminal);
+        frame(&mut ui);
+        ui.type_to_locate("说", Instant::now());
+        assert_eq!(ui.browser.row().unwrap().name(), "说明.txt");
+        keys(&mut ui, "ctrl-l");
+        ui.address.set(root_path.join("素").display().to_string());
+        ui.address_changed(true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.sidebar.matches.is_empty() {
+            ui.poll();
+            assert!(Instant::now() < deadline, "missing completion");
+            thread::yield_now();
+        }
+        click(&mut ui, Target::Completion(0));
+        assert!(ui.address.text.contains("素材"));
+        keys(&mut ui, "enter");
+        settle(&mut ui);
+        assert_eq!(
+            ui.current_dir(),
+            std::path::absolute(root_path.join("素材")).unwrap()
+        );
+        keys(&mut ui, "alt-d");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.sidebar.descendants.is_empty() {
+            ui.poll();
+            assert!(Instant::now() < deadline, "missing children {}", ui.message);
+            thread::yield_now();
+        }
+        let child = ui.sidebar.branch.len();
+        click(&mut ui, Target::TreeNode(child));
+        settle(&mut ui);
+        assert!(ui.current_dir().ends_with("空目录"));
+        frame(&mut ui);
+        let up = ui.sidebar.branch.len() - 2;
+        click(&mut ui, Target::Branch(up));
+        settle(&mut ui);
+        assert!(ui.current_dir().ends_with("素材"));
+        assert!(ui.sidebar.visible);
+        keys(&mut ui, "alt-d");
+        assert!(!ui.sidebar.visible);
+    }
+}
+
+#[test]
+fn refresh_lost_disk_directory_returns_to_nearest_surviving_parent() {
+    let root = sandbox();
+    let dir = root.path().join("素材/空目录");
+    let mut ui = run(&dir, false);
+    fs::remove_dir(&dir).unwrap();
+    fs::remove_dir(dir.parent().unwrap()).unwrap();
+    ui.execute(Cmd::Refresh);
+    settle(&mut ui);
+    assert_eq!(ui.current_dir(), std::path::absolute(root.path()).unwrap());
+    assert_eq!(ui.message, ui.language().text("nav.missing"));
+    assert!(ui.browser.pos.marked.is_empty());
+}
+
+#[test]
+fn closing_a_tab_preserves_a_real_write_and_discards_old_previews() {
+    for terminal in [true, false] {
+        let root = sandbox();
+        let output = root.path().join("输出");
+        let mut ui = run(&output, terminal);
+        let dest = ui.browser.address();
+        ui.execute(Cmd::DuplicateTab);
+        ui.navigate(Place::disk(root.path()).into(), Travel::Visit, None);
+        settle(&mut ui);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Preview);
+        ui.press(Button::Hide);
+        ui.execute(Cmd::CloseTab);
+        assert_eq!(ui.browser.address(), dest);
+        settle(&mut ui);
+        assert!(ui.dialogs.is_empty(), "an old preview must not take focus");
+        assert!(!ui.history.is_empty());
+        ui.execute(Cmd::ReopenTab);
+        let zip = root.path().join("result.zip");
+        ui.run(Operation::Create(
+            zip.clone(),
+            vec![root.path().join("说明.txt")],
+            CreateOptions::default(),
+        ));
+        let write = ui.job.as_ref().unwrap().control.clone();
+        ui.press(Button::Hide);
+        ui.execute(Cmd::CloseTab);
+        assert_eq!(ui.browser.address(), dest);
+        settle(&mut ui);
+        assert_eq!(write.snapshot().phase, Phase::Completed);
+        assert_eq!(ui.browser.address(), dest);
+        let result = list(&zip, None, &Control::default()).unwrap();
+        assert_eq!(result.entries[0].path, "说明.txt");
+        test(&result, None, &Control::default()).unwrap();
+    }
+}
+
+#[test]
+fn ctrl_c_in_terminal_interrupts_without_disk_marks_and_copies_only_explicit_disk_marks() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    focus(&mut ui, "说明.txt");
+    keys(&mut ui, "ctrl-c");
+    settle(&mut ui);
+    assert!(ui.exit);
+    assert!(!ui.manages_command(Cmd::PasteFiles));
+    let mut ui = run(root.path(), true);
+    focus(&mut ui, "说明.txt");
+    keys(&mut ui, "space ctrl-c");
+    settle(&mut ui);
+    assert!(!ui.exit);
+    assert!(ui.manages_command(Cmd::PasteFiles));
+    assert_eq!(fs::read(root.path().join("说明.txt")).unwrap(), b"file");
+}
+
+#[test]
+fn cannot_save_incomplete_tabs_while_their_navigation_is_parked() {
+    let temp = sandbox();
+    let mut ui = run(temp.path(), true);
+    let original = ui.tab_id();
+    ui.execute(Cmd::NewTab);
+    assert_eq!(
+        ui.reason(Cmd::SaveSession),
+        Some(ui.language().text("nav.read").into())
+    );
+    ui.activate_tab(original);
+    assert!(ui.reason(Cmd::SaveSession).is_some());
+    ui.execute(Cmd::SaveSession);
+    assert!(ui.dialogs.is_empty());
+    assert!(!ui.saves.blocked());
+    ui.execute(Cmd::NextTab);
+    settle(&mut ui);
+    assert!(ui.reason(Cmd::SaveSession).is_none());
 }

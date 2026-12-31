@@ -14,11 +14,16 @@ pub(super) struct Navigation {
     origin: OpenFrom,
     travel: Travel,
     locate: Option<String>,
+    pub restore_top: Option<usize>,
     rx: mpsc::Receiver<Result<View>>,
     observed: bool,
     last_draw: Instant,
 }
 impl Navigation {
+    pub(super) fn restart(&self) -> Option<(Location, Travel, Option<String>)> {
+        matches!(self.origin, OpenFrom::Direct)
+            .then(|| (self.loc.clone(), self.travel, self.locate.clone()))
+    }
     fn label_id(&self) -> &'static str {
         if self.loc.filter.is_some() {
             "cmd.Find"
@@ -43,6 +48,7 @@ impl Navigation {
     }
 }
 pub(super) enum Operation {
+    Management(Box<management::Action>),
     Transfer(Box<transfers::Action>),
     ExportFiles(Arc<transfer::FileSet>, PathBuf),
     Document(Box<edits::Action>),
@@ -60,8 +66,25 @@ pub(super) enum Operation {
     Batch(batch::BatchPlans),
 }
 impl Operation {
+    // These requests can only produce a UI continuation for their exact
+    // source view. A confirmed write or a launched editor belongs to the
+    // window and must still complete when that tab disappears.
+    fn page_read(&self) -> bool {
+        match self {
+            Self::PreviewDisk(_) | Self::PreviewEntry(..) | Self::InspectDeletion(..) => true,
+            Self::Read(_, cmd) => *cmd != Cmd::Test,
+            Self::Management(action) => action.inspecting(),
+            Self::Document(action) => matches!(
+                action.as_ref(),
+                edits::Action::Decode(..) | edits::Action::Install(..) | edits::Action::Plan(..)
+            ),
+            _ => false,
+        }
+    }
+
     fn label_id(&self) -> &'static str {
         match self {
+            Self::Management(action) => action.label(),
             Self::Document(action) => action.label(),
             Self::Transfer(action) => action.label(),
             Self::ExportFiles(..) => "transfer.export",
@@ -80,6 +103,7 @@ impl Operation {
     }
     fn object(&self) -> Message {
         match self {
+            Self::Management(action) => Message::raw(action.object()),
             Self::Document(action) => Message::raw(action.object()),
             Self::Transfer(action) => Message::raw(action.object()),
             Self::ExportFiles(_, p) | Self::PreviewDisk(p) | Self::Read(p, _) => {
@@ -198,6 +222,11 @@ impl Operation {
         binding: &Binding,
     ) -> Result<Outcome> {
         match self {
+            Self::Management(action) => Ok(match action.run(c)? {
+                management::Event::Preview(dialog) => Outcome::Plan(dialog),
+                management::Event::Clipboard(event) => Outcome::Management(event),
+                management::Event::Written(report) => Outcome::Written(*report),
+            }),
             Self::ExportFiles(files, p) => Ok(Outcome::Written(files.export(p, c)?)),
             Self::Transfer(action) => Ok(Outcome::Transfer(Box::new(action.run(pass, c)?))),
             Self::Document(action) => {
@@ -338,6 +367,7 @@ impl Operation {
     }
 }
 enum Outcome {
+    Management(Box<management::ClipboardEvent>),
     Transfer(Box<transfers::Event>),
     Document(Box<edits::Event>),
     #[cfg(target_os = "linux")]
@@ -364,6 +394,7 @@ fn result_phase(res: &Result<Outcome>) -> Phase {
     }
 }
 pub(super) struct Job {
+    origin: (u64, u64),
     binding: Binding,
     pub control: Control,
     pub(super) op: Arc<Operation>,
@@ -373,6 +404,12 @@ pub(super) struct Job {
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Job {
+    pub(super) fn cancel_page_read(&self) {
+        if self.op.page_read() {
+            self.control.cancel();
+        }
+    }
+
     pub(super) fn shutdown(mut self) {
         self.control.cancel();
         let phase = if let Some(t) = self.thread.take() {
@@ -393,6 +430,7 @@ impl Job {
         let waiting = matches!(
             &res,
             Ok(Outcome::Plan(_)
+                | Outcome::Management(_)
                 | Outcome::Archive(..)
                 | Outcome::Transfer(_)
                 | Outcome::Document(_))
@@ -648,6 +686,14 @@ impl Ui {
             None
         };
         let sort = self.browser.sort_for(&loc.place, self.prefs.sort);
+        // Only a refresh of an established disk directory may repair a
+        // missing location. Never reinterpret a typed path or a failed
+        // archive open as permission to operate in its parent.
+        let repair_disk = travel == Travel::Refresh
+            && self.browser.archive().is_none()
+            && !loc.place.source.as_os_str().is_empty()
+            && *self.browser.place() == loc.place;
+        let plan = self.browser.encoding_plan(&loc.place);
         self.message = self.language().text("nav.read").into();
         self.nav = Some(Navigation {
             origin: origin.clone(),
@@ -657,6 +703,7 @@ impl Ui {
             locate,
             rx,
             observed: retry,
+            restore_top: None,
             last_draw: Instant::now(),
         });
         self.readers
@@ -680,10 +727,23 @@ impl Ui {
                         }
                         OpenFrom::Direct => {}
                     }
-                    let cat = Catalog::navigate(
+                    if repair_disk {
+                        while let Err(error) = std::fs::metadata(&loc.place.source) {
+                            control.check()?;
+                            if error.kind() != std::io::ErrorKind::NotFound {
+                                return Err(Error::io(error, &loc.place.source));
+                            }
+                            let Some(parent) = loc.place.source.parent() else {
+                                return Err(Error::io(error, &loc.place.source));
+                            };
+                            loc = Place::disk(parent).into();
+                        }
+                    }
+                    let cat = Catalog::navigate_encoded(
                         &loc.place,
                         cat,
                         secret.as_ref().map(|p| p.as_str()),
+                        &plan,
                         &control,
                     )?;
                     if let OpenFrom::Incoming(input) = &origin {
@@ -762,6 +822,7 @@ impl Ui {
             let _ = tx.send(result);
         });
         self.job = Some(Job {
+            origin: (self.tab_id(), self.browser.generation),
             binding,
             control,
             op,
@@ -828,7 +889,18 @@ impl Ui {
         self.invalidate_input();
         // A cancelled preflight must never re-open a confirmation form, even
         // when the worker had already sent its answer before we polled it.
+        let here = j.origin == (self.tab_id(), self.browser.generation) && self.nav.is_none();
         let res = j.final_result(res);
+        if !here && j.op.page_read() && !self.pending_exit {
+            j.control.finish(Phase::Cancelled);
+            self.record(
+                &j.control,
+                status(j.op.label_id(), "phase.stopped"),
+                &[j.op.object(), Message::text("error.context")],
+            );
+            self.dirty = true;
+            return;
+        }
         let phase = result_phase(&res);
         // Cancellation between two per-file commits can leave real output.
         // Let the user see and copy the inventory before destroying the view.
@@ -849,6 +921,16 @@ impl Ui {
         }
         let mut lines = vec![j.op.object()];
         match res {
+            Ok(Outcome::Management(event)) => {
+                j.control.finish(phase);
+                self.record(
+                    &j.control,
+                    status(j.op.label_id(), phase.label_id()),
+                    &lines,
+                );
+                self.management_event(*event);
+                return;
+            }
             Ok(Outcome::Transfer(event)) => {
                 j.control.finish(phase);
                 self.record(
@@ -908,12 +990,19 @@ impl Ui {
                 lines.extend(report_lines(&batch.report, batch.issues));
             }
             Ok(Outcome::Written(r)) => {
-                if let Operation::Salvage(_, path) | Operation::ExportFiles(_, path) = j.op.as_ref()
+                self.accept_publications(&r);
+                if let Operation::Management(action) = j.op.as_ref() {
+                    self.management_written(action, !r.is_partial());
+                }
+                if here
+                    && let Operation::Salvage(_, path) | Operation::ExportFiles(_, path) =
+                        j.op.as_ref()
                     && r.has_output()
                 {
                     self.load(Place::disk(path).into(), Travel::Visit, None, None, true);
                 }
-                if matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
+                if here
+                    && matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
                     && let Some(path) = r.completed.first()
                 {
                     let path = PathBuf::from(path);
@@ -928,7 +1017,8 @@ impl Ui {
                         );
                     }
                 }
-                if let Operation::Delete(archive, _) = j.op.as_ref()
+                if here
+                    && let Operation::Delete(archive, _) = j.op.as_ref()
                     && self.browser.place().source == archive.path
                 {
                     self.browser.clear_marks();
@@ -952,6 +1042,15 @@ impl Ui {
                 return;
             }
             Err(mut e) => {
+                if let Some(partial) = &e.partial {
+                    self.accept_publications(partial);
+                }
+                if let Operation::Management(action) = j.op.as_ref()
+                    && action.committing()
+                    && e.partial.is_some()
+                {
+                    self.management_written(action, false);
+                }
                 if matches!(
                     j.op.as_ref(),
                     Operation::Repair(..)
@@ -1067,6 +1166,7 @@ impl Ui {
     }
     pub fn poll(&mut self) -> bool {
         self.poll_saves();
+        self.poll_sidebar();
         self.poll_edits();
         if let Some(d) = self.dialogs.last_mut()
             && let Some((row, rx)) = &d.backend_lookup
@@ -1164,9 +1264,14 @@ impl Ui {
                         if n.loc.filter.is_some() || n.observed {
                             self.record(&n.control, title.clone(), &summary);
                         }
-                        let fallback = view.location.place.base != n.loc.place.base;
+                        let fallback = view.location.place.base != n.loc.place.base
+                            || n.travel == Travel::Refresh
+                                && view.location.place.source != n.loc.place.source;
                         self.prefs.sort = view.sort;
                         self.browser.install(view, n.travel, n.locate);
+                        if let Some(top) = n.restore_top {
+                            self.browser.pos.top = top.min(self.browser.count());
+                        }
                         if self.browser.archive().is_none()
                             && self
                                 .browser

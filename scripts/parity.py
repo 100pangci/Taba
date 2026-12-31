@@ -10,6 +10,24 @@ dest = ROOT / "docs/parity.md"
 # Menu, labels, shortcut strings and order are sourced from Rust. Extra descriptions
 # describe evidence boundaries, not dispatch. Keep this list aligned with manual.md.
 notes = {
+    "NewTab": ("标签菜单", "打开所在磁盘目录", "多标签"),
+    "DuplicateTab": ("标签菜单", "独立复制当前视图、位置和历史", "多标签"),
+    "CloseTab": ("标签菜单", "关闭当前页，保留窗口任务和编辑副本", "多标签"),
+    "ReopenTab": ("标签菜单", "恢复最近关闭的标签", "多标签"),
+    "PrevTab": ("标签菜单", "切换到左侧标签", "多标签"),
+    "NextTab": ("标签菜单", "切换到右侧标签", "多标签"),
+    "TabLeft": ("标签菜单", "调整当前页顺序", "多标签"),
+    "TabRight": ("标签菜单", "调整当前页顺序", "多标签"),
+    "DetachTab": ("标签菜单", "桌面创建独立窗口，失败保留原页", "多标签"),
+    "Tree": ("标签菜单", "显示或隐藏当前目录分支和子目录", "多标签"),
+    "Favorite": ("标签菜单", "收藏当前位置或取消收藏", "多标签"),
+    "Favorites": ("标签菜单", "选择收藏地址并核对", "多标签"),
+    "SaveSession": ("标签菜单", "手动保存各页路径和布局，排除口令与编辑输入", "多标签"),
+    "RestoreSession": ("标签菜单", "保留当前页并按需恢复已保存的标签", "多标签"),
+    "Rename": ("命令菜单", "核对单个文件或目录的新名称", "文件管理"),
+    "CutFiles": ("命令菜单", "暂存选区，目标交付并校验后再处理来源", "文件管理"),
+    "CopyToTab": ("命令菜单", "选择目标页并预览复制范围", "文件管理"),
+    "MoveToTab": ("命令菜单", "确认移动范围，目标成功后复核再删除来源", "文件管理"),
     "Open": ("文件菜单", "输入路径或浏览，成功后换目录", "D1 / T边"),
     "Enter": ("双击名称", "进入目录和内包，支持的文档安全打开，其他文件预览，.. 上一级", "D1 / T1"),
     "Up": ("地址栏上一级", "存在父级或筛选，逐层返回并定位", "D1 / T1"),
@@ -105,6 +123,9 @@ Linux 复验步骤见[构建手册](manual.md)。表中的 C、D、T 索引沿�
         if key == "Mouse":
             gm = gui = "不适用"
             status = "不适用 / 未测试"
+        if key == "DetachTab":
+            tui = "使用独立终端会话"
+            status = "未测试 / 仅桌面拆窗"
         lines.append(
             f"| `{key}` | {label}（{menus[int(group)]}） | {gm} | {gui} | {click} | {tui} | {desc} | C / {checks} | {status} |"
         )

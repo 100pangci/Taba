@@ -172,6 +172,23 @@ impl Action {
 }
 
 impl Ui {
+    pub(super) fn begin_management_offer(&mut self) -> Option<u64> {
+        if !self.transfers.native {
+            return None;
+        }
+        self.transfers.next += 1;
+        let serial = self.transfers.next;
+        self.transfers
+            .outgoing
+            .push_back(FileRequest::Begin(serial, SendKind::Clipboard));
+        Some(serial)
+    }
+    pub(super) fn copied_management_selection(&self) -> Option<(Arc<Archive>, Arc<Selection>)> {
+        self.transfers
+            .clipboard
+            .as_ref()
+            .map(|(_, clip)| (clip.archive.clone(), clip.scope.clone()))
+    }
     pub fn enable_file_transfers(&mut self) {
         self.transfers.native = true
     }
@@ -179,6 +196,12 @@ impl Ui {
         self.transfers.outgoing.pop_front()
     }
     pub fn offer_feedback(&mut self, serial: u64, kind: SendKind, result: Result<()>) {
+        if self.management_offer_feedback(serial, kind, &result) {
+            if result.is_ok() {
+                self.transfers.clipboard = None;
+            }
+            return;
+        }
         if self
             .transfers
             .prepared
@@ -189,6 +212,7 @@ impl Ui {
             match result {
                 Ok(()) => {
                     if kind == SendKind::Clipboard {
+                        self.clear_management_clipboard();
                         self.transfers.clipboard = Some((serial, clip));
                     } else {
                         self.transfers.drag = Some(serial);
@@ -211,6 +235,9 @@ impl Ui {
     /// An application can request an offer long after publication. A failed
     /// request doesn't transfer clipboard ownership or retire other offers.
     pub fn offer_send_failed(&mut self, serial: u64, error: Error) {
+        if self.management_offer_failed(serial, &error) {
+            return;
+        }
         let drag = self.transfers.drag == Some(serial);
         if !drag
             && self
@@ -228,6 +255,7 @@ impl Ui {
         self.dirty = true;
     }
     pub fn offer_ended(&mut self, serial: u64, success: bool) {
+        self.management_offer_ended(serial);
         if self
             .transfers
             .clipboard
@@ -490,6 +518,9 @@ impl Ui {
                         .outgoing
                         .push_back(FileRequest::Publish(serial, kind, files));
                 } else {
+                    if kind == SendKind::Clipboard {
+                        self.clear_management_clipboard();
+                    }
                     self.message = self.language().format(
                         "transfer.session",
                         &[("host", clip.host.as_deref().unwrap_or_default())],
