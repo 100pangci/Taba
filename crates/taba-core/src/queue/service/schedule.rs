@@ -4,11 +4,39 @@ use super::*;
 use std::sync::{Arc, OnceLock};
 
 type Roots = HashSet<[u8; 32]>;
-pub(super) type Scope = Arc<OnceLock<Option<Roots>>>;
+type RootIndex = Arc<OnceLock<Option<Roots>>>;
+
+#[derive(Default)]
+pub(super) struct Scope {
+    roots: RootIndex,
+    paths: OnceLock<Box<Paths>>,
+}
+
+struct Paths {
+    target: Option<PathBuf>,
+    sources: Vec<PathBuf>,
+}
+
+impl Item {
+    // Plans are immutable for the lifetime of one item, including a retry.
+    // Compute the folded forms once, off the filesystem, not on every poll.
+    fn paths(&self) -> &Paths {
+        self.scope.paths.get_or_init(|| {
+            let plan = &self.plan;
+            Box::new(Paths {
+                target: target(plan).map(reservation::path_key),
+                sources: std::iter::once(&plan.source)
+                    .chain(plan.members.iter().filter(|p| *p != &plan.source))
+                    .map(|p| reservation::path_key(p))
+                    .collect(),
+            })
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Index {
-    pending: Option<(Scope, Control, JoinHandle<()>)>,
+    pending: Option<(RootIndex, Control, JoinHandle<()>)>,
 }
 impl Index {
     fn poll(&mut self) {
@@ -23,8 +51,8 @@ impl Index {
         }
     }
     fn roots<'a>(&mut self, item: &'a Item) -> Option<&'a Roots> {
-        if self.pending.is_none() && item.scope.get().is_none() {
-            let scope = item.scope.clone();
+        if self.pending.is_none() && item.scope.roots.get().is_none() {
+            let scope = item.scope.roots.clone();
             let plan = item.plan.clone();
             let control = Control::default();
             let worker = control.clone();
@@ -36,7 +64,7 @@ impl Index {
                 }),
             ));
         }
-        item.scope.get()?.as_ref()
+        item.scope.roots.get()?.as_ref()
     }
 }
 
@@ -92,27 +120,18 @@ fn target(plan: &Plan) -> Option<&Path> {
     }
 }
 
-#[cfg(windows)]
-fn intersects(a: &Path, b: &Path) -> bool {
-    let a = key(&a.to_string_lossy());
-    let b = key(&b.to_string_lossy());
-    Path::new(&a).starts_with(&b) || Path::new(&b).starts_with(&a)
-}
-#[cfg(not(windows))]
 fn intersects(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-fn touches_input(target: Option<&Path>, other: &Plan) -> bool {
-    target.is_some_and(|a| {
-        intersects(a, &other.source) || other.members.iter().any(|b| intersects(a, b))
-    })
+fn touches_input(target: Option<&Path>, other: &Paths) -> bool {
+    target.is_some_and(|a| other.sources.iter().any(|b| intersects(a, b)))
 }
 
 fn blocked(candidate: &Item, owner: &Item, sibling: bool, index: &mut Index) -> bool {
-    let a = target(&candidate.plan);
-    let b = target(&owner.plan);
-    if touches_input(a, &owner.plan) || touches_input(b, &candidate.plan) {
+    let a = candidate.paths().target.as_deref();
+    let b = owner.paths().target.as_deref();
+    if touches_input(a, owner.paths()) || touches_input(b, candidate.paths()) {
         return true;
     }
     let (Some(a), Some(b)) = (a, b) else {
@@ -124,7 +143,7 @@ fn blocked(candidate: &Item, owner: &Item, sibling: bool, index: &mut Index) -> 
     // Permit independent entries of one strict batch to make progress during
     // a question, only if both source identities and path families are known.
     if sibling
-        && a == b
+        && target(&candidate.plan) == target(&owner.plan)
         && matches!(owner.status.as_str(), "conflict" | "password")
         && let Some(left) = index.roots(owner)
         && let Some(right) = index.roots(candidate)
@@ -201,5 +220,25 @@ impl Store {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_recognizes_the_same_target_families_as_reservations() {
+        let overlap =
+            |a: &Path, b: &Path| intersects(&reservation::path_key(a), &reservation::path_key(b));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("out");
+        let alias = root.join("alias").join("..").join("out");
+        assert!(overlap(&alias, &target));
+        assert!(overlap(&target, &alias.join("folder")));
+        assert!(overlap(&target, &root.join("OUT")));
+        assert!(!overlap(&target, &root.join("output")));
+        assert!(!overlap(&target, &alias.join("..").join("other")));
     }
 }

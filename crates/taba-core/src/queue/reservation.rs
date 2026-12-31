@@ -31,9 +31,12 @@ impl Batch {
     }
 }
 
-fn ranges(target: &Path) -> Result<Vec<(u64, bool)>> {
+// The scheduler and the cross-process locks must agree before a worker slot
+// is assigned. This key is only for exclusion. Never use it for file I/O,
+// publication checks, journal identity or deciding if a member is the same.
+pub(super) fn path_key(target: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
-    for part in normal(target)?.components() {
+    for part in target.components() {
         match part {
             Component::CurDir => (),
             Component::ParentDir => {
@@ -42,11 +45,24 @@ fn ranges(target: &Path) -> Result<Vec<(u64, bool)>> {
             _ => clean.push(part),
         }
     }
+    let folded = key(&clean.to_string_lossy());
+    #[cfg(windows)]
+    if let Some(path) = folded.strip_prefix("//?/") {
+        if let Some(share) = path.strip_prefix("UNC/") {
+            return PathBuf::from(format!("//{share}"));
+        }
+        return PathBuf::from(path);
+    }
+    PathBuf::from(folded)
+}
+
+fn ranges(target: &Path) -> Result<Vec<(u64, bool)>> {
+    let clean = path_key(&normal(target)?);
     let mut keys = Vec::new();
     for (n, part) in clean.ancestors().enumerate() {
         // Treat case variants as one family on either platform. A hash
         // collision only serializes unrelated writers.
-        let hash = Sha256::digest(key(&part.to_string_lossy()));
+        let hash = Sha256::digest(part.as_os_str().as_encoded_bytes());
         let offset = u64::from_le_bytes(hash[..8].try_into().unwrap()) & ((1u64 << 62) - 1);
         keys.push((offset, n == 0));
     }
@@ -265,6 +281,20 @@ pub(crate) fn reserve(target: &Path, c: &Control) -> Result<Arc<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn equivalent_windows_prefixes_reserve_identical_ranges() {
+        for (ordinary, extended) in [
+            (r"C:\out\book.zip", r"\\?\C:\out\book.zip"),
+            (r"\\server\share\out", r"\\?\UNC\server\share\out"),
+        ] {
+            assert_eq!(
+                ranges(Path::new(ordinary)).unwrap(),
+                ranges(Path::new(extended)).unwrap()
+            );
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

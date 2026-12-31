@@ -388,6 +388,10 @@ impl Item {
                 self.request_id = None;
             }
         }
+        if !self.pending() {
+            // History needs the plan, not its scheduling or root indexes.
+            self.scope = Default::default();
+        }
         Ok(true)
     }
 }
@@ -463,6 +467,7 @@ impl Job {
                 // 单项无法建立交付记录时只终止该项，不拖垮整个后台任务。
                 let i = &mut self.children[idx];
                 i.status = "failed".into();
+                i.scope = Default::default();
                 i.error = Some(Language::Chinese.format("error.record", &[("reason", &e.message)]));
                 self.save(dir)?;
                 return Ok(());
@@ -961,6 +966,7 @@ fn handle(mut r: Request, pass: Option<Secret>, store: &mut Store, dir: &Path) -
                     i.status = "running".into()
                 } else if i.pending() {
                     i.status = "cancelled".into();
+                    i.scope = Default::default();
                     i.password = None
                 }
                 i.request_id = None

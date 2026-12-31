@@ -51,6 +51,28 @@ def check(executable, root):
         assert old.read_bytes() == b"second"
         print("overlap waits across jobs, independent destination delivered, cancellation releases it")
 
+        # A different spelling must not occupy the last execution slot
+        # waiting on a lock held by the first job. Exercise a real directory.
+        (root / "alias").mkdir()
+        held = root / "held/file.txt"
+        held.parent.mkdir()
+        held.write_bytes(b"original")
+        owner = submit("first", "held", "ask")
+        runner.wait(owner, "conflict", codes=(4,))
+        alias = submit("second", "alias/../held", "overwrite")
+        assert runner.show(alias)["status"] == "queued"
+        separate = submit("other", "another", "fail")
+        runner.wait(separate, "completed")
+        assert (root / "another/file.txt").read_bytes() == b"other"
+        assert runner.show(alias)["status"] == "queued" and held.read_bytes() == b"original"
+        call("jobs", "cancel", owner)
+        runner.wait(owner, "cancelled", codes=(130,))
+        runner.wait(alias, "completed")
+        assert held.read_bytes() == b"second" and old.read_bytes() == b"second"
+        for token in (alias, owner, separate):
+            call("jobs", "clear", token)
+        print("equivalent destination queued without starving independent delivery")
+
         def retry(_):
             return call("jobs", "retry", first, "--child", "1")["job_id"]
 

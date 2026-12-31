@@ -103,6 +103,15 @@ def foreground_competition(root, environment, payload):
         job = wait_for_job(root, environment, identifier, {"conflict", "failed", "completed"})
         if job["status"] != "conflict":
             raise RuntimeError("worker never acquired the conflicting destination")
+        extended = "\\\\?\\" + str(destination.resolve())
+        alias = call(root, environment, "extract", "sample.zip", "--dest", extended,
+                     "--background", "--on-conflict", "overwrite")["job_id"]
+        try:
+            if call(root, environment, "jobs", "show", alias)["status"] != "queued":
+                raise RuntimeError("extended destination bypassed the regular path reservation")
+        finally:
+            call(root, environment, "jobs", "cancel", alias)
+            wait_for_job(root, environment, alias, {"cancelled"})
         foreground = subprocess.Popen(
             [str(executable), *args, "--on-conflict", "overwrite", "--json"],
             cwd=root,
@@ -281,6 +290,7 @@ with tempfile.TemporaryDirectory(prefix="taba-worker-windows-") as temporary:
                 "inherited_handles": "caller output closed and private marker removed",
                 "concurrent_retry": "deduplicated",
                 "foreground_overlap": "released after worker cancellation",
+                "extended_destination": "queued, cancelled without delivery",
                 "zip_readback": "passed",
                 "jobs_status_limits": "passed",
                 "worker_exit": "lock released",
