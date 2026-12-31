@@ -209,6 +209,7 @@ jobs:
           unpack=$(mktemp -d)
           tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
+          /usr/bin/python3 -I scripts/verify_tab_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
           for route in keyboard mouse; do
             env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_edit_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" "$route"
           done
@@ -219,6 +220,7 @@ jobs:
           path: |
             ${{ runner.temp }}/taba-views/*.png
             ${{ runner.temp }}/taba-views/*.txt
+            ${{ runner.temp }}/taba-views/tab-ui-tui.json
           if-no-files-found: error
           retention-days: 30
       - name: 保存无头测试包与 SHA-256

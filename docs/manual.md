@@ -240,6 +240,14 @@ foreach ($way in 'gui-mouse','gui-keys','tui-mouse','tui-keys') {
 
 ### 导航与传输回归
 
+Linux 使用已准备的 Python 环境和一个全新输出目录。脚本自己生成样本。图形路线会在独立 KWin 和私有会话总线中启动，不能改用维护者桌面。终端路线直接使用独立 PTY。产物只含测试步骤、合成文件摘要和程序 SHA-256。
+
+```sh
+.venv/bin/python -I scripts/verify_tab_ui.py "$exe" "$out" tui
+.venv/bin/python -I scripts/verify_tab_ui.py "$exe" "$out" gui x11
+.venv/bin/python -I scripts/verify_tab_ui.py "$exe" "$out" gui wayland
+```
+
 在全新临时目录放入合成的打印机驱动包和空的“输出”目录。分别在桌面、终端用键盘和鼠标进入 x64，搜索 CAT、INF，核对结果后只选这两项。用新标签打开输出目录，切回并复制。目标只应出现选中的路径，独立比较字节。返回原页检查勾选、光标、排序、列宽与滚动位置。取消覆盖后对比同名目标。更换来源或目标后以旧预览提交，确认拒绝及原件保留。
 
 `cargo test --locked -p taba-core --test navigate --test manage_archive --test manage_files` 复验目录、归档与磁盘事务。用 `cargo test --locked -p taba-classic --lib` 和 `cargo test --locked -p taba-desktop --lib` 检查按键、鼠标、工作中关页和多窗口。对真实程序的验收还需在隔离显示与 PTY 中运行。
