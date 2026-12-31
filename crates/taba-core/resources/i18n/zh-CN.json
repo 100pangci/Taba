@@ -1,4 +1,6 @@
 {
+  "modify.same": "新名称与原名称相同",
+  "modify.descendant": "不能将目录移动到自身或其子目录",
   "nav.invalid_pattern": "搜索表达式无效（{error}）",
   "nav.pattern_limit": "表达式过长或过于复杂，请缩小搜索范围",
   "cmd.Open": "打开…",

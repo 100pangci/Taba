@@ -559,12 +559,44 @@ struct Extract final : IArchiveExtractCallback, ICryptoGetTextPassword {
         return job.check(mode == 2 ? 0 : 7, index);
     }
 };
+static bool same_path(const wchar_t *left, const wchar_t *right) {
+    if (!left || !right)
+        return left == right;
+    for (;; ++left, ++right) {
+        const bool left_sep = *left == L'/' || *left == L'\\';
+        const bool right_sep = *right == L'/' || *right == L'\\';
+        if (left_sep != right_sep || (!left_sep && *left != *right))
+            return false;
+        if (!*left)
+            return true;
+    }
+}
 struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGetTextPassword {
     Job &job;
     IInArchive *const original; // Borrowed for the synchronous UpdateItems call.
     Update(Job &j, IInArchive *source) : job(j), original(source) {}
     bool empty_replacement(const Item &it) const noexcept {
         return job.r.mode == 7 && it.index != D(-1) && (it.dir & 2) && it.file.size == 0;
+    }
+    bool renamed(const Item &it) const noexcept {
+        if (job.r.mode != 4 || it.index == D(-1) || !original || !it.path)
+            return false;
+#ifdef _WIN32
+        PROPVARIANT old;
+        PropVariantInit(&old);
+#else
+        PROPVARIANT old{};
+        old.vt = VT_EMPTY;
+#endif
+        const HRESULT hr = original->GetProperty(it.index, kpidPath, &old);
+        const bool same = hr == S_OK && old.vt == VT_BSTR && same_path(old.bstrVal, it.path);
+#ifdef _WIN32
+        PropVariantClear(&old);
+#else
+        if (old.vt == VT_BSTR)
+            SysFreeString(old.bstrVal);
+#endif
+        return !same;
     }
     REFCOUNT
     QUERY(IArchiveUpdateCallback)
@@ -583,13 +615,14 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         const auto &item = job.r.items[i];
         const bool fresh = job.r.mode == 3 || (job.r.mode == 7 && item.index == D(-1));
         const bool replace = job.r.mode == 7 && (item.dir & 2) != 0;
+        const bool rename = renamed(item);
         if (data)
             *data = fresh || replace;
         // For empty files 7z copies the entire old record if newProps is
         // false, including its stream flag, length and CRC. Rebuild that
         // record from the original metadata and the new zero size instead.
         if (props)
-            *props = fresh || empty_replacement(item);
+            *props = fresh || rename || empty_replacement(item);
         if (old)
             *old = fresh ? D(-1) : job.r.items[i].index;
         return job.check();
@@ -604,8 +637,10 @@ struct Update final : IArchiveUpdateCallback, ICryptoGetTextPassword2, ICryptoGe
         std::memset(v, 0, sizeof(*v));
         v->vt = VT_EMPTY;
 #endif
-        if (empty_replacement(it) &&
-            (id == kpidPath || id == kpidAttrib || id == kpidCTime || id == kpidATime || id == kpidMTime))
+        if ((empty_replacement(it) &&
+             (id == kpidPath || id == kpidAttrib || id == kpidCTime || id == kpidATime || id == kpidMTime)) ||
+            (renamed(it) &&
+             (id == kpidAttrib || id == kpidCTime || id == kpidATime || id == kpidMTime)))
             return original->GetProperty(it.index, id, v);
         switch (id) {
         case kpidPath:

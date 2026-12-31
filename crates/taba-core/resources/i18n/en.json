@@ -1,4 +1,6 @@
 {
+  "modify.same": "Choose a different name.",
+  "modify.descendant": "Cannot move a directory into itself or one of its descendants.",
   "nav.invalid_pattern": "Invalid search pattern ({error})",
   "nav.pattern_limit": "The search pattern is too long or complex. Simplify the pattern.",
   "cmd.Open": "Open…",

@@ -153,9 +153,7 @@ pub(super) fn space(a: &Archive, changes: &[Change], c: &Control) -> Result<u64>
 }
 
 fn same_metadata(old: &Entry, new: &Entry) -> bool {
-    old.path == new.path
-        && old.raw_path == new.raw_path
-        && old.kind == new.kind
+    old.kind == new.kind
         && old.created == new.created
         && old.modified == new.modified
         && old.accessed == new.accessed
@@ -198,7 +196,11 @@ pub(super) fn contents(
         c.check()?;
         let new = by_name.get(e.path.as_str()).ok_or_else(fail)?;
         // ZIP write-back proofs bind the raw central-directory ordinal.
-        if (before.format == Format::Zip && e.index != new.index) || !same_metadata(e, new) {
+        if (before.format == Format::Zip && e.index != new.index)
+            || e.path != new.path
+            || e.raw_path != new.raw_path
+            || !same_metadata(e, new)
+        {
             return Err(Error::msg(Code::ReadOnly, "update.metadata").at(&e.path));
         }
         if let Some(change) = incoming.get(e.path.as_str()) {
@@ -259,6 +261,81 @@ pub(super) fn contents(
                     if digest(right, e)? != expected {
                         return Err(fail().at(&e.path));
                     }
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
+pub(super) fn managed_contents(
+    before: &Archive,
+    after: &Archive,
+    manage: &Manage,
+    dir: &Path,
+    c: &Control,
+) -> Result<()> {
+    let fail = || Error::msg(Code::Corrupt, "update.verify");
+    if manage.names.len() != before.entries.len() {
+        return Err(fail());
+    }
+    let count = manage.names.iter().flatten().count();
+    if after.format != before.format
+        || after.entries.len() != count
+        || after.warnings != 0
+        || after.encrypted()
+        || after.solid
+        || after.protected
+    {
+        return Err(fail());
+    }
+    extract::check_index(after, Some(c))?;
+    let by_name = after
+        .entries
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect::<HashMap<_, _>>();
+    let mut original = Vec::new();
+    let mut updated = Vec::new();
+    let mut files = Vec::new();
+    for (old, expected) in before.entries.iter().zip(&manage.names) {
+        c.check()?;
+        let Some(path) = expected else {
+            continue;
+        };
+        let new = by_name.get(path.as_str()).ok_or_else(fail)?;
+        let renamed = path != &old.path;
+        if !same_metadata(old, new)
+            || old.size != new.size
+            || (!renamed && old.raw_path != new.raw_path)
+            || old.crc != new.crc
+            || before.format == Format::Zip
+                && (old.method != new.method || old.packed_size != new.packed_size)
+        {
+            return Err(Error::msg(Code::ReadOnly, "update.metadata").at(path));
+        }
+        if !old.dir() {
+            original.push(old.index);
+            updated.push(new.index);
+            files.push((old, new));
+        }
+    }
+    Stage::scratch(dir, |left| {
+        Stage::scratch(dir, |right| {
+            unpack(before, &original, left, None, c)?;
+            unpack(after, &updated, right, None, c)?;
+            let digest = |stage: &Stage, entry: &Entry| {
+                let file = stage.open_owned(&stage.path().join(entry.index.to_string()), false)?;
+                hash_open(&file, c)
+            };
+            c.begin("stage.verify", Some(files.len() as u64))?;
+            for (old, new) in files {
+                c.update(|progress| {
+                    progress.item.clone_from(&new.path);
+                    progress.done += 1;
+                })?;
+                if digest(left, old)? != digest(right, new)? {
+                    return Err(fail().at(&old.path));
                 }
             }
             Ok(())

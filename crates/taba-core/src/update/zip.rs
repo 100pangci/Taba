@@ -458,20 +458,262 @@ pub(super) fn build(
     Ok(())
 }
 
+fn encode_cp437(path: &str) -> Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(path.len());
+    for ch in path.chars() {
+        if ch.is_ascii() {
+            output.push(ch as u8);
+            continue;
+        }
+        let Some(index) = CP437_TABLE.chars().position(|candidate| candidate == ch) else {
+            return Err(Error::option("zip.invalid_encoding"));
+        };
+        output.push((index + 128) as u8);
+    }
+    Ok(output)
+}
+
+fn encode_name(path: &str, choice: &str) -> Result<Vec<u8>> {
+    if choice == "cp437" {
+        return encode_cp437(path);
+    }
+    let codec = match choice {
+        "utf-8" => encoding_rs::UTF_8,
+        "gbk" | "cp936" => encoding_rs::GBK,
+        "gb18030" => encoding_rs::GB18030,
+        "cp932" => encoding_rs::SHIFT_JIS,
+        _ => return Err(Error::option("zip.invalid_encoding")),
+    };
+    let (encoded, used, errors) = codec.encode(path);
+    if errors || used != codec || decode_name(&encoded, choice)? != path {
+        return Err(Error::option("zip.invalid_encoding"));
+    }
+    Ok(encoded.into_owned())
+}
+
+fn manage_name(a: &Archive, path: &str) -> Result<(Vec<u8>, Option<bool>)> {
+    let choice = a.zip_encoding();
+    if choice == "auto" {
+        return Ok((path.as_bytes().to_vec(), (!path.is_ascii()).then_some(true)));
+    }
+    Ok((encode_name(path, choice)?, Some(choice == "utf-8")))
+}
+
+pub(super) fn validate_names(a: &Archive, paths: &[String], c: &Control) -> Result<()> {
+    if a.format != Format::Zip {
+        return Ok(());
+    }
+    for path in paths {
+        c.check()?;
+        manage_name(a, path)?;
+    }
+    Ok(())
+}
+
+// Unicode Path (0x7075) binds a UTF-8 spelling to the CRC of the raw
+// file name. Preserve each header's layout separately, including the order
+// of unrelated fields. An unknown version or a stale binding is not safe
+// to repair implicitly while renaming an entry.
+fn renamed_extras(extra: &[u8], previous: &[u8], name: &[u8], path: &str) -> Result<Vec<u8>> {
+    let mut seen = false;
+    let mut output = Vec::with_capacity(extra.len());
+    let mut position = 0;
+    while position < extra.len() {
+        if extra.len() - position < 4 {
+            return Err(unsupported());
+        }
+        let length = usize::from(u16_at(extra, position + 2));
+        let end = position
+            .checked_add(4)
+            .and_then(|value| value.checked_add(length))
+            .filter(|value| *value <= extra.len())
+            .ok_or_else(unsupported)?;
+        if u16_at(extra, position) == 0x7075 {
+            let body = &extra[position + 4..end];
+            if seen
+                || body.len() <= 5
+                || body[0] != 1
+                || u32_at(body, 1) != crc32fast::hash(previous)
+                || std::str::from_utf8(&body[5..]).is_err()
+            {
+                return Err(unsupported());
+            }
+            seen = true;
+            output.extend_from_slice(&0x7075u16.to_le_bytes());
+            output.extend_from_slice(&u16_length(5 + path.len())?.to_le_bytes());
+            output.push(1);
+            output.extend_from_slice(&crc32fast::hash(name).to_le_bytes());
+            output.extend_from_slice(path.as_bytes());
+        } else {
+            output.extend_from_slice(&extra[position..end]);
+        }
+        position = end;
+    }
+    Ok(output)
+}
+
+fn set_utf8(flags: u16, utf8: Option<bool>) -> u16 {
+    match utf8 {
+        Some(true) => flags | 0x800,
+        Some(false) => flags & !0x800,
+        None => flags,
+    }
+}
+
+fn u16_length(length: usize) -> Result<u16> {
+    u16::try_from(length).map_err(|_| unsupported())
+}
+
+fn local_header(record: &Record, name: &[u8], utf8: Option<bool>, path: &str) -> Result<Vec<u8>> {
+    let old = &record.local;
+    if old.len() < 30 {
+        return Err(unsupported());
+    }
+    let name_len = usize::from(u16_at(old, 26));
+    let extra_len = usize::from(u16_at(old, 28));
+    let extra_end = 30usize
+        .checked_add(name_len)
+        .and_then(|value| value.checked_add(extra_len))
+        .filter(|value| *value == old.len())
+        .ok_or_else(unsupported)?;
+    let extra = renamed_extras(
+        &old[30 + name_len..extra_end],
+        &old[30..30 + name_len],
+        name,
+        path,
+    )?;
+    let mut output = Vec::with_capacity(30 + name.len() + extra.len());
+    output.extend_from_slice(&old[..30]);
+    output[6..8].copy_from_slice(&set_utf8(u16_at(old, 6), utf8).to_le_bytes());
+    output[26..28].copy_from_slice(&u16_length(name.len())?.to_le_bytes());
+    output[28..30].copy_from_slice(&u16_length(extra.len())?.to_le_bytes());
+    output.extend_from_slice(name);
+    output.extend_from_slice(&extra);
+    Ok(output)
+}
+
+fn central_header(record: &Record, name: &[u8], utf8: Option<bool>, path: &str) -> Result<Vec<u8>> {
+    let old = &record.central;
+    if old.len() < 46 {
+        return Err(unsupported());
+    }
+    let name_len = usize::from(u16_at(old, 28));
+    let extra_len = usize::from(u16_at(old, 30));
+    let extra_start = 46usize.checked_add(name_len).ok_or_else(unsupported)?;
+    let extra_end = extra_start
+        .checked_add(extra_len)
+        .filter(|value| *value <= old.len())
+        .ok_or_else(unsupported)?;
+    let extra = renamed_extras(
+        &old[extra_start..extra_end],
+        &old[46..extra_start],
+        name,
+        path,
+    )?;
+    let comment = &old[extra_end..];
+    let mut output = Vec::with_capacity(46 + name.len() + extra.len() + comment.len());
+    output.extend_from_slice(&old[..46]);
+    output[8..10].copy_from_slice(&set_utf8(u16_at(old, 8), utf8).to_le_bytes());
+    output[28..30].copy_from_slice(&u16_length(name.len())?.to_le_bytes());
+    output[30..32].copy_from_slice(&u16_length(extra.len())?.to_le_bytes());
+    output.extend_from_slice(name);
+    output.extend_from_slice(&extra);
+    output.extend_from_slice(comment);
+    Ok(output)
+}
+
+pub(super) fn manage(
+    tmp: &Stage,
+    original: &Archive,
+    manage: &Manage,
+    out: &Path,
+    c: &Control,
+) -> Result<()> {
+    let mut old = open_snapshot(&original.path, &original.stamps[0])?;
+    let mut dir = Directory::read(&mut old, original, c)?;
+    if dir.records.len() != original.entries.len() || manage.names.len() != original.entries.len() {
+        return Err(unsupported());
+    }
+    let mut candidate = tmp.create(out)?;
+    let mut buf = vec![0; 256 * 1024];
+    let mut records = Vec::with_capacity(original.entries.len());
+    for (item, (entry, name)) in dir
+        .records
+        .into_iter()
+        .zip(original.entries.iter().zip(&manage.names))
+    {
+        c.check()?;
+        let Some(path) = name else {
+            continue;
+        };
+        let at = offset(candidate.stream_position()?)?;
+        let mut record = item;
+        if path == &entry.path {
+            copy(
+                &mut old,
+                &mut candidate,
+                record.start,
+                record.end,
+                c,
+                &mut buf,
+            )?;
+        } else {
+            let stored_name = if entry.dir() {
+                format!("{path}/")
+            } else {
+                path.clone()
+            };
+            let (encoded, utf8) = manage_name(original, &stored_name)?;
+            let local = local_header(&record, &encoded, utf8, &stored_name)?;
+            let central = central_header(&record, &encoded, utf8, &stored_name)?;
+            candidate.write_all(&local)?;
+            copy(
+                &mut old,
+                &mut candidate,
+                record.start + record.local.len() as u64,
+                record.end,
+                c,
+                &mut buf,
+            )?;
+            record.central = central;
+        }
+        record.central[42..46].copy_from_slice(&at);
+        records.push(record);
+    }
+    let count = u16::try_from(records.len())
+        .ok()
+        .filter(|&n| n != u16::MAX)
+        .ok_or_else(unsupported)?;
+    let start = candidate.stream_position()?;
+    for record in records {
+        c.check()?;
+        candidate.write_all(&record.central)?;
+    }
+    dir.trailer[8..10].copy_from_slice(&count.to_le_bytes());
+    dir.trailer[10..12].copy_from_slice(&count.to_le_bytes());
+    dir.trailer[12..16].copy_from_slice(&offset(candidate.stream_position()? - start)?);
+    dir.trailer[16..20].copy_from_slice(&offset(start)?);
+    candidate.write_all(&dir.trailer)?;
+    offset(candidate.stream_position()?)?;
+    candidate.sync_all()?;
+    Ok(())
+}
+
 /// Explicit decoders apply to this layer only. Keep the auto view available
 /// without nesting overrides or serializing a user preference into a manifest.
 pub const ZIP_ENCODINGS: [&str; 6] = ["auto", "utf-8", "gbk", "gb18030", "cp932", "cp437"];
 
+const CP437_TABLE: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
+
 fn decode_name(raw: &[u8], choice: &str) -> Result<String> {
     let invalid = || Error::option("zip.invalid_encoding");
     let name = if choice == "cp437" {
-        const TABLE: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
         raw.iter()
             .map(|&b| {
                 if b < 128 {
                     char::from(b)
                 } else {
-                    TABLE.chars().nth(usize::from(b - 128)).unwrap()
+                    CP437_TABLE.chars().nth(usize::from(b - 128)).unwrap()
                 }
             })
             .collect::<String>()
@@ -496,7 +738,7 @@ fn decode_name(raw: &[u8], choice: &str) -> Result<String> {
 }
 
 impl Archive {
-    pub(crate) fn encoding_chain(&self) -> Vec<String> {
+    pub fn encoding_chain(&self) -> Vec<String> {
         let mut names = Vec::new();
         let mut layer = Some(self);
         while let Some(a) = layer {
