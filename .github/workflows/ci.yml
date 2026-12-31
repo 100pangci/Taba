@@ -224,6 +224,7 @@ jobs:
       - name: 独立显示下复验 GPUI 选提、嵌套写回与取消替换
         run: |
           sudo apt-get install -y --no-install-recommends xvfb xkb-data x11-xkb-utils dbus dbus-x11 python3-xlib python3-pyte python3-pil vim fonts-noto-cjk fonts-dejavu-core libvulkan1 mesa-vulkan-drivers imagemagick
+          /usr/bin/python3 -I scripts/test_private_display.py
           name=$(python3 -I scripts/distribution.py --stem full)
           unpack=$(mktemp -d)
           tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"

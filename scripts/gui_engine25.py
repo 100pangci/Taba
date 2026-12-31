@@ -3,7 +3,7 @@ import fcntl
 import runpy
 import os, sys, subprocess as sp, time, secrets, struct, select, json, shutil
 from pathlib import Path
-from Xlib import display, X, XK
+from Xlib import X, XK
 from Xlib.ext import xtest
 
 exe=Path(sys.argv[1]).resolve(strict=True)
@@ -255,6 +255,7 @@ with workspace(exe, 'taba-x-') as tmp:
         assert select.select([r],[],[],10)[0]
         n=os.read(r,32).strip();os.close(r);assert n.isdigit()
         name=':'+n.decode();assert name!=os.environ.get('DISPLAY')
+        auth=root/'client-auth'
         auth.write_bytes(record(n)+b'\x01\x00'+pack(os.uname().nodename.encode())+pack(n)+pack(b'MIT-MAGIC-COOKIE-1')+pack(cookie))
         os.environ.update(DISPLAY=name,XAUTHORITY=str(auth),HOME=tmp,XDG_CONFIG_HOME=tmp+'/cfg',XDG_STATE_HOME=tmp+'/state',XDG_CACHE_HOME=tmp+'/cache',XDG_RUNTIME_DIR=tmp,XDG_SESSION_TYPE='x11')
         os.environ.pop('WAYLAND_DISPLAY',None)
@@ -270,7 +271,9 @@ with workspace(exe, 'taba-x-') as tmp:
             bus=sp.Popen(['dbus-daemon','--session','--nofork','--print-address=1'],stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
             os.environ['DBUS_SESSION_BUS_ADDRESS']=bus.stdout.readline().decode().strip()
             if not os.environ['DBUS_SESSION_BUS_ADDRESS']:raise RuntimeError('隔离总线启动失败')
-        d=display.Display(name);screen=d.screen().root
+        desktop = runpy.run_path(str(Path(__file__).with_name('desktop_linux.py')))
+        d = desktop['private_display'](name, server)
+        screen = d.screen().root
         trace=root/'events'
         if scenario=='131':
             # Keep GPUI's own probe output out of the process disk-write counter.
@@ -353,15 +356,7 @@ with workspace(exe, 'taba-x-') as tmp:
         def current_layout():
             return [line for line in trace.read_text(errors='replace').splitlines() if line.startswith('TABA_UI layout ')][-1]
         def control_box(identifier, group='buttons'):
-            import re
-            deadline = time.monotonic() + 6
-            while time.monotonic() < deadline and app.poll() is None:
-                area = current_layout().split(group+'=', 1)[1].split(' ', 1)[0]
-                match = re.search(r'(?:^|[|])'+re.escape(identifier)+r'@(\d+),(\d+),(\d+),(\d+)[|]', area)
-                if match:
-                    return tuple(map(int, match.groups()))
-                time.sleep(.05)
-            raise RuntimeError('控件未出现', identifier)
+            return desktop['probe_box'](trace, app, identifier, group)
         def click_control(identifier, group='buttons'):
             x, y, width, height = control_box(identifier, group)
             click(x+width//2, y+height//2)

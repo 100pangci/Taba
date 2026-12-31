@@ -77,6 +77,11 @@ def run(pair):
         partial=folder/'incomplete.json'
         if partial.exists():row['result']=json.loads(partial.read_bytes())
         lines=p.stderr.decode(errors='replace').splitlines()
+        # Record only known exception classes, never the attached message.
+        display_errors = ('DisplayConnectionError', 'ConnectionRefusedError', 'XauthError')
+        row['display_errors'] = [kind for kind in display_errors
+                                 if any(line.startswith((kind + ':', 'Xlib.error.' + kind + ':'))
+                                        for line in lines)]
         row['error']=[line.strip().split('line ')[-1].split(',')[0] for line in lines if script in line and 'line ' in line]
     (folder/'run.json').write_text(json.dumps(row,ensure_ascii=False,indent=2)+'\n')
     print(name,p.returncode,row.get('error',''),flush=True)

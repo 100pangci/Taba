@@ -34,6 +34,49 @@ def wait(check, label, timeout=10):
     raise AssertionError('timeout ' + label)
 
 
+def private_display(name, server):
+    if not re.fullmatch(r':[0-9]+', name):
+        raise ValueError('a local display number is required')
+
+    def monitor():
+        if server.poll() is not None:
+            raise RuntimeError('private X server exited before accepting connections')
+        try:
+            return display.Display(name)
+        except error.DisplayConnectionError as exc:
+            # displayfd may be written before accept(). Never retry auth errors
+            # or a connection to any other display.
+            if not isinstance(exc.__context__, ConnectionRefusedError):
+                raise
+            return None
+
+    return wait(monitor, 'private monitor', timeout=3)
+
+
+def probe_box(trace, app, identifier, group='buttons', offset=0, *, only=False):
+    """Locate a real control in the latest GPUI layout at the current scale."""
+    pattern = re.compile(r'(?:^|[|])' + re.escape(identifier) + r'@(\d+),(\d+),(\d+),(\d+)[|]')
+
+    def read():
+        if app.poll() is not None:
+            raise RuntimeError('Taba exited before showing the control')
+        with trace.open('rb') as stream:
+            stream.seek(offset)
+            layouts = [line for line in stream if line.startswith(b'TABA_UI layout ')]
+        if not layouts:
+            return None
+        field = layouts[-1].decode(errors='replace').split(group+'=', 1)
+        if len(field) != 2:
+            return None
+        area = field[1].split(' ', 1)[0]
+        if only and area.count('@') != 1:
+            return None
+        match = pattern.search(area)
+        return tuple(map(int, match.groups())) if match else None
+
+    return wait(read, 'control ' + identifier, timeout=6)
+
+
 def statx_delay(source, log):
     # Keep concurrent system calls on separate streams so one thread's
     # "unfinished" marker cannot split another thread's event.
@@ -160,19 +203,11 @@ class Desktop:
         finally:
             os.close(r)
         self.name = ':' + number.decode()
+        auth = self.home / 'client-authority'
         auth.write_bytes(record(number) + b'\x01\x00' + packet(os.uname().nodename.encode())
                          + packet(number) + packet(b'MIT-MAGIC-COOKIE-1') + packet(cookie))
         os.environ['XAUTHORITY'] = str(auth)
-        def monitor():
-            try:
-                return display.Display(self.name)
-            except error.DisplayConnectionError as e:
-                # A new server can write displayfd before its local socket is
-                # accepting connections. Never retry against another display.
-                if self.xserver.poll() is not None or not isinstance(e.__context__, ConnectionRefusedError):
-                    raise
-                return None
-        self.d = wait(monitor, 'private monitor', timeout=3)
+        self.d = private_display(self.name, self.xserver)
         self.screen = self.d.screen().root
         bus = self.spawn(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=sp.PIPE)
         self.env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().decode().strip()
