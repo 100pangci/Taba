@@ -1,14 +1,18 @@
 //! 前台批次和后台执行共用的、无口令的操作计划。
 use crate::*;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+#[cfg(target_os = "linux")]
 pub(crate) mod journal;
+#[cfg(target_os = "linux")]
 mod service;
+#[cfg(target_os = "linux")]
 pub use service::{jobs, jobs_interactive, submit, worker};
 
 // 不把已解密的目录名保存在任务库中。重开同一来源后，从有界索引恢复选择。
@@ -78,6 +82,20 @@ impl SelectionIds {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+enum SmartBinding {
+    Ready([u8; 32]),
+    // A completed request can own the occupied target. The worker only
+    // accepts a matching request ID, never queues the occupied plan.
+    Occupied([u8; 32]),
+    Numbered([u8; 32], PathBuf),
+    Unavailable,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 enum Operation {
     Create {
         sources: Vec<PathBuf>,
@@ -90,6 +108,20 @@ enum Operation {
         recovery_percent: Option<u8>,
         solid: bool,
         cache_dir: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        algorithm: Algorithm,
+        #[serde(default, skip_serializing_if = "is_default")]
+        threads: Option<u32>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        recovery_volumes: Option<u16>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        sfx: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        test_after: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        include: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        exclude: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rar: Option<PathBuf>,
     },
@@ -97,6 +129,10 @@ enum Operation {
     Extract {
         selection: SelectionIds,
         conflict: Conflict,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smart: Option<SmartBinding>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encoding: Option<String>,
     },
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -114,10 +150,18 @@ pub struct Plan {
     identities: Vec<String>,
 }
 fn identity(p: &Path) -> Result<String> {
-    let m = fs::symlink_metadata(p).map_err(|e| Error::io(e, p))?;
+    let (m, _s) = stamped_metadata(p)?;
     if !m.is_file() && !m.is_dir() {
         return Err(Error::msg(Code::UnsafePath, "plan.link").at(p));
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(format!(
+            "{}:{}:{:?}:{:?}",
+            _s.id, _s.size, _s.modified, _s.changed
+        ))
+    }
+    #[cfg(target_os = "linux")]
     Ok(format!(
         "{}:{}:{}:{}:{}",
         m.dev(),
@@ -139,6 +183,7 @@ impl Plan {
     ) -> Result<Self> {
         let output = normal(&output)?;
         o.validate(&output)?;
+        NameFilter::new(&o.include, &o.exclude)?;
         let sources = sources
             .iter()
             .map(|p| {
@@ -169,6 +214,13 @@ impl Plan {
                 encrypted: o.password.is_some(),
                 recovery_percent: o.recovery_percent,
                 solid: o.solid,
+                algorithm: o.algorithm,
+                threads: o.threads,
+                recovery_volumes: o.recovery_volumes,
+                sfx: o.sfx,
+                test_after: o.test_after,
+                include: o.include.clone(),
+                exclude: o.exclude.clone(),
                 expected_rar: (o.format == Format::Rar)
                     .then(rar::selected_path)
                     .transpose()?,
@@ -204,6 +256,8 @@ impl Plan {
             op: req.map_or(Operation::Test, |r| Operation::Extract {
                 selection: SelectionIds::new(&r.selection),
                 conflict: r.conflict,
+                smart: None,
+                encoding: None,
             }),
         };
         if let Err(e) = plan.refresh_with(c) {
@@ -213,6 +267,122 @@ impl Plan {
         }
         Ok(plan)
     }
+    /// Keep the previewed target and encoding, never the decrypted index.
+    pub fn from_archive(
+        a: &Archive,
+        request: &ExtractRequest,
+        layout: Option<&SmartPlan>,
+        c: &Control,
+    ) -> Result<Self> {
+        if !a.chain.is_empty() || (layout.is_some() && a.header_encrypted) {
+            return Err(Error::msg(Code::Unsupported, "plan.smart_private"));
+        }
+        let mut plan = Self::read_with(a.path.clone(), Some(request), c)?;
+        if let Some(error) = plan.diagnostic_info.take() {
+            return Err(error);
+        }
+        if let Some(layout) = layout {
+            layout.verify_binding(a, request, None, c)?;
+        } else {
+            a.check_source_with(c)?;
+        }
+        if let Operation::Extract {
+            smart, encoding, ..
+        } = &mut plan.op
+        {
+            *encoding = (a.zip_encoding() != "auto").then(|| a.zip_encoding().to_owned());
+            if let Some(layout) = layout {
+                *smart = Some(if layout.collisions().is_empty() {
+                    SmartBinding::Ready(layout.fingerprint())
+                } else {
+                    SmartBinding::Occupied(layout.fingerprint())
+                });
+                plan.dest = Some(layout.target().to_owned());
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Bind an explicit user adjustment, even when the batch originally
+    /// chose an automatic suffix. A retry must respect this exact path.
+    pub fn set_destination(&mut self, target: Option<PathBuf>) {
+        if self.dest != target
+            && let Operation::Extract {
+                smart: Some(binding),
+                ..
+            } = &mut self.op
+            && let SmartBinding::Numbered(id, _) = binding
+        {
+            *binding = SmartBinding::Ready(*id);
+        }
+        self.dest = target;
+    }
+
+    fn smart_layout(
+        &self,
+        a: &Archive,
+        selection: Selection,
+        conflict: Conflict,
+        binding: &SmartBinding,
+        c: &Control,
+    ) -> Result<(SmartPlan, ExtractRequest)> {
+        let expected = match binding {
+            SmartBinding::Ready(id) | SmartBinding::Numbered(id, _) => id,
+            SmartBinding::Occupied(_) => {
+                return Err(Error::conflict(
+                    self.dest
+                        .as_ref()
+                        .ok_or_else(|| Error::option("plan.target"))?,
+                ));
+            }
+            SmartBinding::Unavailable => {
+                return Err(Error::msg(Code::Changed, "extract.smart_stale").at(&a.path));
+            }
+        };
+        let target = self
+            .dest
+            .as_deref()
+            .ok_or_else(|| Error::option("plan.target"))?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::option("plan.target"))?;
+        let req = ExtractRequest {
+            selection,
+            dest: parent.to_owned(),
+            conflict,
+        };
+        let mut layout = SmartPlan::new(a, &req, None, &[], c)?;
+        if &layout.fingerprint() != expected {
+            return Err(Error::msg(Code::Changed, "extract.smart_stale").at(&a.path));
+        }
+        if layout.target() != target {
+            layout.set_target(target, c)?;
+        }
+        if !layout.collisions().is_empty() {
+            return Err(Error::conflict(layout.target()));
+        }
+        Ok((layout, req))
+    }
+
+    pub fn preview_mappings(&self, a: &Archive, c: &Control) -> Result<Vec<Mapping>> {
+        let Operation::Extract {
+            selection,
+            conflict,
+            smart,
+            ..
+        } = &self.op
+        else {
+            return Err(Error::option("plan.target"));
+        };
+        let selected = selection.resolve(a, c)?;
+        if let Some(expected) = smart {
+            let (layout, _) = self.smart_layout(a, selected, *conflict, expected, c)?;
+            return Ok(layout.into_mappings());
+        }
+        crate::extract::map_with_control(a, &selected, Some(c))
+    }
+
+    #[cfg(target_os = "linux")]
     fn refresh(&mut self) -> Result<()> {
         self.refresh_with(&Control::default())
     }
@@ -279,6 +449,13 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
         recovery_percent,
         solid,
         cache_dir,
+        algorithm,
+        threads,
+        recovery_volumes,
+        sfx,
+        test_after,
+        include,
+        exclude,
         expected_rar,
     } = &plan.op
     {
@@ -298,6 +475,13 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
                 recovery_percent: *recovery_percent,
                 solid: *solid,
                 cache_dir: cache_dir.clone(),
+                algorithm: *algorithm,
+                threads: *threads,
+                recovery_volumes: *recovery_volumes,
+                sfx: *sfx,
+                test_after: *test_after,
+                include: include.clone(),
+                exclude: exclude.clone(),
             },
             c,
             expected_rar.as_deref(),
@@ -307,12 +491,20 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
     if let Operation::Extract {
         selection,
         conflict,
+        smart,
+        encoding,
     } = &plan.op
     {
+        let a = a.decoded(encoding.as_deref().unwrap_or("auto"), c)?;
+        let selection = selection.resolve(&a, c)?;
+        if let Some(expected) = smart {
+            let (layout, req) = plan.smart_layout(&a, selection, *conflict, expected, c)?;
+            return layout.execute(&a, &req, None, password, c);
+        }
         extract(
             &a,
             &ExtractRequest {
-                selection: selection.resolve(&a, c)?,
+                selection,
                 dest: target()?,
                 conflict: *conflict,
             },
@@ -350,13 +542,16 @@ pub fn batch(
         if !scan && !recursive {
             return Err(Error::option("plan.scan"));
         }
-        let dev = p.metadata()?.dev();
+        let dev = stamp(&p)?.id >> 64;
         let mut dirs = vec![p.clone()];
         while let Some(dir) = dirs.pop() {
             c.check()?;
             let guard = DirGuard::take(&dir, false)?;
-            let meta = guard.leaf().metadata()?;
-            if !visited.insert((meta.dev(), meta.ino())) {
+            #[cfg(target_os = "linux")]
+            let (id, anchor) = (file_identity(guard.leaf(), &dir)?, guard.anchor());
+            #[cfg(not(target_os = "linux"))]
+            let (id, anchor) = (stamp(&dir)?.id, dir.clone());
+            if !visited.insert(id) {
                 continue;
             }
             if dir
@@ -365,7 +560,7 @@ pub fn batch(
             {
                 return Err(Error::msg(Code::Limit, "plan.depth").at(&dir));
             }
-            let rd = match fs::read_dir(guard.anchor()) {
+            let rd = match fs::read_dir(anchor) {
                 Ok(rd) => rd,
                 Err(_) => {
                     inputs.push((dir, PathBuf::new()));
@@ -388,28 +583,36 @@ pub fn batch(
                 }
                 if let Ok(m) = entry.metadata()
                     && m.is_dir()
+                    && !reparse(&m)
                 {
-                    if recursive && m.dev() == dev {
+                    if recursive && stamp(&f)?.id >> 64 == dev {
                         dirs.push(f)
                     }
                     continue;
                 }
                 inputs.push((f, dir.strip_prefix(&p).unwrap_or(Path::new("")).to_owned()));
             }
+            #[cfg(target_os = "linux")]
             guard.verify(&dir)?;
+            #[cfg(not(target_os = "linux"))]
+            if stamp(&dir)?.id != id {
+                return Err(Error::msg(Code::Changed, "plan.changed").at(&dir));
+            }
+            drop(guard);
         }
     }
     inputs.sort();
     let mut seen = HashSet::new();
     let mut fragments = HashSet::new();
     let mut targets = HashSet::new();
+    let mut suffixes = HashMap::<String, usize>::new();
     let mut plans = vec![];
     for (p, relative) in inputs {
         c.check()?;
         if seen.contains(&p) {
             continue;
         }
-        let mut plan = Plan::read(p, None)?;
+        let mut plan = Plan::read_with(p, None, c)?;
         if plan.diagnostic.is_some()
             && let Some(key) = crate::rar_group::fragment_key(&plan.source)
             && !fragments.insert(key)
@@ -425,13 +628,8 @@ pub fn batch(
             && !Format::executable_hint(&plan.source)
         {
             use std::io::Read;
-            use std::os::unix::fs::OpenOptionsExt;
             let mut header = [0; 8];
-            let read = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&plan.source)
-                .and_then(|mut f| f.read(&mut header));
+            let read = open_snapshot(&plan.source, &stamp(&plan.source)?)?.read(&mut header);
             if read.is_ok()
                 && !header.starts_with(b"PK")
                 && !header.starts_with(b"7z\xbc\xaf\x27\x1c")
@@ -446,6 +644,59 @@ pub fn batch(
             }
         }
         if let Some(root) = &root {
+            if layout == "smart" {
+                // Bind each child to its own explicit, unoccupied destination. A
+                // second run must not select a different name behind the preview.
+                let preview = (|| -> Result<(SmartPlan, PathBuf)> {
+                    if let Some(e) = &plan.diagnostic_info {
+                        return Err(e.clone());
+                    }
+                    let a = list(&plan.source, None, c)?;
+                    let req = ExtractRequest {
+                        selection: Selection::all(),
+                        dest: root.clone(),
+                        conflict,
+                    };
+                    let mut next = SmartPlan::new(&a, &req, None, &[], c)?;
+                    let base = next.target().to_owned();
+                    let next_index = suffixes.entry(key(&base.to_string_lossy())).or_insert(1);
+                    while !next.collisions().is_empty()
+                        || !targets.insert(key(&next.target().to_string_lossy()))
+                    {
+                        c.check()?;
+                        *next_index += 1;
+                        if *next_index > 100_000 {
+                            return Err(Error::msg(Code::Limit, "plan.limit"));
+                        }
+                        let mut candidate = base.as_os_str().to_owned();
+                        candidate.push(format!(" ({next_index})"));
+                        next.set_target(PathBuf::from(candidate), c)?;
+                    }
+                    Ok((next, base))
+                })();
+                let digest = match preview {
+                    Ok((next, suggested)) => {
+                        plan.dest = Some(next.target().to_owned());
+                        SmartBinding::Numbered(next.fingerprint(), suggested)
+                    }
+                    Err(e) if e.code == Code::Cancelled => return Err(e),
+                    Err(e) => {
+                        plan.diagnostic = Some(e.message.clone());
+                        plan.diagnostic_info = Some(e);
+                        // Never downgrade an unavailable smart plan to a strict
+                        // extraction or a successful test on a later retry.
+                        SmartBinding::Unavailable
+                    }
+                };
+                plan.op = Operation::Extract {
+                    selection: SelectionIds::default(),
+                    conflict,
+                    smart: Some(digest),
+                    encoding: None,
+                };
+                plans.push(plan);
+                continue;
+            }
             let beside = suggest_dest(&plan.source);
             let name = beside
                 .file_name()
@@ -459,7 +710,8 @@ pub fn batch(
             };
             let mut dest = base.clone();
             let mut i = 1;
-            while layout != "merge" && !targets.insert(dest.clone()) {
+            while layout != "merge" && !targets.insert(key(&dest.to_string_lossy())) {
+                c.check()?;
                 i += 1;
                 let mut s = base.as_os_str().to_owned();
                 s.push(format!(" ({i})"));
@@ -469,6 +721,8 @@ pub fn batch(
             plan.op = Operation::Extract {
                 selection: SelectionIds::default(),
                 conflict,
+                smart: None,
+                encoding: None,
             };
         }
         plans.push(plan);

@@ -55,6 +55,7 @@ struct Request {
     int (*row)(void *, const Row *);
     int (*created)(void *, D, D, U);
     D mode, format, part_count, count, level, dict, headers;
+    D algorithm, threads, solid;
     // Native volume sets (RAR) are never concatenated. The first member is the
     // archive stream and the remaining ones are handed out one by one through
     // IArchiveOpenVolumeCallback.
@@ -802,7 +803,15 @@ HRESULT list(Job &job, IInArchive *arc, D count) {
     }
     return S_OK;
 }
-HRESULT settings(Job &job, IOutArchive *arc) {
+D dictionary_exponent(D bytes) {
+    D exponent = 0;
+    while (bytes > 1) {
+        bytes >>= 1;
+        ++exponent;
+    }
+    return exponent;
+}
+HRESULT update_settings(Job &job, IOutArchive *arc) {
     Owned<ISetProperties> props;
     CHECK(arc->QueryInterface(IID_ISetProperties, props.put()));
     const auto &r = job.r;
@@ -819,7 +828,7 @@ HRESULT settings(Job &job, IOutArchive *arc) {
         key(L"s").boolean(false);
         key(L"0").text(r.level ? L"LZMA2" : L"Copy");
         if (r.dict)
-            key(L"0d").u32(r.dict);
+            key(L"0d").u32(dictionary_exponent(r.dict));
         if (r.headers)
             key(L"he").boolean(true);
     } else {
@@ -830,20 +839,80 @@ HRESULT settings(Job &job, IOutArchive *arc) {
     }
     return props->SetProperties(keys, values, n);
 }
+HRESULT create_settings(Job &job, IOutArchive *arc) {
+    const auto &r = job.r;
+    if (r.format == 0xee)
+        return S_OK;
+    if (r.format == 0xef && r.threads > 1)
+        return job.fail(7);
+    Owned<ISetProperties> props;
+    CHECK(arc->QueryInterface(IID_ISetProperties, props.put()));
+    W keys[8];
+    Value values[8];
+    D n = 0;
+    auto key = [&](W name) -> Value & {
+        keys[n] = name;
+        return values[n++];
+    };
+    key(L"x").u32(r.level);
+    key(L"mt").u32(std::min<D>(32, std::max<D>(1, r.threads)));
+    if (r.format == 1) {
+        W method = r.level ? L"Deflate" : L"Copy";
+        switch (r.algorithm) {
+        case 1: method = L"Deflate"; break;
+        case 2: method = L"Deflate64"; break;
+        case 3: method = L"BZip2"; break;
+        case 4: method = L"LZMA"; break;
+        case 6: method = L"PPMd"; break;
+        default: break;
+        }
+        key(L"m").text(method);
+        if (r.password)
+            key(L"em").text(L"AES256");
+        key(L"cu").boolean(true);
+    } else if (r.format == 7) {
+        W method = r.level ? L"LZMA2" : L"Copy";
+        switch (r.algorithm) {
+        case 1: method = L"Deflate"; break;
+        case 2: method = L"Deflate64"; break;
+        case 3: method = L"BZip2"; break;
+        case 4: method = L"LZMA"; break;
+        case 5: method = L"LZMA2"; break;
+        case 6: method = L"PPMd"; break;
+        default: break;
+        }
+        key(L"s").boolean(r.solid != 0);
+        key(L"0").text(method);
+        if (r.dict)
+            key(L"0d").u32(dictionary_exponent(r.dict));
+        if (r.headers)
+            key(L"he").boolean(true);
+    } else if (r.format == 0xc && r.dict) {
+        key(L"d").u32(dictionary_exponent(r.dict));
+    }
+    return props->SetProperties(keys, values, n);
+}
+HRESULT settings(Job &job, IOutArchive *arc) {
+    return job.r.mode == 7 ? update_settings(job, arc) : create_settings(job, arc);
+}
 using Factory = HRESULT(WINAPI *)(const GUID *, const GUID *, void **);
 // Ask the engine for the handlers it really has. The reader and the writer
 // ask the same factory, so the answer matches the files this build opens.
-unsigned probe_formats(Factory create, const BYTE *formats, unsigned count) {
-    unsigned mask = 0;
-    if (!formats || count > 28) return 0;
+std::uint64_t probe_formats(Factory create, const BYTE *formats, unsigned count) {
+    std::uint64_t mask = 0;
+    if (!formats || count > 21) return 0;
     for (unsigned i = 0; i < count; ++i) {
         GUID handler = {0x23170F69, 0x40C1, 0x278A, {0x10, 0, 0, 1, 0x10, formats[i], 0, 0}};
         Owned<IInArchive> reader;
+        if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p) {
+            mask |= std::uint64_t(1) << i;
+            Owned<IOutArchive> updater;
+            if (reader->QueryInterface(IID_IOutArchive, updater.put()) == S_OK && updater.p)
+                mask |= std::uint64_t(1) << (count + i);
+        }
         Owned<IOutArchive> writer;
-        if (create(&handler, &IID_IInArchive, reader.put()) == S_OK && reader.p)
-            mask |= 1u << i;
-        if (i < 2 && create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
-            mask |= 1u << (28+i);
+        if (create(&handler, &IID_IOutArchive, writer.put()) == S_OK && writer.p)
+            mask |= std::uint64_t(1) << (count * 2 + i);
     }
     return mask;
 }
@@ -918,6 +987,9 @@ HRESULT execute(Job &job, Factory create) {
     } else {
         CHECK(create(&handler, &IID_IOutArchive, writer.put()));
         CHECK(settings(job, writer.p));
+        if ((r.format == 0xef || r.format == 2 || r.format == 0xc || r.format == 0xe) &&
+            r.count != 1)
+            return job.fail(7);
     }
     Owned<Output> dest(new Output(job, r.target, INT64_MAX));
     if (!dest->file.valid())
@@ -936,27 +1008,27 @@ HRESULT execute(Job &job, Factory create) {
 }
 }
 #ifdef _WIN32
-extern "C" unsigned taba_probe(const wchar_t *path, const BYTE *formats, unsigned count) noexcept {
+extern "C" std::uint64_t taba_probe(const wchar_t *path, const BYTE *formats, unsigned count) noexcept {
     if (!path || !path[0]) return 0;
     // Load the exact absolute path chosen by the caller; never search the
     // current directory or the library path.
     auto library = LoadLibraryExW(path, nullptr,
                                   LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!library) return 0;
-    unsigned mask = 0;
+    std::uint64_t mask = 0;
     auto create = reinterpret_cast<Factory>(GetProcAddress(library, "CreateObject"));
-    if (create) mask = probe_formats(create, formats, count) | (1u << 31);
+    if (create) mask = probe_formats(create, formats, count) | (std::uint64_t(1) << 63);
     FreeLibrary(library);
     return mask;
 }
 #else
-extern "C" unsigned taba_probe(const char *path, const BYTE *formats, unsigned count) noexcept {
+extern "C" std::uint64_t taba_probe(const char *path, const BYTE *formats, unsigned count) noexcept {
     if (!path || path[0] != '/') return 0;
     void *library = ::dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!library) return 0;
-    unsigned mask = 0;
+    std::uint64_t mask = 0;
     auto create = reinterpret_cast<Factory>(::dlsym(library, "CreateObject"));
-    if (create) mask = probe_formats(create, formats, count) | (1u << 31);
+    if (create) mask = probe_formats(create, formats, count) | (std::uint64_t(1) << 63);
     ::dlclose(library);
     return mask;
 }

@@ -8,6 +8,62 @@ const REGEX_NEST_LIMIT: u32 = 32;
 const MAX_GLOB_EXPANDED_BYTES: usize = 64 * 1024;
 const MAX_GLOB_DEPTH: usize = 16;
 
+/// A slash selects the whole path relative to the archive root. Other
+/// patterns select the last component. Exclusions apply to ancestors too,
+/// so the same filter is safe to use when comparing two directory trees.
+#[derive(Clone, Debug, Default)]
+pub struct NameFilter {
+    include: Vec<(bool, Regex)>,
+    exclude: Vec<(bool, Regex)>,
+}
+impl NameFilter {
+    pub fn new(include: &[String], exclude: &[String]) -> Result<Self> {
+        if include.len().saturating_add(exclude.len()) > 128
+            || include
+                .iter()
+                .chain(exclude)
+                .map(String::len)
+                .sum::<usize>()
+                > 8192
+        {
+            return Err(pattern_limit());
+        }
+        let patterns = |list: &[String]| -> Result<Vec<_>> {
+            list.iter()
+                .map(|item| Ok((item.contains('/'), compile_glob(item)?)))
+                .collect()
+        };
+        Ok(Self {
+            include: patterns(include)?,
+            exclude: patterns(exclude)?,
+        })
+    }
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+    fn hit(patterns: &[(bool, Regex)], path: &str) -> bool {
+        let name = leaf(path);
+        patterns
+            .iter()
+            .any(|(whole, pattern)| pattern.is_match(if *whole { path } else { name }))
+    }
+    pub fn excluded(&self, mut path: &str) -> bool {
+        if self.exclude.is_empty() {
+            return false;
+        }
+        while !path.is_empty() {
+            if Self::hit(&self.exclude, path) {
+                return true;
+            }
+            path = parent_entry(path);
+        }
+        false
+    }
+    pub fn matches(&self, path: &str) -> bool {
+        (self.include.is_empty() || Self::hit(&self.include, path)) && !self.excluded(path)
+    }
+}
+
 pub(super) enum QueryMatcher {
     Contains(String),
     Pattern(Regex),
@@ -413,5 +469,24 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, Code::Cancelled);
         assert_eq!(&order[4096..], &data[4096..]);
+    }
+
+    #[test]
+    fn filters_match_relative_paths_and_prune_excluded_subtrees() {
+        let names = NameFilter::new(
+            &["*.cat;*.inf".into(), "驱动/doc/*".into()],
+            &["cache".into(), "驱动/old*".into()],
+        )
+        .unwrap();
+        assert!(names.matches("驱动/arm64/DRIVER.INF"));
+        assert!(names.matches("驱动/doc/安装.txt"));
+        assert!(!names.matches("驱动/a.xml"));
+        assert!(!names.matches("驱动/old32/x.cat"));
+        assert!(!names.matches("驱动/cache/x.cat"));
+        assert!(names.excluded("驱动/CACHE/y"));
+        assert!(NameFilter::default().matches(".hidden"));
+        assert!(NameFilter::new(&["[x".into()], &[]).is_err());
+        assert!(NameFilter::new(&[], &["".into()]).is_err());
+        assert!(NameFilter::new(&vec!["*".into(); 129], &[]).is_err());
     }
 }

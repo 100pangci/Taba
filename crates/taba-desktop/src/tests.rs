@@ -184,7 +184,10 @@ impl Harness<'_> {
                 .iter()
                 .find(|t| {
                     let a = t.area;
-                    t.target == target && v.scene.hit(a.x + a.w / 2, a.y + a.h / 2) == target
+                    t.target == target
+                        && (0..v.scene.w).contains(&(a.x + a.w / 2))
+                        && (0..v.scene.h).contains(&(a.y + a.h / 2))
+                        && v.scene.hit(a.x + a.w / 2, a.y + a.h / 2) == target
                 })
                 .unwrap_or_else(|| {
                     panic!(
@@ -359,6 +362,16 @@ impl Harness<'_> {
     fn accept(&mut self, mouse: bool) {
         self.action(mouse, Button::Ok, "enter")
     }
+    fn tab_to_ok(&mut self) {
+        let limit = self.inspect(|v| v.ui.dialogs.last().unwrap().fields.len() + 4);
+        for _ in 0..limit {
+            if self.inspect(|v| v.ui.dialogs.last().unwrap().button() == Some(Button::Ok)) {
+                return;
+            }
+            self.key("tab");
+        }
+        panic!("OK must be reachable by sequential keyboard focus");
+    }
     fn menu(&mut self, mouse: bool, cmd: Cmd) {
         let tab = cmd.menu();
         if mouse {
@@ -478,9 +491,8 @@ impl Harness<'_> {
                 self.click(Target::Field(3));
                 self.click(Target::Option(1))
             } else {
-                self.key("tab tab tab right tab tab tab tab");
-                #[cfg(target_os = "linux")]
-                self.key("tab");
+                self.key("tab tab tab right");
+                self.tab_to_ok();
             }
         }
         assert_eq!(
@@ -803,7 +815,8 @@ fn protected_delivery(cx: &mut TestAppContext, mouse: bool) {
     if mouse {
         h.click(Target::Field(7))
     } else {
-        h.key("tab tab space tab tab")
+        h.key("tab tab space");
+        h.tab_to_ok();
     }
     h.accept(mouse);
     h.title("添加到新压缩包");
@@ -1169,9 +1182,14 @@ fn overwrite_dialog(cx: &mut TestAppContext, mouse: bool) {
         h.click(Target::Option(4));
     } else {
         #[cfg(target_os = "linux")]
-        h.key("shift-tab shift-tab left tab tab");
+        h.key("shift-tab shift-tab shift-tab left left");
         #[cfg(not(target_os = "linux"))]
-        h.key("shift-tab left tab");
+        h.key("shift-tab shift-tab left left");
+        assert_eq!(
+            h.inspect(|v| v.ui.dialogs.last().unwrap().index("conflict")),
+            4
+        );
+        h.tab_to_ok();
     }
     h.accept(mouse);
     h.title("确认覆盖同名文件");
@@ -1346,7 +1364,16 @@ fn ordinary_seven_and_zip_aes(cx: &mut TestAppContext, mouse: bool) {
         "second field did not receive text"
     );
     h.accept(mouse);
-    assert!(h.inspect(|v| v.ui.dialogs.last().unwrap().error.contains("不一致")));
+    assert!(
+        h.inspect(|v| v.ui.dialogs.last().unwrap().error.contains("不一致")),
+        "password mismatch was not shown, dialog state {:?}",
+        h.inspect(|v| v.ui.dialogs.last().map(|d| (
+            d.title.clone(),
+            d.focus,
+            d.button(),
+            d.error.chars().count()
+        )))
+    );
     if mouse {
         h.click(Target::ClearField(5));
         assert!(

@@ -8,6 +8,7 @@ pub(super) enum ReadKind {
     Completion,
     Tree,
     Size,
+    Space,
     Picker,
     Engine,
     Recovery,

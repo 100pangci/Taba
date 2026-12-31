@@ -29,3 +29,16 @@ taba repair set.part03.rar --group --output recovered
 这个命令只读首卷起的连续部分。缺首卷或连清单也无法解析时会报错。只放行普通文件，逐个检查安全相对路径、名称冲突、准确大小、解码结果及整份文件的 CRC，再计算 SHA-256。目录按已通过的文件建立。跨卷残片、缺少有效 CRC 的文件、链接和重名项不会交付。加密 RAR5 可能不给出可独立验证的 CRC。
 
 抢救返回部分成功（退出码 4），不会把原包标为已修复。JSON 的 `data.salvage` 给出已识别的条目索引、路径、状态、原因 ID 和成功项摘要。状态包括 `verified`、`failed`、`skipped` 和 `unverified`。没有成功项就不创建结果目录。已有目标、取消、口令错误或源变化会中止操作。用 `scripts/verify_salvage.py` 以及两套界面脚本的 `salvage`、`recovery-multiple` 场景复验。
+
+## 创建恢复材料和自解压文件
+
+独立安装官方 RAR 后使用 `taba engines --matrix --json` 查看探测结果。程序读取版本、参数和功能试验结果，不能据此证明发行签名。Taba 不分发 RAR 可执行文件、注册凭据或 SFX 模块。Linux 的口令通过独立通道提供，Windows 外部引擎的口令通道保持禁用。需加密时可改用内置 7z。
+
+```sh
+taba create 备份.rar 素材 --volume-size 128MiB --recovery-percent 5 --recovery-volumes 2 --test-after --json
+taba repair 备份.part1.rev --plan --json
+```
+
+恢复记录百分比为 1 至 100，选用时随数据卷写入。REV 需启用分卷，数量 1 至 4095，实际还受编码器、数据卷数量和材料限制。请按创建报告中的实际文件名定位第一卷。小输入不一定产生多个数据卷。核对交付清单和各卷，不能以单一文件存在判定交付成功。失败时保留源文件，并按报告处理已交付部分。Linux 可用 `python3 -I scripts/verify_rar_volumes.py 程序` 对带分卷和 REV 功能的 RAR 试用安装做合成验收，包含缺卷、损坏、材料不足和拒绝生成试用版 SFX。脚本用已安装的 rar 独立解出并比对正文。
+
+创建自解压文件需要遵守 [WinRAR 许可协议](https://www.win-rar.com/winrarlicense.html?L=62)。仅在本机引擎明确报告注册、具备自解压参数和兼容的 `default.sfx`，且合成文件生成与读回均通过时提供。试用版或注册状态不明时返回原因，可改建普通 RAR。使用 `--sfx` 逐次选择，不与分卷组合，不存入预设。Linux 输出 `.sfx`，Windows 输出 `.exe`，只在对应平台使用。程序仅测试其中的归档，不运行自解压代码。

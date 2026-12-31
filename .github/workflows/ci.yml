@@ -112,6 +112,8 @@ jobs:
           python3 -I scripts/verify_edit_quota.py target/debug/taba
           python3 -I scripts/verify_edit_restart.py target/debug/taba
           python3 -I scripts/verify_edit_encodings.py target/debug/taba
+          python3 -I scripts/verify_smart_update.py target/debug/taba
+          python3 -I scripts/verify_smart_worker.py target/debug/taba
           python3 -I scripts/verify_zip_records.py target/debug/taba
           /usr/bin/python3 -I scripts/verify_edit_soak.py target/debug/taba --seconds 12
           python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
@@ -139,6 +141,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Archive transaction failed' }
           python -I scripts/verify_edit_encodings.py "$out/taba.exe"
           if ($LASTEXITCODE) { throw 'Edit encoding check failed' }
+          python -I scripts/verify_smart_update.py "$out/taba.exe"
+          if ($LASTEXITCODE) { throw 'Smart layout or update verification failed' }
+          python -I scripts/verify_compression.py "$out/taba.exe"
+          if ($LASTEXITCODE) { throw 'Compression verification failed' }
           foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md','docs/recovery.md','docs/container-formats.md') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
@@ -201,6 +207,8 @@ jobs:
             cmp third-party/FLUENT-ICONS.txt "$dir/third-party/FLUENT-ICONS.txt"
             python3 -I scripts/verify_transactions.py "$dir/taba"
             python3 -I scripts/verify_edit_encodings.py "$dir/taba"
+            python3 -I scripts/verify_smart_update.py "$dir/taba"
+            python3 -I scripts/verify_compression.py "$dir/taba"
           done
           test -z "$(git status --porcelain)"
       - name: 独立显示下复验 GPUI 选提、嵌套写回与取消替换
@@ -211,6 +219,7 @@ jobs:
           tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
           /usr/bin/python3 -I scripts/verify_tab_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
+          /usr/bin/python3 -I scripts/verify_packing_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
           for route in keyboard mouse; do
             env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_edit_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" "$route"
           done
@@ -222,6 +231,7 @@ jobs:
             ${{ runner.temp }}/taba-views/*.png
             ${{ runner.temp }}/taba-views/*.txt
             ${{ runner.temp }}/taba-views/tab-ui-tui.json
+            ${{ runner.temp }}/taba-views/packing-tui.json
           if-no-files-found: error
           retention-days: 30
       - name: 保存无头测试包与 SHA-256

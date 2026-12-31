@@ -144,7 +144,6 @@ pub(crate) fn destination(p: &Path) -> Option<PathBuf> {
     Some(p.with_file_name(n.stem))
 }
 // 仅供残缺组预览去重。单卷或无法核对的伪装文件不能仅靠名称合并。
-#[cfg(target_os = "linux")]
 pub(crate) fn fragment_key(p: &Path) -> Option<(PathBuf, String, bool)> {
     let n = name(p)?;
     match inspect(p).ok()? {

@@ -21,6 +21,7 @@ mod form;
 mod interaction;
 mod jobs;
 mod management;
+mod packing;
 mod picker;
 mod preflight;
 mod transfers;
@@ -55,22 +56,6 @@ pub enum Focus {
     Status,
     Tree,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct Preset {
-    pub name: String,
-    pub encrypted: bool,
-    pub background: bool,
-    pub directory: Option<PathBuf>,
-    pub format: Format,
-    pub level: Level,
-    pub dictionary: Option<u64>,
-    pub volume: Option<u64>,
-    pub encrypt_names: bool,
-    pub solid: bool,
-    pub recovery_percent: Option<u8>,
-    pub cache_dir: Option<PathBuf>,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -94,6 +79,7 @@ pub struct Preferences {
     pub cache_dir: Option<PathBuf>,
     pub rar_engine: Option<PathBuf>,
     pub presets: Vec<Preset>,
+    pub default_preset: Option<String>,
     pub navigation: NavigationSettings,
 }
 impl Default for Preferences {
@@ -119,6 +105,7 @@ impl Default for Preferences {
             cache_dir: None,
             rar_engine: None,
             presets: Vec::new(),
+            default_preset: None,
             navigation: NavigationSettings::default(),
         }
     }
@@ -160,11 +147,11 @@ impl Preferences {
         let v = serde_json::from_slice::<Self>(&bytes).map_err(|_| invalid())?;
         if v.version == 1
             && v.navigation.valid()
-            && v.presets.len() <= 32
+            && v.valid_presets()
             && v.widths.iter().all(|&n| (6..=128).contains(&n))
             && v.visible[0]
             && v.format.writable()
-            && v.conflict != Conflict::Overwrite
+            && !matches!(v.conflict, Conflict::Overwrite | Conflict::Newer)
         {
             Ok((v, Some(before)))
         } else {
@@ -729,6 +716,7 @@ impl Drop for Ui {
         }
         for dialog in &mut self.dialogs {
             dialog.mapping_read = None;
+            dialog.space = None;
             if let Some((c, _)) = &dialog.continuation {
                 c.cancel();
                 c.finish(Phase::Cancelled);

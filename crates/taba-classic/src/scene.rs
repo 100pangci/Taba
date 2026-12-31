@@ -197,7 +197,7 @@ impl Scene {
             modal_content: Rect::default(),
             tiles: Vec::new(),
             terminal: t,
-            small: t && (w < 80 || h < 24),
+            small: t && (w < 80 || h < 18),
         };
         if s.small {
             s.put(
@@ -1154,7 +1154,14 @@ impl Scene {
             let spare = self.h - top - gap * 4 - line * 3 - 12;
             default_row.min((spare / (nf + button_rows)).max(22))
         };
-        let fixed = top + gap * 2 + nf * r + line + r * button_rows + if t { 1 } else { 12 };
+        // Never put confirmation, cancellation or errors below the viewport.
+        // Scroll the field rows separately from the preview and help text.
+        let chrome = top + gap * 2 + line + r * button_rows + if t { 1 } else { 12 };
+        let capacity = ((self.h - 2 * gap - chrome - 2 * line) / r).max(1);
+        let all_rows = nf;
+        let nf = all_rows.min(capacity);
+        d.layout_fields(t, nf as usize);
+        let fixed = chrome + nf * r;
         let max_lines = ((self.h - 2 * gap - fixed) / line).max(1) as usize;
         // Translate complete semantic lines before wrapping. Otherwise a long
         // source path can displace the scope, and wrapping a progress report
@@ -1258,6 +1265,32 @@ impl Scene {
             Target::Cancel,
             true,
         );
+        if all_rows > nf {
+            for (direction, arrow, offset, enabled) in [
+                (-1, "↑", 14, d.first_field_row > 0),
+                (
+                    1,
+                    "↓",
+                    10,
+                    d.first_field_row + (nf as usize) < all_rows as usize,
+                ),
+            ] {
+                self.put(
+                    x + w - offset * u,
+                    y,
+                    4 * u,
+                    top,
+                    if enabled { Role::Button } else { Role::Off },
+                    arrow,
+                    if enabled {
+                        Target::FieldPage(direction)
+                    } else {
+                        Target::Popup
+                    },
+                    true,
+                );
+            }
+        }
         let left = x + inset;
         let mut py = y + top + gap;
         let mut field_y = py + if directory { 0 } else { count as i32 * line };
@@ -1355,6 +1388,9 @@ impl Scene {
         }
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
+            if !(d.first_field_row..d.first_field_row + nf as usize).contains(&d.field_rows[i]) {
+                continue;
+            }
             let mut value = f.render(d.show);
             let visible_label;
             let field_label = match (&d.sheet, f.id) {

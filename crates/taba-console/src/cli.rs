@@ -7,6 +7,8 @@ use std::{
 };
 use taba_core::*;
 use zeroize::Zeroizing;
+#[path = "compression.rs"]
+mod compression;
 
 // Clap receives localized definitions. No user data or rendered help is scanned.
 // Structured help is pinned to the original language for script consumers.
@@ -97,10 +99,11 @@ pub enum Command {
     #[cfg(any(windows, target_os = "linux"))]
     #[command(help_template=help_template(false), about = help_text("cli.engines"), after_help = help_text("cli.engines_example"))]
     Engines {
+        #[arg(long,help=help_text("cli.matrix"))]
+        matrix: bool,
         #[arg(long)]
         json: bool,
     },
-    #[cfg(target_os = "linux")]
     #[command(
         help_template=help_template(false), about = help_text("cli.batch"),
         after_help = help_text("cli.batch_example")
@@ -153,7 +156,7 @@ pub enum Command {
             help = help_text("cli.entry")
         )]
         entries: Vec<String>,
-        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","ask"],hide_possible_values=true, hide_default_value=true, help=help_text("cli.conflict"))]
+        #[arg(long, default_value="fail", value_parser=["fail","skip","rename","overwrite","newer","ask"],hide_possible_values=true, hide_default_value=true, help=help_text("cli.conflict"))]
         on_conflict: String,
         #[arg(long, value_parser=["rename","skip"],conflicts_with="skip_links",help=help_text("cli.duplicates"))]
         duplicates: Option<String>,
@@ -161,6 +164,10 @@ pub enum Command {
         skip_links: bool,
         #[arg(long,help=help_text("cli.extract_plan"))]
         plan: bool,
+        #[arg(long,help=help_text("cli.smart"))]
+        smart: bool,
+        #[arg(long,requires="smart",help=help_text("cli.smart_target"))]
+        target: Option<PathBuf>,
     },
     #[command(about=help_text("cli.update"),help_template=help_template(false))]
     Update {
@@ -176,6 +183,14 @@ pub enum Command {
         replace: bool,
         #[arg(long,help=help_text("cli.update_plan"))]
         plan: bool,
+        #[arg(long,value_parser=["add","replace","update","sync"],help=help_text("cli.update_mode"))]
+        mode: Option<String>,
+        #[arg(long,help=help_text("cli.include"))]
+        include: Vec<String>,
+        #[arg(long,help=help_text("cli.exclude"))]
+        exclude: Vec<String>,
+        #[arg(long,requires="mode",conflicts_with="plan",help=help_text("cli.confirm_sync"))]
+        confirm_sync: Option<String>,
         #[arg(long,help=help_text("cli.json"))]
         json: bool,
     },
@@ -185,7 +200,7 @@ pub enum Command {
         output: PathBuf,
         #[arg(required=true,num_args=1..,help=help_text("cli.inputs"))]
         sources: Vec<PathBuf>,
-        #[arg(long, value_parser=["7z","zip","rar"],hide_possible_values=true, help=help_text("cli.format"))]
+        #[arg(long, value_parser=["7z","zip","rar","tar","tar.gz","tar.bz2","tar.xz"],hide_possible_values=true, help=help_text("cli.format"))]
         format: Option<String>,
         #[arg(long, default_value="normal",value_parser=["store","fastest","fast","normal","good","max"],hide_default_value=true, hide_possible_values=true, help=help_text("cli.level"))]
         level: String,
@@ -201,6 +216,8 @@ pub enum Command {
         solid: bool,
         #[arg(long, help = help_text("cli.work"))]
         cache_dir: Option<PathBuf>,
+        #[command(flatten)]
+        flags: Box<compression::CreateFlags>,
         #[command(flatten)]
         common: Common,
     },
@@ -599,12 +616,16 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
         #[cfg(feature = "tui")]
         Command::Tui { .. } => unreachable!(),
         #[cfg(any(windows, target_os = "linux"))]
-        Command::Engines { .. } => Ok(extra(
-            serde_json::json!({"rar":rar::probe(),"seven_zip":seven_probe()}),
-        )),
+        Command::Engines { matrix, .. } => {
+            let rar = rar::probe_with(c, false);
+            let mut data = serde_json::json!({"rar":rar,"seven_zip":seven_probe()});
+            if matrix {
+                data["formats"] = compression_matrix(&rar);
+            }
+            Ok(extra(data))
+        }
         #[cfg(target_os = "linux")]
         Command::Jobs(args) => manage(args, c),
-        #[cfg(target_os = "linux")]
         Command::Batch(args) => batch_command(args, c),
         #[cfg(any(windows, target_os = "linux"))]
         Command::Repair {
@@ -675,6 +696,8 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             duplicates,
             skip_links,
             plan,
+            smart,
+            target,
         } => {
             let policy = match duplicates.as_deref() {
                 Some("rename") => Some(MemberPolicy::KeepBoth),
@@ -686,7 +709,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             if (policy.is_some() || plan) && source.common.background {
                 return Err(Error::option("extract.policy_scope"));
             }
-            if (policy.is_some() || plan) && (!base.is_empty() || !entries.is_empty()) {
+            if (policy.is_some() || (plan && !smart)) && (!base.is_empty() || !entries.is_empty()) {
                 return Err(Error::option("extract.policy_scope"));
             }
             let conflict = match on_conflict.as_str() {
@@ -696,6 +719,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 "rename" => Conflict::Rename,
                 "skip" => Conflict::Skip,
                 "overwrite" => Conflict::Overwrite,
+                "newer" => Conflict::Newer,
                 _ => Conflict::Fail,
             };
 
@@ -705,13 +729,42 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 conflict,
             };
             #[cfg(target_os = "linux")]
-            if source.common.background {
+            if source.common.background && !smart {
                 return accept(
                     vec![queue::Plan::read(source.archive, Some(&req))?],
                     &source.common,
                 );
             }
             let (a, pass) = read(&source, c)?;
+            if smart {
+                let mut layout = SmartPlan::new(&a, &req, policy, &[], c)?;
+                if let Some(path) = target {
+                    layout.set_target(path, c)?;
+                }
+                #[cfg(target_os = "linux")]
+                if source.common.background {
+                    let queued = queue::Plan::from_archive(&a, &req, Some(&layout), c)?;
+                    return Ok(extra(queue::submit(
+                        vec![queued],
+                        source.common.request_id,
+                        pass.as_deref().map(String::as_str),
+                    )?));
+                }
+                if plan {
+                    return Ok(extra(serde_json::json!({
+                        "target":layout.target(),"mappings":layout.mappings(),
+                        "temp_required":layout.temp_required(),"temp_available":layout.temp_available(),
+                        "collisions":layout.collisions(),"skipped":layout.skipped()
+                    })));
+                }
+                return Ok(written(layout.execute(
+                    &a,
+                    &req,
+                    policy,
+                    pass.as_deref().map(String::as_str),
+                    c,
+                )?));
+            }
             if plan {
                 let policy = policy.ok_or_else(|| Error::option("extract.policy_scope"))?;
                 return Ok(extra(serde_json::json!(policy.plan(&a, c)?)));
@@ -731,10 +784,59 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             at,
             replace,
             plan,
+            mode,
+            include,
+            exclude,
+            confirm_sync,
             ..
         } => {
             let a = list_chain(&archive, &inner, None, c)?;
-            let update = UpdatePlan::append(&a, &at, &sources, c)?;
+            let extended = mode.is_some() || !include.is_empty() || !exclude.is_empty();
+            let mode = match mode.as_deref() {
+                Some("replace") => UpdateMode::Replace,
+                Some("update") => UpdateMode::Update,
+                Some("sync") => UpdateMode::Sync,
+                _ => UpdateMode::Add,
+            };
+            let update = if extended {
+                UpdatePlan::append_mode(
+                    &a,
+                    mode,
+                    &at,
+                    &sources,
+                    &NameFilter::new(&include, &exclude)?,
+                    c,
+                )?
+            } else {
+                UpdatePlan::append(&a, &at, &sources, c)?
+            };
+            if extended {
+                let preview = update.preview();
+                if plan {
+                    return Ok(extra(serde_json::json!({
+                        "path":a.logical_name(),"required":update.required(),"targets":preview.changes,
+                        "mode":mode,"deletions":preview.deletions,
+                        "confirm_sync":(!preview.deletions.is_empty()).then(||update.confirmation_id())
+                    })));
+                }
+                let confirmation = if !preview.deletions.is_empty() {
+                    if confirm_sync.as_deref() != Some(&update.confirmation_id()) {
+                        return Err(Error::msg(Code::Conflict, "update.confirm_sync"));
+                    }
+                    confirm_sync.as_deref()
+                } else {
+                    if confirm_sync.is_some() {
+                        return Err(Error::msg(Code::Changed, "update.confirm_sync"));
+                    }
+                    None
+                };
+                return Ok(written(update.commit_confirmed(
+                    &a,
+                    replace,
+                    confirmation,
+                    c,
+                )?));
+            }
             if plan {
                 return Ok(Response {
                     partial: false,
@@ -758,15 +860,16 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             recovery_percent,
             solid,
             cache_dir,
+            flags,
             common,
         } => {
-            let opts = CreateOptions {
-                format: match format.as_deref() {
-                    Some("7z") => Format::Seven,
-                    Some("zip") => Format::Zip,
-                    Some("rar") => Format::Rar,
-                    _ => Format::for_path(&output).unwrap_or_default(),
-                },
+            let mut opts = CreateOptions {
+                format: format
+                    .as_deref()
+                    .and_then(Format::from_name)
+                    .or_else(|| flags.sfx.then_some(Format::Rar))
+                    .or_else(|| Format::for_path(&output))
+                    .unwrap_or_default(),
                 level: match level.as_str() {
                     "store" => Level::Store,
                     "fastest" => Level::Fastest,
@@ -782,7 +885,35 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 recovery_percent,
                 solid,
                 cache_dir,
+                ..Default::default()
             };
+            flags.configure(&mut opts)?;
+            opts.validate(&output)?;
+            NameFilter::new(&opts.include, &opts.exclude)?;
+            if let Some(path) = &flags.export_preset {
+                if opts.sfx {
+                    return Err(Error::option("form.sfx_preset"));
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| Error::option("settings.preset_name"))?;
+                Preset::from_options(name.to_owned(), &opts).export(path)?;
+                return Ok(extra(serde_json::json!({"preset":path})));
+            }
+            if flags.delete_sources {
+                let prepared = CreationWithRemoval::plan(&output, &sources, &opts, c)?;
+                let id = prepared.confirmation_id()?;
+                if flags.plan {
+                    return Ok(extra(
+                        serde_json::json!({"output":prepared.output(),"delete_sources":prepared.items(),"confirm_delete":id}),
+                    ));
+                }
+                if flags.confirm_delete.as_deref() != Some(&id) {
+                    return Err(Error::msg(Code::Conflict, "create.confirm_remove"));
+                }
+                return Ok(written(prepared.commit(true, None, c, |c| c.check())?));
+            }
             #[cfg(target_os = "linux")]
             if common.background {
                 return Ok(extra(queue::submit(
@@ -795,6 +926,9 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
         }
     }
 }
+#[path = "batch.rs"]
+mod batch;
+use batch::*;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod linux;
@@ -841,7 +975,6 @@ pub fn usage_error(command: &str, err: &clap::Error) -> ExitCode {
 
 pub fn output(command: &str, structured: bool, out: Result<Response>) -> ExitCode {
     let (exit, status, data, error) = match out {
-        #[cfg(target_os = "linux")]
         Ok(Response {
             data: Payload::Extra(v),
             ..

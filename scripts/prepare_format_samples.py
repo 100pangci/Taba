@@ -1,5 +1,5 @@
 """Prepare the read-only corpus in a NEW private directory outside the repository.
-Requires pycdlib 1.14, xorriso, cpio, wimlib-imagex 1.14, curl and 7z.
+The --member-policies subset uses only curl. The full suite requires pycdlib 1.14, xorriso, cpio, wimlib-imagex 1.14, curl and 7z.
 Never execute, install or load a library from the corpus.
 """
 import argparse
@@ -10,7 +10,6 @@ from pathlib import Path
 import subprocess as sp
 import tempfile
 
-import pycdlib
 
 SOURCES = {
     'installer.msi': (
@@ -80,9 +79,11 @@ SOURCES = {
 }
 
 
-def prepare(dest, local):
+def prepare(dest, local, policies=False):
     dest.mkdir(mode=0o700)
     for name, (expected, url) in SOURCES.items():
+        if policies and name not in {"installer-nsis.exe", "lha_lh7.lzh"}:
+            continue
         if local:
             data = (local / name).read_bytes()
         else:
@@ -96,6 +97,8 @@ def prepare(dest, local):
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError(f'digest mismatch for {name}')
         (dest / name).write_bytes(data)
+    if policies:
+        return
     help_file = sp.check_output(['7z', 'x', '-so', '-spd', '--', dest / 'installer-sfx.exe',
                                  '7-zip.chm'], timeout=30)
     assert hashlib.sha256(help_file).hexdigest() == 'ead6f6a6b36c7bc39563d9eec1ea76f08c03c3e654e41c5e8804cbda35253b95'
@@ -104,6 +107,7 @@ def prepare(dest, local):
 
 
 def images(dest):
+    import pycdlib
     with tempfile.TemporaryDirectory() as d:
         folder = Path(d)
         files = ['driver.cat', 'driver.inf', 'notice.txt']
@@ -133,6 +137,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('destination', type=Path)
     parser.add_argument('--local', type=Path, help='Use pre-downloaded, decoded fixtures instead of HTTPS')
+    parser.add_argument("--member-policies", action="store_true", help="Only prepare verified NSIS and LZH member-policy samples")
     args = parser.parse_args()
     os.umask(0o077)
-    prepare(args.destination.absolute(), args.local)
+    prepare(args.destination.absolute(), args.local, args.member_policies)

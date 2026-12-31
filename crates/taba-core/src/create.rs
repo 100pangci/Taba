@@ -1,3 +1,12 @@
+mod removal;
+pub use removal::CreationWithRemoval;
+mod matrix;
+pub use matrix::compression_matrix;
+mod preset;
+pub use preset::Preset;
+mod retire;
+pub use retire::*;
+
 use crate::{
     engine::{FileItem, Mode, Run},
     *,
@@ -25,7 +34,7 @@ pub fn suggested_name(sources: &[PathBuf], single_directory: bool, format: Forma
     .and_then(|s| s.to_str())
     .filter(|s| !s.is_empty())
     .unwrap_or("压缩包");
-    format!("{stem}.{}", format.extension())
+    format!("{stem}.{}", format.output_extension())
 }
 pub(crate) fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
     gather_named(paths, None, output, c)
@@ -132,6 +141,29 @@ pub(crate) fn inventory(
     }
     Ok(files)
 }
+/// Include parents of matching members in a single pass. None means that
+/// every entry is selected, so unfiltered operations need no second index.
+pub(crate) fn selected_paths(
+    files: &[FileItem],
+    filter: &NameFilter,
+    c: &Control,
+) -> Result<Option<std::collections::HashSet<String>>> {
+    if filter.is_empty() {
+        return Ok(None);
+    }
+    let mut selected = std::collections::HashSet::new();
+    for file in files {
+        c.check()?;
+        if filter.matches(&file.path) {
+            let mut path = file.path.as_str();
+            while !path.is_empty() && selected.insert(path.to_owned()) {
+                path = parent_entry(path);
+            }
+        }
+    }
+    Ok(Some(selected))
+}
+
 pub(crate) fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
     for file in files {
         c.check()?;
@@ -152,7 +184,11 @@ fn check_new_name(out: &Path, split: bool, c: &Control) -> Result<()> {
         return Err(Error::conflict(out));
     }
     #[cfg(any(windows, target_os = "linux"))]
-    if Format::for_path(out) == Some(Format::Rar) {
+    if Format::for_path(out) == Some(Format::Rar)
+        || out
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sfx") || ext.eq_ignore_ascii_case("exe"))
+    {
         return rar::check_names(out, c);
     }
     // The base name is claimed by the whole 7z set. Do not let a
@@ -244,6 +280,64 @@ fn split_volumes(tmp: &Stage, path: &Path, chunk: u64, c: &Control) -> Result<Ve
     }
     Ok(result)
 }
+fn encode(
+    tmp: &Stage,
+    target: &Path,
+    items: &[FileItem],
+    opts: &CreateOptions,
+    c: &Control,
+) -> Result<()> {
+    let size = items
+        .iter()
+        .fold(0_u64, |sum, f| sum.saturating_add(f.size));
+    c.begin("stage.compress", Some(size))?;
+    Run {
+        mode: Mode::Create,
+        format: opts.format,
+        items,
+        parts: &[],
+        stamps: &[],
+        test_entries: &[],
+        password: opts.password.as_ref().map(|s| s.as_str()),
+        output: Some(target),
+        stage: Some(tmp),
+        settings: Some(opts),
+    }
+    .execute(c)?;
+    tmp.seal(target)?;
+    confirm_sources(items, c)
+}
+
+// The stream writers accept exactly one file. Stage and seal that file
+// on the output volume, then open the result through the normal compound
+// reader. Neither pass ever publishes the intermediate TAR.
+fn encode_tar_stream(
+    tmp: &Stage,
+    target: &Path,
+    items: &[FileItem],
+    opts: &CreateOptions,
+    c: &Control,
+) -> Result<()> {
+    let disk = tmp.path().join("contents.tar");
+    let tar = CreateOptions {
+        format: Format::Tar,
+        ..Default::default()
+    };
+    encode(tmp, &disk, items, &tar, c)?;
+    let version = stamp(&disk)?;
+    check_space(tmp.path(), version.size.saturating_add(65536))?;
+    let input = FileItem {
+        disk,
+        path: "contents.tar".into(),
+        size: version.size,
+        mtime: version.modified.unwrap_or(0),
+        source_id: version.id,
+        source_change: version.changed,
+        ..Default::default()
+    };
+    encode(tmp, target, &[input], opts, c)
+}
+
 pub fn create(
     output: &Path,
     sources: &[PathBuf],
@@ -288,7 +382,7 @@ pub(crate) fn create_named(
     let mut out = normal(output)?;
     opts.validate(&out)?;
     if out.extension().is_none() {
-        out.set_extension(opts.format.extension());
+        out.set_extension(opts.output_extension());
     }
     let name = out
         .file_name()
@@ -305,10 +399,20 @@ pub(crate) fn create_named(
         check_new_name(&out, opts.volume.is_some(), c)?;
     }
     c.begin("stage.prepare", None)?;
-    let files = match names {
+    let filter = NameFilter::new(&opts.include, &opts.exclude)?;
+    let mut files = match names {
         Some(_) => gather_named(sources, names, &out, c)?,
         None => gather(sources, &out, c)?,
     };
+    if let Some(selected) = selected_paths(&files, &filter, c)? {
+        files.retain(|v| selected.contains(&v.path));
+        for (index, file) in files.iter_mut().enumerate() {
+            file.index = index as u32;
+        }
+        if files.is_empty() {
+            return Err(Error::msg(Code::MissingEntry, "create.filter_empty"));
+        }
+    }
     verify(c)?;
     let total = files.iter().map(|v| v.size).fold(0u64, u64::saturating_add);
     if total == 0 && opts.password.is_some() && !opts.encrypt_names {
@@ -331,23 +435,14 @@ pub(crate) fn create_named(
                 return Err(Error::msg(Code::Unsupported, "create.platform"));
             }
         } else {
-            let stage = tmp.path().join(format!("taba.{}", opts.format.extension()));
-            c.begin("stage.compress", Some(total))?;
-            Run {
-                mode: Mode::Create,
-                format: opts.format,
-                items: &files,
-                parts: &[],
-                stamps: &[],
-                test_entries: &[],
-                password,
-                output: Some(&stage),
-                stage: Some(tmp),
-                settings: Some(opts),
+            let stage = tmp
+                .path()
+                .join(format!("taba.{}", opts.format.output_extension()));
+            if opts.format.tar_stream() {
+                encode_tar_stream(tmp, &stage, &files, opts, c)?;
+            } else {
+                encode(tmp, &stage, &files, opts, c)?;
             }
-            .execute(c)?;
-            tmp.seal(&stage)?;
-            confirm_sources(&files, c)?;
             if let Some(v) = opts.volume {
                 split_volumes(tmp, &stage, v, c)?
             } else {
@@ -360,7 +455,12 @@ pub(crate) fn create_named(
             .iter()
             .map(|v| (&*v.path, (v.dir, v.size)))
             .collect::<HashMap<_, _>>();
-        if !(a.format == opts.format || (opts.format == Format::Rar && a.format == Format::Rar5))
+        let valid_format = if opts.format.tar_stream() {
+            a.format == Format::Tar && a.backing.is_some()
+        } else {
+            a.format == opts.format || (opts.format == Format::Rar && a.format == Format::Rar5)
+        };
+        if !valid_format
             || a.warnings != 0
             || a.entries.len() != wanted.len()
             || a.entries
@@ -378,7 +478,14 @@ pub(crate) fn create_named(
         }
         test(&a, password, c)?;
         confirm_sources(&files, c)?;
-        let methods = a
+        let mut checked = Vec::new();
+        if opts.test_after {
+            for path in &parts {
+                let identity = stamp(path)?;
+                checked.push((identity.id, source_digest(path, &identity, c)?));
+            }
+        }
+        let mut methods: Vec<String> = a
             .entries
             .iter()
             .filter(|e| !e.dir() && !e.method.is_empty())
@@ -386,13 +493,23 @@ pub(crate) fn create_named(
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        if a.format == Format::Tar {
+            methods.push(opts.format.output_extension().to_ascii_uppercase());
+        }
         let mut report = Report {
             compression: Some(Compression {
                 methods,
                 dictionary_limit: opts.dictionary,
                 encrypted: a.encrypted(),
                 header_encrypted: a.header_encrypted,
-                volume_count: parts.len(),
+                volume_count: parts
+                    .iter()
+                    .filter(|part| {
+                        !part
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("rev"))
+                    })
+                    .count(),
             }),
             ..Report::default()
         };
@@ -432,6 +549,7 @@ pub(crate) fn create_named(
             c.commit()?;
         }
         // First volume is published last. New targets can never replace other files.
+        let mut published = Vec::with_capacity(parts.len());
         for (i, part) in parts.iter().enumerate().rev() {
             let target = if opts.format == Format::Rar && opts.volume.is_some() {
                 let suffix = part
@@ -451,8 +569,33 @@ pub(crate) fn create_named(
                 return Err(e);
             }
             report.completed.push(target.display().to_string());
+            published.push(target);
         }
         report.completed.reverse();
+        if opts.test_after {
+            published.reverse();
+            let verify_output = || -> Result<()> {
+                c.after_publication()?;
+                for (path, (id, digest)) in published.iter().zip(checked) {
+                    let version = stamp(path)?;
+                    if version.id != id || source_digest(path, &version, c)? != digest {
+                        return Err(Error::msg(Code::Changed, "create.changed").at(path));
+                    }
+                }
+                let archive = list(&published[0], password, c)?;
+                test(&archive, password, c)?;
+                archive.check_source_with(c)
+            };
+            if let Err(mut e) = verify_output() {
+                report.failed.push(
+                    e.path
+                        .clone()
+                        .unwrap_or_else(|| report.completed[0].clone()),
+                );
+                e.partial = Some(Box::new(report));
+                return Err(e);
+            }
+        }
         Ok(report)
     })
     .map_err(|e| e.space_at(&out))

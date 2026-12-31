@@ -67,7 +67,7 @@ taba extract lha_lh7.lzh --dest regular --skip-links --plan --json
 taba extract lha_lh7.lzh --dest regular --skip-links --json
 ```
 
-`--plan` 仅预览包内成员处理，不授权替换磁盘文件。指定 `--entry`、子目录或后台队列时不接受这些全包策略。用 `python3 -I scripts/verify_member_policies.py "$exe" "$lab/samples"` 复验，保留严格模式测试的独立结果。Notepad++ 8.7.5 NSIS 保留两份时写出 248 项，跳过重复项时写出 247 项。LH7 LZH 提取 4 项，另有 2 条链接被跳过。
+`--plan` 仅预览包内成员处理，不授权替换磁盘文件。指定 `--entry`、子目录或后台队列时不接受这些全包策略。仅准备这两份校验摘要的样本可执行 `python3 -I scripts/prepare_format_samples.py "$lab/samples" --member-policies`，需要 curl 和一个尚未创建的目标目录。只读取其中的归档数据。用 `python3 -I scripts/verify_member_policies.py "$exe" "$lab/samples"` 复验默认拒绝和两种布局下的显式策略，核对预览、落盘及跳过清单。Notepad++ 8.7.5 NSIS 保留两份时写出 248 项，跳过重复项时写出 247 项。LH7 LZH 提取 4 项，另有 2 条链接被跳过。
 
 ## ZIP 文件名编码
 
@@ -94,3 +94,22 @@ taba extract old.zip --encoding gbk --entry 说明.txt --dest output
 对整条链均可安全更新的普通单卷 ZIP 和非固实 7z，可以重命名文件、目录及其后代，或删除已选内容。不能把目录移入后代，不能重命名为另一个已有条目或删空包。ZIP 重命名保留原压缩数据、描述符、时间和注释。如果本地头或中央目录中有 Unicode 路径字段，先核对原始名称 CRC，再重写对应名称和 CRC。不能用手动选中的旧编码表示新名称时会拒绝。未修改条目的原始名称、元数据和解压内容在正式替换前逐一验证。
 
 复验用 `cargo test --locked -p taba-core --test manage_archive`。覆盖同名冲突、旧快照、GBK、Unicode 路径、描述符、显式与隐式目录、嵌套层和取消。
+
+## 创建和更新能力
+
+运行 `taba engines --matrix --json`。新增的 `formats` 列表逐行给出读取、新建、更新、修复、写入器及参数支持。未加 `--matrix` 时仍可使用原 `rar` 和 `seven_zip` 对象。矩阵是当前已安装引擎的能力上限。对具体归档写入前，还会检查每层快照及可逆性。
+
+| 格式 | 读取和测试 | 创建及参数 | 更新 | 修复 |
+| --- | --- | --- | --- | --- |
+| ZIP | 随包 SDK | 存储、Deflate、Deflate64、BZip2、LZMA、PPMd。可加密内容 | 普通单卷 | 无 |
+| 7z | 随包 SDK，数字分卷从首卷打开 | 存储、LZMA2、LZMA、BZip2、PPMd。支持分卷、固实、内容和文件名加密 | 非固实普通单卷 | 无 |
+| RAR、RAR5 | 随包 SDK | 通过探测的独立 RAR。版本由引擎决定，按能力启用分卷、固实、恢复记录及 REV | 无 | 依赖实际恢复材料与独立引擎 |
+| TAR | 随包 SDK | 直接存储，不接受线程、密码或分卷 | 无 | 无 |
+| TAR.GZ、TAR.BZ2、TAR.XZ | 先验证压缩流再读取内部 TAR | 在同卷暂存 TAR，再用对应压缩流写入。GZip 单线程，XZ 可设置字典 | 无 | 无 |
+| TAR.ZST | SDK 解码与复合流检查 | 随包 SDK 没有启用 Zstandard 编码器 | 无 | 无 |
+
+选用 `--format tar.gz` 等参数时，使用完整的组合扩展名或不写扩展名。不把目录伪装成单文件压缩流。压缩 TAR 还需要容纳未压缩 TAR 的暂存空间。加密、签名、自解压前缀、只读、分卷或元数据无法原样保留的归档不能原位更新。
+
+压缩线程可选 1 至 32，存储模式不接受线程参数，GZip 只接受 1。线程数是上限，过小的输入不一定启用所有线程。自选字典仅限 7z 的 LZMA/LZMA2、TAR.XZ 和探测支持的 RAR。存储模式不可选。7z、XZ 从 4 KiB 开始，RAR 从 128 KiB 开始，均限 128 MiB 内的 2 次幂。小文件实际字典可缩小。压缩等级支持快速、标准、最大。RAR 额外提供最快和较好。具体文件的实际方法以重开后的信息为准。
+
+Linux 可将具有 ELF 前缀且前 4 MiB 内有 RAR 签名的 `.sfx` 交给 SDK 试读。Windows 自解压包用 `.exe`。仅按归档解析，不执行程序。[创建自解压包的授权和部署条件](recovery.md#创建恢复材料和自解压文件)。

@@ -57,8 +57,13 @@ pub(super) enum Action {
     Write(Arc<edit::Snapshot>),
     Export(Arc<edit::Snapshot>, PathBuf),
     Discard(Arc<edit::Snapshot>),
-    Plan(Arc<Archive>, String, Vec<PathBuf>),
-    Commit(Arc<Archive>, Arc<UpdatePlan>),
+    Plan(
+        Arc<Archive>,
+        String,
+        Vec<PathBuf>,
+        Option<(UpdateMode, String, String)>,
+    ),
+    Commit(Arc<Archive>, Arc<UpdatePlan>, bool),
 }
 pub(super) enum Event {
     Reindex(Arc<Archive>, Box<View>),
@@ -93,7 +98,7 @@ impl Action {
             Self::Write(snapshot) | Self::Discard(snapshot) | Self::Export(snapshot, _) => {
                 snapshot.copy.logical_name()
             }
-            Self::Plan(a, ..) | Self::Commit(a, _) => a.logical_name(),
+            Self::Plan(a, ..) | Self::Commit(a, ..) => a.logical_name(),
         }
     }
     pub(super) fn run(
@@ -263,15 +268,41 @@ impl Action {
                 snapshot.discard(c)?;
                 Ok(Event::Discarded(snapshot.copy.id().into()))
             }
-            Self::Plan(a, base, paths) => {
+            Self::Plan(a, base, paths, mode) => {
                 let input = transfer::Incoming::read(paths.clone(), c)?;
-                let plan = Arc::new(input.append(a, base, c)?);
+                let plan = Arc::new(if let Some((mode, include, exclude)) = mode {
+                    let masks = |v: &String| {
+                        if v.is_empty() {
+                            vec![]
+                        } else {
+                            vec![v.clone()]
+                        }
+                    };
+                    let filter = NameFilter::new(&masks(include), &masks(exclude))?;
+                    input.verify(c)?;
+                    let plan = UpdatePlan::append_mode(a, *mode, base, input.paths(), &filter, c)?;
+                    input.verify(c)?;
+                    plan
+                } else {
+                    input.append(a, base, c)?
+                });
                 let mut d = Dialog::named(
                     Sheet::Document(DocumentDialog::Confirm(a.clone(), plan.clone())),
                     "cmd.Append",
                     &[Button::Close, Button::Apply],
                 );
                 d.lines.push(a.logical_name());
+                let preview = plan.preview();
+                if !preview.deletions.is_empty() {
+                    d.fields
+                        .push(Field::check("sync_delete", "update.allow_delete", false));
+                    d.message(Message::new(
+                        "update.delete_count",
+                        [("count", Argument::Raw(preview.deletions.len().to_string()))],
+                    ));
+                    d.lines
+                        .extend(preview.deletions.iter().map(|name| format!("− {name}")));
+                }
                 d.message(Message::new(
                     "update.scope",
                     [
@@ -287,8 +318,9 @@ impl Action {
                 c.check()?;
                 Ok(Event::Dialog(Box::new(d)))
             }
-            Self::Commit(a, plan) => {
-                plan.commit(a, true, c)?;
+            Self::Commit(a, plan, allow_delete) => {
+                let authorization = allow_delete.then(|| plan.confirmation_id());
+                plan.commit_confirmed(a, true, authorization.as_deref(), c)?;
                 Ok(Event::MemberChanges(a.path.clone()))
             }
         }
@@ -627,10 +659,23 @@ impl Ui {
         if !self.terminal {
             d.fields.push(Field::link("file", Button::ChooseFile));
         }
+        d.fields.push(Field::choice(
+            "mode",
+            "update.mode",
+            [
+                "update.add",
+                "update.replace",
+                "update.newer",
+                "update.sync",
+            ],
+            0,
+        ));
+        d.fields.push(Field::text("include", "form.include", ""));
+        d.fields.push(Field::text("exclude", "form.exclude", ""));
         self.push(d)
     }
     pub(super) fn plan_append(&mut self, a: Arc<Archive>, base: String, paths: Vec<PathBuf>) {
-        self.document_action(Action::Plan(a, base, paths), Binding::default());
+        self.document_action(Action::Plan(a, base, paths, None), Binding::default());
     }
     pub(super) fn document_button(&mut self, b: Button) -> Result<bool> {
         let Some(d) = self.dialogs.last() else {
@@ -679,11 +724,31 @@ impl Ui {
                 let path = resolve_input(&d.directory, d.get("path"));
                 let arc = arc.clone();
                 let base = base.clone();
+                let mode = [
+                    UpdateMode::Add,
+                    UpdateMode::Replace,
+                    UpdateMode::Update,
+                    UpdateMode::Sync,
+                ][d.index("mode")];
+                let rules = (
+                    mode,
+                    d.get("include").to_owned(),
+                    d.get("exclude").to_owned(),
+                );
                 self.pop();
-                self.plan_append(arc, base, vec![path]);
+                self.document_action(
+                    Action::Plan(arc, base, vec![path], Some(rules)),
+                    Binding::default(),
+                );
                 return Ok(true);
             }
-            (Confirm(a, plan), Button::Apply) => Action::Commit(a.clone(), plan.clone()),
+            (Confirm(a, plan), Button::Apply) => {
+                let allow = d.index("sync_delete") == 1;
+                if d.fields.iter().any(|f| f.id == "sync_delete") && !allow {
+                    return Err(Error::option("update.allow_delete"));
+                }
+                Action::Commit(a.clone(), plan.clone(), allow)
+            }
             (Pending(entries), Button::Inspect) => {
                 let mut form = Dialog::named(
                     Sheet::Document(Filter(entries.clone())),

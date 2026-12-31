@@ -48,6 +48,7 @@ impl Navigation {
     }
 }
 pub(super) enum Operation {
+    Packing(Box<packing::Action>),
     Management(Box<management::Action>),
     Transfer(Box<transfers::Action>),
     ExportFiles(Arc<transfer::FileSet>, PathBuf),
@@ -71,6 +72,7 @@ impl Operation {
     // window and must still complete when that tab disappears.
     fn page_read(&self) -> bool {
         match self {
+            Self::Packing(a) => a.read_only(),
             Self::PreviewDisk(_) | Self::PreviewEntry(..) | Self::InspectDeletion(..) => true,
             Self::Read(_, cmd) => *cmd != Cmd::Test,
             Self::Management(action) => action.inspecting(),
@@ -84,6 +86,7 @@ impl Operation {
 
     fn label_id(&self) -> &'static str {
         match self {
+            Self::Packing(a) => a.label(),
             Self::Management(action) => action.label(),
             Self::Document(action) => action.label(),
             Self::Transfer(action) => action.label(),
@@ -103,6 +106,7 @@ impl Operation {
     }
     fn object(&self) -> Message {
         match self {
+            Self::Packing(a) => Message::raw(a.object()),
             Self::Management(action) => Message::raw(action.object()),
             Self::Document(action) => Message::raw(action.object()),
             Self::Transfer(action) => Message::raw(action.object()),
@@ -222,6 +226,10 @@ impl Operation {
         binding: &Binding,
     ) -> Result<Outcome> {
         match self {
+            Self::Packing(action) => Ok(match action.run(c, pass, binding)? {
+                packing::Event::Review(d) => Outcome::Plan(d),
+                packing::Event::Written(report) => Outcome::Written(*report),
+            }),
             Self::Management(action) => Ok(match action.run(c)? {
                 management::Event::Preview(dialog) => Outcome::Plan(dialog),
                 management::Event::Clipboard(event) => Outcome::Management(event),
@@ -249,9 +257,17 @@ impl Operation {
                         options.password.as_ref().map(|p| p.as_str()),
                     ),
                     Self::Extract(a, req, None) if a.chain.is_empty() => {
-                        let plan = queue::Plan::read_with(a.path.clone(), Some(req), c)?;
-                        a.check_source_with(c)?;
+                        let plan = queue::Plan::from_archive(a, req, None, c)?;
                         (vec![plan], pass)
+                    }
+                    Self::Packing(action) => {
+                        let packing::Action::Extract(a, req, None, layout) = action.as_ref() else {
+                            return Err(Error::option("task.background_unsupported"));
+                        };
+                        (
+                            vec![queue::Plan::from_archive(a, req, Some(layout), c)?],
+                            pass,
+                        )
                     }
                     _ => return Err(Error::option("task.background_unsupported")),
                 };
@@ -962,7 +978,9 @@ impl Ui {
             }
             Ok(Outcome::Plan(mut d)) => {
                 j.control.waiting_form();
-                d.continuation = Some((j.control, None));
+                if d.continuation.is_none() {
+                    d.continuation = Some((j.control, None));
+                }
                 self.push(*d);
                 return;
             }
@@ -1002,7 +1020,8 @@ impl Ui {
                     self.load(Place::disk(path).into(), Travel::Visit, None, None, true);
                 }
                 if here
-                    && matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
+                    && (matches!(j.op.as_ref(), Operation::Create(..) | Operation::Repair(..))
+                        || matches!(j.op.as_ref(),Operation::Packing(a) if a.created()))
                     && let Some(path) = r.completed.first()
                 {
                     let path = PathBuf::from(path);
@@ -1216,6 +1235,7 @@ impl Ui {
         }
         self.poll_picker();
         self.poll_mapping();
+        self.poll_space();
         self.poll_batch();
         self.poll_queue();
         let receive_error = || Error::msg(Code::Internal, "task.worker_error");
@@ -1367,6 +1387,7 @@ impl Ui {
                         Button::Skip,
                         Button::Rename,
                         Button::Overwrite,
+                        Button::Newer,
                     ]
                 };
                 let mut d = Dialog::named(Sheet::Conflict, "form.collision", &buttons);

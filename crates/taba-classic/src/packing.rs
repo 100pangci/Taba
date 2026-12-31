@@ -1,0 +1,272 @@
+//! Additional review steps on the existing cancellable file worker.
+//! The sheet retains the exact plan that produced its list of affected paths.
+use crate::*;
+use std::sync::Mutex;
+
+pub struct Form {
+    kind: Kind,
+}
+enum Kind {
+    Remove(Box<CreationWithRemoval>),
+    Smart(
+        Arc<Archive>,
+        ExtractRequest,
+        Option<MemberPolicy>,
+        Arc<SmartPlan>,
+    ),
+}
+pub(super) enum Action {
+    Inspect(Arc<Operation>, bool),
+    Publish(Mutex<Option<Box<CreationWithRemoval>>>, PathBuf),
+    Adjust(
+        Arc<Archive>,
+        ExtractRequest,
+        Option<MemberPolicy>,
+        Arc<SmartPlan>,
+        PathBuf,
+        bool,
+    ),
+    Extract(
+        Arc<Archive>,
+        ExtractRequest,
+        Option<MemberPolicy>,
+        Arc<SmartPlan>,
+    ),
+}
+pub(super) enum Event {
+    Written(Box<Report>),
+    Review(Box<Dialog>),
+}
+impl Action {
+    pub fn read_only(&self) -> bool {
+        matches!(self, Self::Inspect(..) | Self::Adjust(..))
+    }
+    pub fn created(&self) -> bool {
+        matches!(self, Self::Publish(..))
+    }
+    pub fn label(&self) -> &'static str {
+        if self.created()
+            || matches!(self,Self::Inspect(op,_) if matches!(op.as_ref(),Operation::Create(..)))
+        {
+            "cmd.Add"
+        } else {
+            "cmd.Extract"
+        }
+    }
+    pub fn object(&self) -> String {
+        match self {
+            Self::Inspect(op, _) => match op.as_ref() {
+                Operation::Create(p, ..) => p.display().to_string(),
+                Operation::Extract(a, ..) => a.logical_name(),
+                _ => String::new(),
+            },
+            Self::Publish(_, path) => path.display().to_string(),
+            Self::Adjust(a, ..) | Self::Extract(a, ..) => a.logical_name(),
+        }
+    }
+
+    pub fn run(&self, c: &Control, pass: Option<&str>, binding: &Binding) -> Result<Event> {
+        let invalid = || Error::option("task.stale");
+        let mut dialog = match self {
+            Self::Inspect(op, background) => match op.as_ref() {
+                Operation::Create(output, sources, opts) => {
+                    if binding
+                        .external
+                        .as_ref()
+                        .is_some_and(|i| i.grouped() || i.paths() != sources)
+                    {
+                        return Err(Error::option("create.delete_group"));
+                    }
+                    let prepared = CreationWithRemoval::plan(output, sources, opts, c)?;
+                    binding.verify(c)?;
+                    let mut lines = vec![prepared.output().display().to_string()];
+                    for item in prepared.items() {
+                        c.check()?;
+                        lines.push(format!("− {}  {}", item.source.display(), size(item.size)));
+                    }
+                    let mut d = Dialog::named(
+                        Sheet::Packing(Box::new(Form {
+                            kind: Kind::Remove(Box::new(prepared)),
+                        })),
+                        "form.delete_sources",
+                        &[Button::Close, Button::Confirm],
+                    );
+                    d.lines = lines;
+                    d.message(Message::text("create.delete_warning"));
+                    d.fields
+                        .push(Field::check("allow_delete", "form.confirm_sources", false));
+                    d
+                }
+                Operation::Extract(a, req, policy) => {
+                    let plan = SmartPlan::new(a, req, *policy, &[], c)?;
+                    smart_dialog(a, req, *policy, plan, *background, c)?
+                }
+                _ => return Err(invalid()),
+            },
+            Self::Adjust(a, req, policy, plan, target, background) => {
+                let mut next = (**plan).clone();
+                next.set_target(target, c)?;
+                smart_dialog(a, req, *policy, next, *background, c)?
+            }
+            Self::Extract(a, req, policy, plan) => {
+                return Ok(Event::Written(Box::new(
+                    plan.execute(a, req, *policy, pass, c)?,
+                )));
+            }
+            Self::Publish(lock, _) => {
+                let plan = lock
+                    .lock()
+                    .map_err(|_| invalid())?
+                    .take()
+                    .ok_or_else(invalid)?;
+                let report = plan.commit(
+                    true,
+                    binding.engine.as_ref().map(rar::ProbeIdentity::path),
+                    c,
+                    |control| binding.verify(control),
+                )?;
+                return Ok(Event::Written(Box::new(report)));
+            }
+        };
+        dialog.binding = binding.clone();
+        dialog.continuation = Some((c.clone(), pass.map(|v| Secret::new(v.into()))));
+        Ok(Event::Review(Box::new(dialog)))
+    }
+}
+
+fn smart_dialog(
+    a: &Arc<Archive>,
+    req: &ExtractRequest,
+    policy: Option<MemberPolicy>,
+    plan: SmartPlan,
+    background: bool,
+    c: &Control,
+) -> Result<Dialog> {
+    let target = plan.target().display().to_string();
+    let required = plan.temp_required().map(size).unwrap_or_else(|| "–".into());
+    let available = size(plan.temp_available());
+    let mut lines = vec![a.logical_name(), target.clone()];
+    for path in plan.collisions() {
+        lines.push(format!("⚠ {}", path.display()));
+    }
+    for skipped in plan.skipped() {
+        lines.push(format!("− {skipped}"));
+    }
+    for m in plan.mappings() {
+        c.check()?;
+        lines.push(format!(
+            "{} → {}",
+            a.entries[m.index as usize].path, m.output
+        ));
+    }
+    let collisions = !plan.collisions().is_empty();
+    let kind = Kind::Smart(a.clone(), req.clone(), policy, Arc::new(plan));
+    let mut d = Dialog::named(
+        Sheet::Packing(Box::new(Form { kind })),
+        "form.smart",
+        &[Button::Close, Button::Refresh, Button::Apply],
+    );
+    d.message(Message::new(
+        "extract.smart_space",
+        [
+            ("need", Argument::Raw(required)),
+            ("free", Argument::Raw(available)),
+        ],
+    ));
+    if collisions {
+        d.message(Message::text("extract.smart_occupied"));
+    }
+    d.lines.extend(lines);
+    d.fields.push(Field::text("path", "form.dest", target));
+    if cfg!(target_os = "linux") && a.chain.is_empty() && !a.header_encrypted && policy.is_none() {
+        d.fields
+            .push(Field::check("background", "form.bg", background));
+    }
+    Ok(d)
+}
+
+impl Ui {
+    pub(super) fn inspect_packing(&mut self, mut op: Operation) -> Result<bool> {
+        let mut d = self.pop().ok_or_else(|| Error::option("task.stale"))?;
+        match &mut op {
+            Operation::Create(_, _, opts) if opts.format == Format::Rar => {
+                d.binding.engine = self.rar_identity.clone()
+            }
+            Operation::Extract(a, req, _) if req.dest == a.suggested => {
+                req.dest = a
+                    .path
+                    .parent()
+                    .ok_or_else(|| Error::option("create.target"))?
+                    .to_owned();
+            }
+            _ => (),
+        }
+        let (c, pass) = d.continuation.take().unwrap_or_default();
+        c.resume();
+        self.start_bound(
+            Operation::Packing(Box::new(Action::Inspect(
+                Arc::new(op),
+                d.index("background") == 1,
+            ))),
+            c,
+            pass,
+            d.binding,
+        );
+        Ok(true)
+    }
+
+    pub(super) fn packing_button(&mut self, button: Button) -> Result<bool> {
+        let Some(d) = self.dialogs.last() else {
+            return Ok(false);
+        };
+        let Sheet::Packing(form) = &d.sheet else {
+            return Ok(false);
+        };
+        let adjusted = match (&form.kind, button) {
+            (Kind::Remove(_), Button::Confirm) => {
+                if d.index("allow_delete") != 1 {
+                    return Err(Error::option("form.confirm_sources"));
+                }
+                None
+            }
+            (Kind::Smart(_, _, _, plan), Button::Refresh | Button::Apply) => {
+                if d.get("path").trim().is_empty() {
+                    return Err(Error::option("batch.goal"));
+                }
+                let target = normal(&resolve_input(&d.directory, d.get("path")))?;
+                if button == Button::Refresh || target != plan.target() {
+                    Some(target)
+                } else if !plan.collisions().is_empty() {
+                    return Err(Error::option("extract.smart_occupied"));
+                } else {
+                    None
+                }
+            }
+            _ => return Ok(false),
+        };
+        let background = d.index("background") == 1;
+        let d = self.pop().unwrap();
+        let Sheet::Packing(form) = d.sheet else {
+            unreachable!()
+        };
+        let action = match form.kind {
+            Kind::Remove(plan) => {
+                let target = plan.output().to_owned();
+                Action::Publish(Mutex::new(Some(plan)), target)
+            }
+            Kind::Smart(a, req, policy, plan) => match adjusted {
+                Some(path) => Action::Adjust(a, req, policy, plan, path, background),
+                None => Action::Extract(a, req, policy, plan),
+            },
+        };
+        let (control, pass) = d.continuation.ok_or_else(|| Error::option("task.stale"))?;
+        control.resume();
+        let submit = background && matches!(&action, Action::Extract(..));
+        let mut op = Operation::Packing(Box::new(action));
+        if submit {
+            op = Operation::Enqueue(Box::new(op));
+        }
+        self.start_bound(op, control, pass, d.binding);
+        Ok(true)
+    }
+}

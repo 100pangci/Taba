@@ -248,3 +248,19 @@ fn commit_and_cancel_have_a_single_winner() {
     next.finish(Phase::Cancelled);
     assert_eq!(next.snapshot().phase, Phase::Completed);
 }
+
+#[test]
+fn cancellation_during_publication_stops_the_postflight_before_source_deletion() {
+    let c = Control::default();
+    c.commit().unwrap();
+    c.cancel();
+    assert_eq!(c.snapshot().phase, Phase::Commit);
+    c.check().unwrap();
+    assert_eq!(c.after_publication().unwrap_err().code, Code::Cancelled);
+    let next = Control::default();
+    next.commit().unwrap();
+    next.after_publication().unwrap();
+    assert_eq!(next.snapshot().phase, Phase::Running);
+    next.cancel();
+    assert_eq!(next.check().unwrap_err().code, Code::Cancelled);
+}
