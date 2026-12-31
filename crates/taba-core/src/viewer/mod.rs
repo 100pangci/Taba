@@ -1,5 +1,10 @@
 //! Version-bound, read-only file access. A compressed member gets one
 //! budgeted scratch layer, never an edit checkout or a persistent password.
+mod picture;
+mod text;
+pub use picture::*;
+pub use text::*;
+
 use crate::{
     Archive, Code, Control, Error, Result, Stamp, compound::Backing, hex_lower, normal,
     open_snapshot, reparse, stamp, stamped_metadata,
@@ -27,6 +32,7 @@ pub struct Viewer {
     name: String,
     version: Stamp,
     input: Input,
+    text_index: std::sync::Mutex<text::TextIndex>,
 }
 
 impl Viewer {
@@ -41,6 +47,7 @@ impl Viewer {
         Ok(Self {
             name: path.display().to_string(),
             version,
+            text_index: Default::default(),
             input: Input::Disk(path),
         })
     }
@@ -62,6 +69,7 @@ impl Viewer {
         Ok(Self {
             name: member.path.clone(),
             version: layer.stamp.clone(),
+            text_index: Default::default(),
             input: Input::Entry {
                 archive,
                 layer: Box::new(layer),
@@ -79,7 +87,11 @@ impl Viewer {
         matches!(self.input, Input::Entry { .. })
     }
 
-    fn read_checked<T>(&self, c: &Control, f: impl FnOnce(&mut File) -> Result<T>) -> Result<T> {
+    pub(super) fn read_checked<T>(
+        &self,
+        c: &Control,
+        f: impl FnOnce(&mut File) -> Result<T>,
+    ) -> Result<T> {
         c.check()?;
         let (path, mut file) = match &self.input {
             Input::Disk(path) => (path, open_snapshot(path, &self.version)?),

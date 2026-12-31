@@ -12,6 +12,7 @@ pub enum Document {
     Pdf,
     Png,
     Jpeg,
+    Webp,
 }
 
 fn refused() -> Error {
@@ -56,6 +57,7 @@ impl Document {
             | "yml" | "yaml" | "srt" => Some(Self::Text),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
+            "webp" => Some(Self::Webp),
             "jpg" | "jpeg" => Some(Self::Jpeg),
             _ => None,
         }
@@ -96,6 +98,7 @@ impl Document {
                     && !safe_text.contains('\u{1b}')
             }
             Self::Pdf => bytes.starts_with(b"%PDF-"),
+            Self::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
             Self::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
             Self::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
         };
@@ -119,6 +122,7 @@ impl Document {
             },
             Self::Pdf => "application/pdf",
             Self::Png => "image/png",
+            Self::Webp => "image/webp",
             Self::Jpeg => "image/jpeg",
         }
     }
@@ -336,7 +340,9 @@ fn explicit_program(p: &Path, terminal: bool, kind: Document) -> Result<PathBuf>
                 "kwrite" | "kate" | "gedit" | "gnome-text-editor" | "mousepad" | "xed"
             ),
             Document::Pdf => matches!(name, "okular" | "evince" | "papers"),
-            Document::Png | Document::Jpeg => matches!(name, "gwenview" | "loupe" | "eog"),
+            Document::Png | Document::Jpeg | Document::Webp => {
+                matches!(name, "gwenview" | "loupe" | "eog")
+            }
         }
     };
     let canonical = Path::new("/usr/bin").join(name);
@@ -432,7 +438,7 @@ fn explicit_program(p: &Path, terminal: bool, kind: Document) -> Result<PathBuf>
                 name.as_str(),
                 "sumatrapdf.exe" | "acrord32.exe" | "acrobat.exe"
             ),
-            Document::Jpeg | Document::Png => {
+            Document::Jpeg | Document::Png | Document::Webp => {
                 matches!(name.as_str(), "mspaint.exe" | "i_view64.exe")
             }
         }
@@ -499,6 +505,23 @@ fn explicit_program(_path: &Path, _terminal: bool, _kind: Document) -> Result<Pa
 mod tests {
     use super::*;
 
+    #[test]
+    fn webp_association_requires_both_riff_and_webp() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.webp");
+        for (bytes, expected) in [
+            (b"RIFF\x12\0\0\0WEBPVP8L".as_slice(), true),
+            (b"RIFF\x12\0\0\0WAVE", false),
+            (b"12345678WEBP", false),
+            (b"MZ", false),
+        ] {
+            fs::write(&file, bytes).unwrap();
+            assert_eq!(
+                Document::check("test.webp", File::open(&file).unwrap()).ok(),
+                expected.then_some(Document::Webp)
+            );
+        }
+    }
     #[test]
     fn do_not_open_a_replaced_handler_or_document() {
         let work = tempfile::tempdir().unwrap();

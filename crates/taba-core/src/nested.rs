@@ -152,12 +152,31 @@ pub fn list_chain(
     password: Option<&str>,
     c: &Control,
 ) -> Result<Archive> {
+    list_chain_with_names(path, chain, &[], password, c)
+}
+
+/// The nth override belongs to the archive containing the nth member.
+/// No encoding is inherited by its children.
+pub fn list_chain_with_names(
+    path: &Path,
+    chain: &[String],
+    parent_names: &[String],
+    password: Option<&str>,
+    c: &Control,
+) -> Result<Archive> {
+    if parent_names.len() > chain.len() {
+        return Err(Error::option("zip.invalid_encoding"));
+    }
     if chain.len() >= MAX_LAYERS {
         return Err(Error::msg(Code::Limit, "nested.depth"));
     }
     let mut archive = list(path, password, c)?;
-    for member in chain {
-        archive = Arc::new(archive).enter(member, password, c)?;
+    for (index, member) in chain.iter().enumerate() {
+        let mut parent = Arc::new(archive);
+        if let Some(name) = parent_names.get(index) {
+            parent = parent.zip_names(&name.to_ascii_lowercase(), c)?;
+        }
+        archive = parent.enter(member, password, c)?;
     }
     Ok(archive)
 }

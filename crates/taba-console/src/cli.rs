@@ -9,6 +9,8 @@ use taba_core::*;
 use zeroize::Zeroizing;
 #[path = "compression.rs"]
 mod compression;
+#[path = "view.rs"]
+mod view;
 
 // Clap receives localized definitions. No user data or rendered help is scanned.
 // Structured help is pinned to the original language for script consumers.
@@ -132,6 +134,8 @@ pub enum Command {
         #[command(subcommand)]
         action: EditTask,
     },
+    #[command(about=help_text("cli.view"), help_template=help_template(false), after_help=help_text("cli.view_example"))]
+    View(view::Options),
     #[command(about = help_text("cli.list"), help_template=help_template(false))]
     List(Source),
     #[command(about = help_text("cli.test"), help_template=help_template(false))]
@@ -313,10 +317,18 @@ fn password_line(reader: impl BufRead) -> Result<Secret> {
     Ok(Secret::new(s.to_owned()))
 }
 fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
+    read_with_names(source, &[], c)
+}
+fn read_with_names(
+    source: &Source,
+    parents: &[String],
+    c: &Control,
+) -> Result<(Archive, Option<Secret>)> {
     let pass = password(source.common.password_stdin)?;
-    let archive = list_chain(
+    let archive = list_chain_with_names(
         &source.archive,
         &source.inner,
+        parents,
         pass.as_ref().map(|s| s.as_str()),
         c,
     )?;
@@ -333,6 +345,7 @@ fn read(source: &Source, c: &Control) -> Result<(Archive, Option<Secret>)> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Payload {
+    View(Box<view::Output>),
     Extra(serde_json::Value),
     Help {
         text: String,
@@ -446,6 +459,7 @@ impl Document<'_> {
             writeln!(w, "{}", safe_text(&lang.diagnostic(e)))?;
         }
         match &self.data {
+            Some(Payload::View(v)) => v.print(w, lang)?,
             Some(Payload::Extra(v)) => writeln!(w, "{v:#}")?,
             Some(Payload::Help { text }) => writeln!(w, "{text}")?,
             Some(Payload::Update {
@@ -657,6 +671,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
             )?))
         }
         Command::Edit { action, .. } => edit_task(action, c),
+        Command::View(options) => options.run(c),
         Command::List(s) => {
             #[cfg(target_os = "linux")]
             if s.common.background {
