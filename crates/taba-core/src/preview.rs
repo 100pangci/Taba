@@ -1,7 +1,8 @@
-use crate::{extract::unpack, *};
+//! Compatibility text-prefix API. F4 and the CLI use the paged viewer directly.
+use crate::*;
 use std::{fs::File, io::Read, path::Path};
 const LIMIT: usize = 256 * 1024;
-const MAX_ITEM: u64 = 8 * 1024 * 1024;
+const MAX_ITEM: u64 = viewer::CONFIRM_STAGE;
 pub struct Preview {
     pub name: String,
     pub text: String,
@@ -45,7 +46,7 @@ fn allowed(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn decode(name: String, file: File, c: &Control) -> Result<Preview> {
+fn decode(name: String, file: &mut File, c: &Control) -> Result<Preview> {
     c.begin("stage.preview", None)?;
     let mut buf = Vec::new();
     file.take((LIMIT + 1) as u64).read_to_end(&mut buf)?;
@@ -77,16 +78,8 @@ fn decode(name: String, file: File, c: &Control) -> Result<Preview> {
 }
 pub fn preview_disk(path: &Path, c: &Control) -> Result<Preview> {
     allowed(path)?;
-    let (metadata, before) = stamped_metadata(path)?;
-    if !metadata.is_file() {
-        return Err(Error::option("preview.regular"));
-    }
-    let preview = decode(path.display().to_string(), open_snapshot(path, &before)?, c)?;
-    if stamp(path)? != before {
-        return Err(Error::msg(Code::Changed, "engine.changed").at(path));
-    }
-    c.check()?;
-    Ok(preview)
+    viewer::Viewer::disk(path, c)?
+        .read_checked(c, |file| decode(path.display().to_string(), file, c))
 }
 pub fn preview_entry(
     a: &Archive,
@@ -95,27 +88,14 @@ pub fn preview_entry(
     c: &Control,
 ) -> Result<Preview> {
     allowed(Path::new(path))?;
-    let selected = extract::map_with_control(
-        a,
-        &Selection {
-            base: String::new(),
-            entries: vec![path.to_string()],
-        },
-        Some(c),
-    )?;
-    if selected.len() != 1 {
-        return Err(Error::option("preview.select"));
-    }
-    let entry = &a.entries[selected[0].index as usize];
-    if entry.dir() || entry.size.is_none_or(|v| v > MAX_ITEM) {
+    let entry = a.member(path, c)?;
+    if entry.size.is_none_or(|v| v > MAX_ITEM) {
         return Err(Error::msg(Code::Limit, "preview.limit"));
     }
-    Stage::scratch(&std::env::temp_dir(), |tmp| {
-        unpack(a, &[entry.index], tmp, password, c)?;
-        decode(
-            entry.path.clone(),
-            tmp.open_owned(&tmp.path().join(entry.index.to_string()), false)?,
-            c,
-        )
-    })
+    let mut layer = a.stage_member(entry, Some(MAX_ITEM), password, c)?;
+    layer.pin(entry)?;
+    let preview = decode(entry.path.clone(), &mut layer.open()?, c)?;
+    layer.open()?;
+    a.check_source_with(c)?;
+    Ok(preview)
 }

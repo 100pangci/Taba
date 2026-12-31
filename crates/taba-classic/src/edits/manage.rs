@@ -15,7 +15,7 @@ fn summary(items: &Items) -> Message {
     )
 }
 
-fn selected(text: &str, len: usize) -> Result<Vec<usize>> {
+fn selected_numbers(text: &str, len: usize) -> Result<Vec<usize>> {
     let mut ids = Vec::new();
     for part in text.split([',', '，']) {
         let i = part
@@ -35,84 +35,114 @@ fn selected(text: &str, len: usize) -> Result<Vec<usize>> {
 
 pub(super) fn inspect(entries: &[Arc<edit::Copy>], query: &str, c: &Control) -> Result<Event> {
     let filter = query.trim().to_lowercase();
-    let mut items = Items::new();
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    let mut notes = Vec::new();
     for copy in entries {
         c.check()?;
         let name = copy.logical_name();
         if !name.to_lowercase().contains(&filter) && !copy.id().to_lowercase().contains(&filter) {
             continue;
         }
-        if copy.encrypted_source() {
-            lines.push(Message::pair("edit.plaintext", copy.path().display()))
-        }
-        let mut content = None;
-        let result = copy.snapshot(c).and_then(|s| {
-            content = Some((s.modified(), reference(copy, &s.version)));
-            s.cleanup_candidate(c)?;
-            Ok(s)
+        let mut snapshot = None;
+        let result = copy.snapshot(c).and_then(|value| {
+            let value = Arc::new(value);
+            let check = value.cleanup_candidate(c);
+            snapshot = Some(value);
+            check
         });
         match result {
-            Ok(s) => {
-                let key = if s.written() {
-                    "edit.written"
-                } else {
-                    "edit.same"
-                };
-                lines.push(Message::pair(
-                    key,
-                    format!(
-                        "{}. {}  {name}",
-                        items.len() + 1,
-                        reference(copy, &s.version)
-                    ),
-                ));
-                items.push(Arc::new(s));
+            Ok(()) => {
+                let value = snapshot.as_ref().unwrap();
+                rows.push(ReviewRow {
+                    copy: copy.clone(),
+                    snapshot: snapshot.clone(),
+                    size: Some(value.version.size),
+                    status: if value.written() {
+                        "edit.written"
+                    } else {
+                        "edit.same"
+                    },
+                    cleanable: true,
+                });
             }
-            Err(e) => {
-                let label = match (&content, e.code) {
-                    (None, _) => "edit.unverified",
+            Err(error) => {
+                let status = match (&snapshot, error.code) {
+                    (Some(value), _) if value.modified() => "edit.detected",
                     (_, Code::NotFound) => "edit.source_missing",
                     (_, Code::Changed) => "edit.conflict",
                     (_, Code::ReadOnly) => "edit.read_only_state",
-                    (Some((true, _)), Code::Conflict) => "edit.pending",
-                    _ => "edit.excluded",
+                    (Some(_), Code::Conflict) => "edit.pending",
+                    _ => "edit.unverified",
                 };
-                let tag = content.map_or_else(|| copy.id().to_owned(), |(_, tag)| tag);
-                lines.push(Message::pair(label, format!("{tag}  {name}")));
-                lines.push(Message::error(e));
+                let size = snapshot.as_ref().map(|value| value.version.size);
+                notes.push(Message::pair(status, format!("{}  {name}", copy.id())));
+                notes.push(Message::error(error));
+                rows.push(ReviewRow {
+                    copy: copy.clone(),
+                    snapshot,
+                    size,
+                    status,
+                    cleanable: false,
+                });
             }
         }
     }
     c.check()?;
-    let total = summary(&items);
-    let selectable = !items.is_empty();
+    let table = EditTable::review(rows);
+    let can_clean = table.has_cleanable_rows();
+    let encrypted = table.encrypted_paths();
     let mut d = Dialog::named(
-        Sheet::Document(DocumentDialog::Batch(items)),
+        Sheet::Document(DocumentDialog::Table(table)),
         "edit.inspect",
-        if selectable {
+        if can_clean {
             &[Button::Close, Button::Clean]
         } else {
             &[Button::Close]
         },
     );
-    d.message(total);
-    if selectable {
-        d.message(Message::text("edit.selection"));
-        d.fields.push(Field::text("numbers", "edit.numbers", ""));
+    d.message(Message::text("edit.table_select"));
+    for path in encrypted {
+        d.message(Message::text("edit.plaintext"));
+        d.lines.push(path.display().to_string());
     }
-    for line in lines {
-        d.message(line)
+    for note in notes {
+        d.message(note);
+    }
+    let usage = match &d.sheet {
+        Sheet::Document(DocumentDialog::Table(table)) => Some(table.capacity_message()),
+        _ => None,
+    };
+    if let Some(usage) = usage {
+        d.message(usage);
+    }
+    d.fields
+        .push(Field::text("table_filter", "edit.filter", ""));
+    if can_clean {
+        d.fields
+            .push(Field::text("numbers", "edit.table_numbers", ""));
     }
     d.focus_button(Button::Close);
     Ok(Event::Dialog(Box::new(d)))
 }
 
-pub(super) fn confirm(items: &Items, text: &str) -> Result<Dialog> {
-    let selected = selected(text, items.len())?
-        .into_iter()
-        .map(|i| items[i].clone())
-        .collect::<Items>();
+pub(super) fn confirm(table: &EditTable, numbers: &str) -> Result<Dialog> {
+    let mut selected = table.selected_snapshots();
+    if !numbers.trim().is_empty() {
+        if !selected.is_empty() {
+            return Err(Error::option("edit.table_mixed"));
+        }
+        let indexes = selected_numbers(numbers, table.visible_len())?;
+        for index in indexes {
+            selected.push(
+                table
+                    .cleanable_snapshot(index)
+                    .ok_or_else(|| Error::option("edit.table_blocked"))?,
+            );
+        }
+    }
+    if selected.is_empty() {
+        return Err(Error::option("edit.table_select"));
+    }
     let mut d = Dialog::named(
         Sheet::Document(DocumentDialog::Cleanup(selected.clone())),
         "edit.clean",
@@ -160,8 +190,8 @@ pub(super) fn clean(items: &Items, c: &Control) -> Event {
 
 #[test]
 fn explicit_selection_requires_unique_visible_numbers() {
-    assert_eq!(selected("2， 1", 2).unwrap(), [1, 0]);
+    assert_eq!(selected_numbers("2， 1", 2).unwrap(), [1, 0]);
     for bad in ["", "0", "1,1", "3", "1,", "1-2"] {
-        assert!(selected(bad, 2).is_err())
+        assert!(selected_numbers(bad, 2).is_err())
     }
 }

@@ -166,10 +166,11 @@ class Terminal:
         return False
 
     def at_path(self, path):
-        """地址栏是否已经指向给定目录（不在压缩包内部）。"""
+        """核对完整路径标题和面包屑，不能用截短的尾部推断父目录。"""
         self.read(.12)
-        row = self.screen.display[3]
-        return '»' not in row and row.partition('↑')[2].rsplit('历史', 1)[0].strip() == path
+        title = self.screen.display[0].partition('│')[2].strip()
+        crumbs = self.screen.display[3].partition('↑')[2].rsplit('历史', 1)[0]
+        return title == path and '»' not in crumbs and crumbs.split('›')[-1].strip() == Path(path).name
 
     def entry_index(self, name):
         self.read(.12)
@@ -899,7 +900,10 @@ def tui_scenario(route, n):
                     a.click_button('复制')
                 else:
                     a.key('pagedown', 'tab', 'enter', 'shift-tab')
-                a.capture('preview', '纯文本')
+                preview = a.capture('preview', '纯文本')
+                assert '资料/日本語/目标说明.txt' in preview
+                assert '安全なテキスト • Taba 说明' in preview
+                assert '查找' in preview and '十六进制' in preview and '校验' in preview
                 if mouse:
                     a.click_button('关闭')
                 else:

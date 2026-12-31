@@ -38,6 +38,7 @@ pub use modify::*;
 pub use update::*;
 mod preview;
 pub use preview::*;
+pub mod viewer;
 
 pub mod locale;
 #[cfg(any(windows, target_os = "linux"))]

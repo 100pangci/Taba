@@ -465,6 +465,73 @@ impl Desktop {
             .into_any_element()
     }
 }
+pub(super) struct DisplayedImage {
+    token: u64,
+    image: std::sync::Arc<RenderImage>,
+    width: f32,
+    height: f32,
+}
+
+impl Desktop {
+    /// Decoding, bounds checks and rotation are finished before this frame
+    /// arrives. GPUI consumes the BGRA bytes without another conversion.
+    fn picture_layer(&mut self, window: &mut Window) -> Option<Div> {
+        let frame = self.ui.viewer_frame();
+        if self
+            .picture
+            .as_ref()
+            .is_some_and(|p| Some(p.token) != frame.as_ref().map(|f| f.token))
+            && let Some(previous) = self.picture.take()
+        {
+            let _ = window.drop_image(previous.image);
+        }
+        let frame = frame?;
+        if let Some(pixels) = frame.pixels {
+            let buf = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)?;
+            self.picture = Some(DisplayedImage {
+                token: frame.token,
+                image: std::sync::Arc::new(RenderImage::new([image::Frame::new(buf)])),
+                width: pixels.width as f32,
+                height: pixels.height as f32,
+            });
+        }
+        if !frame.visible {
+            return None;
+        }
+        let picture = self.picture.as_ref()?;
+        let rect = self.scene.modal_content;
+        let (w, h) = (rect.w.max(1) as f32, rect.h.max(1) as f32);
+        let zoom =
+            (w / picture.width).min(h / picture.height).min(1.0) * f32::from(frame.zoom) / 100.;
+        let (iw, ih) = (picture.width * zoom, picture.height * zoom);
+        let position = |span: f32, side: f32, pan: i32| {
+            let spare = span - side;
+            if spare >= 0. {
+                spare / 2.
+            } else {
+                (spare / 2. + pan as f32).clamp(spare, 0.)
+            }
+        };
+        Some(
+            div()
+                .absolute()
+                .left(px(rect.x as f32))
+                .top(px(rect.y as f32))
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .child(
+                    img(picture.image.clone())
+                        .absolute()
+                        .left(px(position(w, iw, frame.pan.0)))
+                        .top(px(position(h, ih, frame.pan.1)))
+                        .w(px(iw))
+                        .h(px(ih)),
+                ),
+        )
+    }
+}
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::env::var_os("TABA_UI_PROBE").is_some() {
@@ -523,6 +590,7 @@ impl Render for Desktop {
             self.title = title;
         }
         self.scene = Scene::build(&mut self.ui, w, h);
+        let picture = self.picture_layer(window);
         self.file_icons
             .prepare(&self.scene, self.theme, self.scale, window);
         if std::env::var_os("TABA_UI_PROBE").is_some() {
@@ -539,6 +607,8 @@ impl Render for Desktop {
                         | Target::TreeNode(_)
                         | Target::Completion(_)
                         | Target::Row(_)
+                        | Target::EditMark(_)
+                        | Target::EditColumn(_)
                 ) {
                     use std::fmt::Write;
                     let r = tile.area;
@@ -573,7 +643,7 @@ impl Render for Desktop {
             }
             // Use only stable identifiers and counts. Never log text, paths or input.
             eprintln!(
-                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} system={} buttons={buttons} entries={menu} tabs={} active_tab={} tree={} targets={navigation}",
+                "TABA_UI layout viewport={w}x{h} scale={} rows={} cursor={} top={} cached={cached} pending={pending} loaded={loaded} system={} buttons={buttons} entries={menu} tabs={} active_tab={} tree={} modal={},{},{},{} targets={navigation}",
                 window.scale_factor(),
                 self.ui.browser.count(),
                 self.ui.browser.pos.cursor,
@@ -581,7 +651,11 @@ impl Render for Desktop {
                 self.file_icons.system_revision(),
                 self.ui.tab_count(),
                 self.ui.tab_id(),
-                self.scene.list.x > 0
+                self.scene.list.x > 0,
+                self.scene.modal.x,
+                self.scene.modal.y,
+                self.scene.modal.w,
+                self.scene.modal.h
             );
         }
         if !self.ui.is_loading()
@@ -701,6 +775,7 @@ impl Render for Desktop {
                     .iter()
                     .map(|tile| self.tile(tile, window.is_window_active())),
             )
+            .children(picture)
             .when_some(
                 self.files.as_ref().and_then(files::Bridge::zone),
                 |root, zone| {

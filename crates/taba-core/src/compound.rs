@@ -43,6 +43,21 @@ pub(crate) struct Backing {
     pub(crate) part: PathBuf,
     pub(crate) stamp: Stamp,
 }
+impl Backing {
+    pub(crate) fn open(&self) -> Result<std::fs::File> {
+        self.stage
+            .as_ref()
+            .ok_or_else(|| Error::msg(Code::Changed, "compound.changed"))?
+            .open_owned(&self.part, false)
+    }
+    pub(crate) fn pin(&mut self, member: &Entry) -> Result<()> {
+        self.stage
+            .as_mut()
+            .ok_or_else(|| Error::msg(Code::Changed, "compound.changed"))?
+            .pin_layer(Some(member.index), &self.stamp)
+            .map_err(|e| e.at(&member.path))
+    }
+}
 impl Drop for Backing {
     fn drop(&mut self) {
         let _ = CLEANUP.try_with(|queue| {
@@ -75,11 +90,7 @@ impl Archive {
             parent.check_backing()?;
         }
         if let Some(inner) = &self.backing
-            && (inner
-                .stage
-                .as_ref()
-                .is_none_or(|s| s.open_owned(&inner.part, false).is_err())
-                || stamp(&inner.part).as_ref().ok() != Some(&inner.stamp))
+            && (inner.open().is_err() || stamp(&inner.part).as_ref().ok() != Some(&inner.stamp))
         {
             return Err(Error::msg(Code::Changed, "compound.changed"));
         }

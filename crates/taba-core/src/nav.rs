@@ -881,6 +881,19 @@ impl View {
             .get(pos.checked_sub(1)?)
             .map(|&i| &self.catalog.rows[i])
     }
+    /// Capture a neighbor in this exact filter and sort order without
+    /// moving the browser cursor or changing its marked set.
+    pub fn snapshot_at(&self, pos: usize) -> Option<SourceSnapshot> {
+        let index = *self.order.get(pos.checked_sub(1)?)?;
+        Some(SourceSnapshot {
+            catalog: self.catalog.clone(),
+            selection: if self.catalog.archive.is_some() {
+                SourceRows::Archive
+            } else {
+                SourceRows::Row(index)
+            },
+        })
+    }
     pub fn pos(&self, id: &str) -> Option<usize> {
         self.positions.get(id).copied()
     }

@@ -698,16 +698,7 @@ impl Ui {
                 self.push(d);
                 self.changed();
             }
-            Cmd::Preview => {
-                if let Some(row) = b.row() {
-                    let op = if let Some(a) = b.archive() {
-                        Operation::PreviewEntry(a.clone(), row.id.clone())
-                    } else {
-                        Operation::PreviewDisk(self.current_dir().join(&row.id))
-                    };
-                    self.run(op)
-                }
-            }
+            Cmd::Preview => self.open_viewer(),
             Cmd::Delete => {
                 let Some(a) = b.archive().cloned() else {
                     return;
@@ -818,38 +809,6 @@ impl Ui {
             }
             _ => (),
         }
-    }
-    pub(super) fn display_preview(&mut self, p: Preview) {
-        let mut d = Dialog::new(Sheet::Preview, "", &[Button::Ok, Button::Copy]);
-        d.title(Message::new(
-            "archive.preview",
-            [
-                ("name", Argument::Raw(p.name)),
-                ("encoding", Argument::Raw(p.encoding)),
-                (
-                    "replacement",
-                    if p.replacements {
-                        Argument::Text("preview.replacement")
-                    } else {
-                        Argument::Raw(String::new())
-                    },
-                ),
-                (
-                    "limit",
-                    if p.truncated {
-                        Argument::Text("nav.preview_part")
-                    } else {
-                        Argument::Raw(String::new())
-                    },
-                ),
-            ],
-        ));
-        d.lines = wrap(&p.text, if self.terminal { 65 } else { 74 });
-        d.copy_text = Some(p.text);
-        if d.lines.is_empty() {
-            d.message(Message::text("nav.preview_empty"))
-        }
-        self.push(d);
     }
     pub(super) fn refresh_form(&mut self) {
         let lang = self.language();

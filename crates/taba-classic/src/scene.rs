@@ -1,4 +1,5 @@
 use crate::*;
+mod edit_table;
 mod navigation;
 mod window;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1114,7 +1115,12 @@ impl Scene {
         let top = if t { 1 } else { 36 };
         let inset = if t { 2 } else { 18 };
         let gap = if t { 1 } else { 12 };
-        let w = (if t {
+        let viewing = d.viewer.is_some();
+        let picture = d.viewer.as_ref().is_some_and(|p| p.picture());
+        let table = d.edit_table().is_some();
+        let w = (if viewing || table {
+            if t { self.w - 2 } else { self.w.min(1500) - 36 }
+        } else if t {
             self.w.min(88) - 4
         } else {
             self.w.min(740) - 36
@@ -1196,7 +1202,9 @@ impl Scene {
         };
         d.display_lines = window.as_ref().map_or(lines.len(), |p| p.total);
         ui.dialog_page = max_lines;
-        let count = if directory {
+        let count = if picture {
+            max_lines
+        } else if directory {
             max_lines.min(13)
         } else {
             lines.len().min(max_lines)
@@ -1293,7 +1301,12 @@ impl Scene {
         }
         let left = x + inset;
         let mut py = y + top + gap;
-        let mut field_y = py + if directory { 0 } else { count as i32 * line };
+        let mut field_y = py
+            + if directory || table {
+                0
+            } else {
+                count as i32 * line
+            };
         if directory || records {
             py += nf * r;
             if d.chosen < d.top {
@@ -1316,7 +1329,28 @@ impl Scene {
             h: line * count as i32,
         };
         let scroll = window.as_ref().map_or(lines.len() > count, |p| p.scroll);
-        for (i, s) in lines.iter().enumerate().skip(skip).take(count) {
+        for (i, s) in lines
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .take(if picture { 0 } else { count })
+        {
+            if table
+                && self.edit_row(
+                    d,
+                    lang,
+                    i,
+                    Rect {
+                        x: left,
+                        y: py,
+                        w: inner - if scroll { 3 * u } else { 0 },
+                        h: line,
+                    },
+                )
+            {
+                py += line;
+                continue;
+            }
             let selected = (directory || records) && d.chosen == i;
             let role = if selected {
                 Role::Active
@@ -1325,7 +1359,9 @@ impl Scene {
             } else {
                 Role::Text
             };
-            let label = if history {
+            let label = if let Some(panel) = &d.viewer {
+                panel.line(&localized_line(lang, d, i, s))
+            } else if history {
                 let units = (inner / u - if scroll { 3 } else { 0 } - 2).max(1) as usize;
                 format!(
                     "{} {}",
@@ -1553,6 +1589,8 @@ impl Scene {
         let btn_y = bottom - r * button_rows - gap;
         let status = if !d.error.is_empty() {
             d.error.clone()
+        } else if let Some(panel) = &d.viewer {
+            panel.status(lang)
         } else if history {
             format!(
                 "{}/{}   {}",
@@ -1560,6 +1598,8 @@ impl Scene {
                 lines.len(),
                 lang.text("nav.history_hint")
             )
+        } else if let Some(status) = d.table_hint(lang) {
+            status
         } else if records {
             format!(
                 "{}/{}    {}",
@@ -1657,13 +1697,20 @@ impl Scene {
             if (i + 1).is_multiple_of(per_row) {
                 bx = x + w - inset;
             }
-            let enabled = (manager || b.enabled(phase)) && (b != Button::Ok || d.range_ready());
+            let enabled = (manager || b.enabled(phase))
+                && (b != Button::Ok || d.range_ready())
+                && d.viewer.as_ref().is_none_or(|p| p.enabled(b));
             let is_focused = enabled && d.focus == d.fields.len() + i;
             let mut label = b.label_id();
+            if b == Button::ViewHex
+                && let Some(panel) = d.viewer.as_ref()
+            {
+                label = panel.toggle_label();
+            }
             if b == Button::Quit && phase == Some(Phase::Commit) {
                 label = "form.finish_exit";
             }
-            if !enabled && t {
+            if !enabled && t && !viewing {
                 label = if b == Button::Ok {
                     "form.disabled_ok"
                 } else if b == Button::Cancel {
@@ -1682,6 +1729,7 @@ impl Scene {
                         | Sheet::Message
                         | Sheet::QueueDetails { .. }
                         | Sheet::Preview
+                        | Sheet::Hashes
                         | Sheet::Details
                         | Sheet::Tasks
                 )

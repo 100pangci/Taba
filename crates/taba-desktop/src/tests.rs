@@ -1418,6 +1418,12 @@ fn ordinary_seven_and_zip_aes(cx: &mut TestAppContext, mouse: bool) {
     h.mark(mouse, "附件.txt");
     assert!(h.inspect(|v| v.ui.reason(Cmd::Delete).is_some_and(|s| s.contains("加密"))));
     h.command(mouse, Cmd::Preview, "f4");
+    h.wait_title("查看");
+    assert!(h.inspect(|v| {
+        let prompt = v.ui.dialogs.last().unwrap();
+        prompt.button() == Some(Button::Close) && prompt.lines.iter().any(|s| s.contains("明文"))
+    }));
+    h.action(mouse, Button::Confirm, "tab enter");
     h.wait_title("请输入密码");
     h.typed_secret(&secret);
     h.accept(mouse);

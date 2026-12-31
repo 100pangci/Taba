@@ -2,7 +2,10 @@
 //! work runs on the existing cancellable job runner or the edit monitor.
 use crate::*;
 mod manage;
+mod table;
 mod watch;
+pub(super) use table::refresh_dialog as refresh_table_dialog;
+pub(super) use table::{Column as TableColumn, EditTable, ReviewRow};
 use watch::{Monitor, Notice, Request};
 
 #[derive(Default)]
@@ -35,9 +38,7 @@ pub enum DocumentDialog {
     Names(Arc<Archive>),
     Decoded(Arc<Archive>, Arc<Archive>),
     With(Origin),
-    Pending(Vec<Arc<edit::Copy>>),
-    Filter(Vec<Arc<edit::Copy>>),
-    Batch(Vec<Arc<edit::Snapshot>>),
+    Table(EditTable),
     Cleanup(Vec<Arc<edit::Snapshot>>),
     Check(Arc<edit::Snapshot>),
     Export(Arc<edit::Snapshot>),
@@ -184,32 +185,18 @@ impl Action {
                     .map(|store| store.inventory(c))
                     .transpose()?
                     .unwrap_or_default();
-                let count = saved.copies.len() + saved.damaged.len();
-                let mut used = 0u64;
-                let mut unknown = saved.damaged.len();
-                let mut choices = Vec::with_capacity(saved.copies.len());
-                for (i, item) in saved.copies.iter().enumerate() {
-                    c.check()?;
-                    let tag = match item.file_stamp() {
-                        Ok(info) => {
-                            used = used.saturating_add(info.size);
-                            reference(item, &info)
-                        }
-                        Err(_) => {
-                            unknown += 1;
-                            format!("{}  ?", item.id())
-                        }
-                    };
-                    choices.push(format!("{}.  {tag}  {}", i + 1, item.logical_name()));
-                }
-                let mut d = if saved.copies.is_empty() {
+                let table = EditTable::pending(
+                    saved.copies.into_iter().map(Arc::new).collect(),
+                    saved.damaged,
+                    c,
+                )?;
+                let d = if table.is_empty() {
                     let mut d = Dialog::named(Sheet::Message, "cmd.Edits", &[Button::Ok]);
                     d.message(Message::text("edit.none"));
                     d
                 } else {
-                    let items = saved.copies.into_iter().map(Arc::new).collect();
                     let mut d = Dialog::named(
-                        Sheet::Document(DocumentDialog::Pending(items)),
+                        Sheet::Document(DocumentDialog::Table(table)),
                         "cmd.Edits",
                         &[
                             Button::Ok,
@@ -222,40 +209,30 @@ impl Action {
                     d.message(Message::text("edit.unchecked"));
                     d.message(Message::text("edit.retain"));
                     d.fields
-                        .push(Field::choice("member", "edit.document", choices, 0));
+                        .push(Field::text("table_filter", "edit.filter", ""));
+                    let (encrypted, usage, near_limit) =
+                        if let Sheet::Document(DocumentDialog::Table(table)) = &d.sheet {
+                            (
+                                table.encrypted_paths(),
+                                Some(table.capacity_message()),
+                                table.near_limit(),
+                            )
+                        } else {
+                            (Vec::new(), None, false)
+                        };
+                    for path in encrypted {
+                        d.message(Message::text("edit.plaintext"));
+                        d.lines.push(path.display().to_string());
+                    }
+                    if let Some(usage) = usage {
+                        d.message(usage);
+                    }
+                    if near_limit {
+                        d.message(Message::text("edit.near_limit"));
+                    }
                     d.focus_button(Button::Ok);
                     d
                 };
-                if count > 0 {
-                    d.message(Message::new(
-                        "edit.usage",
-                        [
-                            ("count", Argument::Raw(count.to_string())),
-                            ("maximum", Argument::Raw(edit::MAX_COPIES.to_string())),
-                            ("used", Argument::Raw(size(used))),
-                            ("total", Argument::Raw(size(edit::TOTAL_BYTES))),
-                            (
-                                "left",
-                                Argument::Raw(if unknown == 0 {
-                                    size(edit::TOTAL_BYTES.saturating_sub(used))
-                                } else {
-                                    "?".into()
-                                }),
-                            ),
-                            ("unknown", Argument::Raw(unknown.to_string())),
-                        ],
-                    ));
-                    if count >= (edit::MAX_COPIES * 9).div_ceil(10)
-                        || used >= edit::TOTAL_BYTES * 9 / 10
-                    {
-                        d.message(Message::text("edit.near_limit"));
-                    }
-                }
-                if !saved.damaged.is_empty() {
-                    d.message(Message::text("edit.invalid"));
-                    d.lines
-                        .extend(saved.damaged.into_iter().map(|p| p.display().to_string()));
-                }
                 Ok(Event::Dialog(Box::new(d)))
             }
             Self::Check(copy) => Ok(Event::Dialog(Box::new(review(Arc::new(copy.snapshot(c)?))))),
@@ -466,7 +443,7 @@ impl Ui {
         }
         self.dirty = true;
     }
-    fn document_action(&mut self, action: Action, binding: Binding) {
+    pub(super) fn document_action(&mut self, action: Action, binding: Binding) {
         self.start_bound(
             Operation::Document(Box::new(action)),
             Control::default(),
@@ -749,24 +726,51 @@ impl Ui {
                 }
                 Action::Commit(a.clone(), plan.clone(), allow)
             }
-            (Pending(entries), Button::Inspect) => {
-                let mut form = Dialog::named(
-                    Sheet::Document(Filter(entries.clone())),
-                    "edit.inspect",
-                    &[Button::Inspect, Button::Close],
-                );
-                form.fields.push(Field::text("query", "edit.filter", ""));
-                form.message(Message::text("edit.scan"));
-                self.pop();
-                self.push(form);
+            (Table(table), Button::Inspect) if table.is_pending() => {
+                let selected = table.selected_copies();
+                let items = if selected.is_empty() {
+                    table.visible_copies()
+                } else {
+                    selected
+                };
+                if items.is_empty() {
+                    return Err(Error::option("edit.table_blocked"));
+                }
+                Action::Inspect(items, String::new())
+            }
+            (Table(table), Button::Inspect) if !table.is_pending() => {
+                let Some(item) = table.focused_copy() else {
+                    return Err(Error::option("edit.table_blocked"));
+                };
+                Action::Check(item)
+            }
+            (Table(table), Button::Clean) if !table.is_pending() => {
+                self.push(manage::confirm(table, d.get("numbers"))?);
                 return Ok(true);
             }
-            (Filter(items), Button::Inspect) => {
-                Action::Inspect(items.clone(), d.get("query").to_owned())
+            (Table(table), Button::Ok) if table.is_pending() => {
+                let Some(item) = table.focused_copy() else {
+                    return Err(Error::option("edit.table_blocked"));
+                };
+                Action::Check(item)
             }
-            (Batch(items), Button::Clean) => {
-                let form = manage::confirm(items, d.get("numbers"))?;
-                self.push(form);
+            (Table(table), Button::Reopen | Button::Reveal) if table.is_pending() => {
+                let Some(item) = table.focused_copy() else {
+                    return Err(Error::option("edit.table_blocked"));
+                };
+                if b == Button::Reopen {
+                    self.pop();
+                    self.choose_application(Origin::Saved(item), Binding::default());
+                    return Ok(true);
+                }
+                self.pop();
+                self.load(
+                    item.location().into(),
+                    Travel::Visit,
+                    Some(item.member().path.clone()),
+                    None,
+                    true,
+                );
                 return Ok(true);
             }
             (Cleanup(items), Button::Clean) => {
@@ -774,26 +778,6 @@ impl Ui {
                     return Err(Error::option("edit.close_note"));
                 }
                 Action::Clean(items.clone())
-            }
-            (Pending(entries), Button::Ok | Button::Reopen | Button::Reveal) => {
-                let item = entries[d.index("member")].clone();
-                if b == Button::Reopen {
-                    self.pop();
-                    self.choose_application(Origin::Saved(item), Binding::default());
-                    return Ok(true);
-                }
-                if b == Button::Reveal {
-                    self.pop();
-                    self.load(
-                        item.location().into(),
-                        Travel::Visit,
-                        Some(item.member().path.clone()),
-                        None,
-                        true,
-                    );
-                    return Ok(true);
-                }
-                Action::Check(item)
             }
             (Check(_), Button::Later) => {
                 self.pop();

@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         launch::Route::Cli => (),
         launch::Route::Usage => {
             println!(
-                "Taba {}  ·  taba {}<list|test|extract|create|update|edit> …  ·  taba --help",
+                "Taba {}  ·  taba {}<list|test|extract|create|update|edit|view> …  ·  taba --help",
                 taba_core::VERSION,
                 if cfg!(feature = "tui") {
                     taba_core::Language::cli().text("usage.tui")

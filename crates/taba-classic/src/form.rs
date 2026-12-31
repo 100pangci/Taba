@@ -117,6 +117,16 @@ impl Editor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    ViewPrev,
+    ViewNext,
+    ViewFind,
+    ViewOptions,
+    ViewHex,
+    ViewHash,
+    ViewExternal,
+    ZoomIn,
+    ZoomOut,
+    Rotate,
     SaveCopy,
     WriteBack,
     Later,
@@ -180,6 +190,16 @@ impl Button {
     }
     pub fn label_id(self) -> &'static str {
         match self {
+            Self::ViewPrev => "viewer.previous",
+            Self::ViewNext => "viewer.next",
+            Self::ViewFind => "cmd.Find",
+            Self::ViewOptions => "viewer.options",
+            Self::ViewHex => "viewer.hex",
+            Self::ViewHash => "viewer.hash",
+            Self::ViewExternal => "viewer.external",
+            Self::ZoomIn => "viewer.zoom_in",
+            Self::ZoomOut => "viewer.zoom_out",
+            Self::Rotate => "viewer.rotate",
             Self::SaveCopy => "edit.save",
             Self::WriteBack => "edit.write",
             Self::Later => "edit.later",
@@ -383,6 +403,10 @@ pub enum Sheet {
     Exit,
     ReviewExit,
     Preview,
+    ViewOptions,
+    ViewStage(usize),
+    ViewExternal,
+    Hashes,
     Tasks,
     History,
     Settings,
@@ -528,6 +552,7 @@ impl Message {
 }
 
 pub struct Dialog {
+    pub(crate) viewer: Option<Box<view_ui::Panel>>,
     pub(crate) suggestion: Option<Suggestion>,
     pub(crate) recovery: Option<Arc<rar::RecoveryPlan>>,
     pub(crate) target_edited: bool,
@@ -707,7 +732,8 @@ impl Dialog {
             .map(|index| self.messages[index].1.render(lang))
     }
     pub(crate) fn selectable_records(&self) -> bool {
-        matches!(self.sheet, Sheet::History)
+        self.edit_table().is_some()
+            || matches!(self.sheet, Sheet::History)
             || (matches!(self.sheet, Sheet::Tasks) && self.buttons.contains(&Button::Details))
     }
     /// Scrolling is in rendered lines. Selection in history, task and folder
@@ -724,6 +750,7 @@ impl Dialog {
     }
     pub fn new(sheet: Sheet, title: impl Into<String>, buttons: &[Button]) -> Self {
         Self {
+            viewer: None,
             directory: PathBuf::new(),
             token: 0,
             title: title.into(),

@@ -187,7 +187,19 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     assert contents() == files
     app.key('Control_L+e')
     app.frame('Inspect@', kind='layout')
-    shoot('04-edit-manager')
+    # A short per-copy ID and the source label are private even in the
+    # temporary profile. Derive the mask from the actual row hit targets.
+    layout = app.frame("EditMark(", "EditColumn(2)@", kind="layout")
+    targets = layout.split("targets=")[1].split()[0].split("|")
+    marks = [item for item in targets if item.startswith("EditMark(")]
+    assert len(marks) == 1
+    x, y, w, h = map(int, marks[0].split("@")[1].split(","))
+    end = int(layout.split("EditColumn(2)@")[1].split(",")[0])
+    assert 0 < x + w < end < 1000 and 135 < y < y+h < 660
+    private = app.capture("edit-rows", "1000x525+0+135", private=True)
+    app.run("magick" if shutil.which("magick") else "convert", private, "-strip",
+            "-fill", "#323943", "-draw", f"rectangle {x+w},{y-135} {end},{y-135+h}",
+            app.out / "04-edit-manager.png")
     app.key('Escape','Alt_L+Return')
     app.frame('Decode@', kind='layout')
     control('Decode')

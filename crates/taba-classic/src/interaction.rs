@@ -34,6 +34,8 @@ pub enum Target {
     Field(usize),
     Button(Button),
     Item(usize),
+    EditMark(usize),
+    EditColumn(usize),
     Option(usize),
     Popup,
     Cancel,
@@ -818,6 +820,14 @@ impl Ui {
             }
             d.show = d.index("show") == 1;
         }
+        let lang = self.language();
+        if let Some(d) = self.dialogs.last_mut()
+            && d.edit_table().is_some()
+        {
+            d.sync_table(lang);
+            self.dirty = true;
+            return;
+        }
         self.refresh_mapping();
         self.refresh_form();
         self.refresh_space();
@@ -1013,7 +1023,8 @@ impl Ui {
             }
             return Success(());
         }
-        if self.manage_button(b)
+        if self.view_button(b)?
+            || self.manage_button(b)
             || self.transfer_button(b)?
             || self.document_button(b)?
             || self.business(b)?
@@ -1106,6 +1117,7 @@ impl Ui {
                 | Sheet::QueueDetails { .. }
                 | Sheet::Tasks
                 | Sheet::Preview
+                | Sheet::Hashes
                 | Sheet::Details => {
                     self.pop();
                 }
@@ -1318,6 +1330,9 @@ impl Ui {
         }
     }
     fn dialog_key(&mut self, k: &str) {
+        if self.view_key(k) || self.table_key(k) {
+            return;
+        }
         let d = self.dialogs.last_mut().unwrap();
         if k == "escape" {
             self.close_dialog();
@@ -1845,7 +1860,9 @@ impl Ui {
                         self.dirty = true;
                     }
                 } else if scene.modal_content.contains(x, y) {
-                    if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
+                    if d.edit_table().is_some() {
+                        d.table_step(n as isize);
+                    } else if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
                         d.chosen = d
                             .chosen
                             .saturating_add_signed(n as isize)
@@ -2185,8 +2202,16 @@ impl Ui {
                     self.changed()
                 }
             }
+            Target::EditMark(i) => self.table_click(i, true, false),
+            Target::EditColumn(i) => self.sort_table(i),
             Target::Item(i) => {
-                if let Some(d) = self.dialogs.last_mut() {
+                if self
+                    .dialogs
+                    .last()
+                    .is_some_and(|d| d.edit_table().is_some())
+                {
+                    self.table_click(i, mods.ctrl, double);
+                } else if let Some(d) = self.dialogs.last_mut() {
                     d.chosen = i;
                     d.focus = 1;
                     if matches!(d.sheet, Sheet::History) {
@@ -2208,7 +2233,9 @@ impl Ui {
             }
             Target::Page(n) => {
                 if let Some(d) = self.dialogs.last_mut() {
-                    if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
+                    if d.edit_table().is_some() {
+                        d.table_step(n);
+                    } else if matches!(d.sheet, Sheet::Directory { .. }) || d.selectable_records() {
                         d.chosen = d.chosen.saturating_add_signed(n).min(d.scroll_last());
                         d.focus = 1;
                     } else {

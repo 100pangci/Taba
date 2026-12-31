@@ -70,6 +70,33 @@ impl Archive {
         Ok(e)
     }
 
+    /// The caller selects the exact member with `member`. Reading an archive
+    /// or a document shares one private stage and the same byte budget.
+    pub(crate) fn stage_member(
+        &self,
+        member: &Entry,
+        ceiling: Option<u64>,
+        password: Option<&str>,
+        c: &Control,
+    ) -> Result<compound::Backing> {
+        let path = &member.path;
+        let stage = Stage::reading().map_err(|e| e.at(path))?;
+        match ceiling {
+            Some(limit) => stage.reserve_within(member.size, limit),
+            None => stage.reserve(member.size),
+        }
+        .map_err(|e| e.at(path))?;
+        extract::unpack(self, &[member.index], &stage, password, c).map_err(|e| e.at(path))?;
+        let part = stage.path().join(member.index.to_string());
+        let stamp = stamp(&part).map_err(|e| e.at(path))?;
+        stage.measured(stamp.size)?;
+        Ok(compound::Backing {
+            stage: Some(stage),
+            part,
+            stamp,
+        })
+    }
+
     pub fn enter(
         self: &Arc<Self>,
         path: &str,
@@ -86,26 +113,16 @@ impl Archive {
         if is_volume(hint) {
             return Err(Error::msg(Code::Unsupported, "nested.split").at(path));
         }
-        let mut stage = Stage::reading().map_err(|e| e.at(path))?;
-        stage.reserve(member.size).map_err(|e| e.at(path))?;
-        extract::unpack(self, &[member.index], &stage, password, c).map_err(|e| e.at(path))?;
-        let part = stage.path().join(member.index.to_string());
-        let before = stamp(&part).map_err(|e| e.at(path))?;
-        stage.measured(before.size)?;
+        let mut layer = self.stage_member(member, None, password, c)?;
+        let part = &layer.part;
         let mut child = engine::list_parts(vec![part.clone()], hint, password, c, false)
             .map_err(|e| e.at(path))?;
-        if child.stamps.first() != Some(&before) || stage.open_owned(&part, false).is_err() {
+        if child.stamps.first() != Some(&layer.stamp) || layer.open().is_err() {
             return Err(Error::msg(Code::Changed, "compound.changed").at(path));
         }
         if child.backing.is_none() {
-            stage
-                .pin_layer(Some(member.index), &before)
-                .map_err(|e| e.at(path))?;
-            child.backing = Some(Arc::new(compound::Backing {
-                stage: Some(stage),
-                part,
-                stamp: before,
-            }));
+            layer.pin(member)?;
+            child.backing = Some(Arc::new(layer));
         }
         child.directory_id = self.directory_id;
         child.path.clone_from(&self.path);
@@ -135,12 +152,31 @@ pub fn list_chain(
     password: Option<&str>,
     c: &Control,
 ) -> Result<Archive> {
+    list_chain_with_names(path, chain, &[], password, c)
+}
+
+/// The nth override belongs to the archive containing the nth member.
+/// No encoding is inherited by its children.
+pub fn list_chain_with_names(
+    path: &Path,
+    chain: &[String],
+    parent_names: &[String],
+    password: Option<&str>,
+    c: &Control,
+) -> Result<Archive> {
+    if parent_names.len() > chain.len() {
+        return Err(Error::option("zip.invalid_encoding"));
+    }
     if chain.len() >= MAX_LAYERS {
         return Err(Error::msg(Code::Limit, "nested.depth"));
     }
     let mut archive = list(path, password, c)?;
-    for member in chain {
-        archive = Arc::new(archive).enter(member, password, c)?;
+    for (index, member) in chain.iter().enumerate() {
+        let mut parent = Arc::new(archive);
+        if let Some(name) = parent_names.get(index) {
+            parent = parent.zip_names(&name.to_ascii_lowercase(), c)?;
+        }
+        archive = parent.enter(member, password, c)?;
     }
     Ok(archive)
 }
