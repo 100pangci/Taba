@@ -225,10 +225,87 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
     }
     Ok(v["data"].clone())
 }
+// An older worker ignores unknown serde fields. Version only requests and
+// persisted jobs which require features the original worker cannot honor.
+fn extended(plan: &Plan) -> bool {
+    match &plan.op {
+        Operation::Create {
+            format,
+            solid,
+            algorithm,
+            threads,
+            recovery_volumes,
+            sfx,
+            test_after,
+            include,
+            exclude,
+            dictionary,
+            ..
+        } => {
+            !matches!(format, Format::Zip | Format::Seven | Format::Rar)
+                || *solid && *format == Format::Seven
+                || *format == Format::Rar && dictionary.is_some()
+                || *algorithm != Algorithm::Auto
+                || threads.is_some()
+                || recovery_volumes.is_some()
+                || *sfx
+                || *test_after
+                || !include.is_empty()
+                || !exclude.is_empty()
+        }
+        Operation::Extract {
+            smart,
+            encoding,
+            conflict,
+            ..
+        } => smart.is_some() || encoding.is_some() || *conflict == Conflict::Newer,
+        Operation::Test => false,
+    }
+}
+
+fn plan_version(plans: &[Plan]) -> u8 {
+    if plans.iter().any(extended) { 2 } else { 1 }
+}
+
+// Only occupancy and automatically allocated suffixes can change when a
+// client repeats a request after delivery. Keep the source identities, full
+// archive binding, parameters, selection and chosen destination intact.
+fn submission_id(plans: &[Plan]) -> Result<(String, Option<PathBuf>)> {
+    let mut normalized = std::borrow::Cow::Borrowed(plans);
+    let mut occupied = None;
+    for (index, plan) in plans.iter().enumerate() {
+        let Operation::Extract {
+            smart: Some(binding),
+            ..
+        } = &plan.op
+        else {
+            continue;
+        };
+        match binding {
+            SmartBinding::Numbered(_, suggested) => {
+                normalized.to_mut()[index].dest = Some(suggested.clone());
+            }
+            SmartBinding::Occupied(id) => {
+                let target = plan
+                    .dest
+                    .as_ref()
+                    .ok_or_else(|| Error::option("plan.target"))?;
+                occupied = Some(target.clone());
+                if let Operation::Extract { smart, .. } = &mut normalized.to_mut()[index].op {
+                    *smart = Some(SmartBinding::Ready(*id));
+                }
+            }
+            _ => (),
+        }
+    }
+    let data = serde_json::to_vec(normalized.as_ref()).map_err(io::Error::other)?;
+    Ok((sha256_hex(&data), occupied))
+}
+
 pub fn submit(plans: Vec<Plan>, key: Option<String>, password: Option<&str>) -> Result<Value> {
     call(
         Request {
-            version: 1,
+            version: plan_version(&plans),
             action: "submit".into(),
             id: key.unwrap_or(random()?),
             request: String::new(),
@@ -690,7 +767,13 @@ fn reconcile(
 }
 
 fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> Result<Value> {
-    if r.version != 1 {
+    if r.version
+        != if r.action == "submit" {
+            plan_version(&r.plans)
+        } else {
+            1
+        }
+    {
         return Err(Error::option("service.incompatible"));
     }
     if r.action == "list" {
@@ -758,13 +841,17 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
         if r.id.is_empty() || r.id.len() > 128 || r.plans.is_empty() || r.plans.len() > 10000 {
             return Err(Error::option("service.limit"));
         }
-        let fingerprint = sha256_hex(&serde_json::to_vec(&r.plans).map_err(io::Error::other)?);
+        let (fingerprint, occupied) = submission_id(&r.plans)?;
         if let Some(j) = db.values().find(|j| j.key == r.id) {
             if fingerprint != j.fingerprint {
                 return Err(Error::option("service.request"));
             }
             return Ok(j.view());
         }
+        if let Some(target) = occupied {
+            return Err(Error::conflict(target));
+        }
+        let version = plan_version(&r.plans);
         let job_id = random()?;
         let children = r
             .plans
@@ -785,7 +872,7 @@ fn handle(mut r: Request, pass: Option<Secret>, db: &mut Store, dir: &Path) -> R
             })
             .collect();
         let j = Job {
-            version: 1,
+            version,
             job_id: job_id.clone(),
             key: r.id,
             fingerprint,
@@ -935,7 +1022,8 @@ pub fn worker() -> Result<()> {
         };
         if job.job_id.len() != 32
             || !job.job_id.bytes().all(|b| b.is_ascii_hexdigit())
-            || job.version != 1
+            || !matches!(job.version, 1 | 2)
+            || job.version == 1 && job.children.iter().any(|child| extended(&child.plan))
             || entry.file_name() != format!("{}.json", job.job_id).as_str()
         {
             continue;
@@ -1064,4 +1152,43 @@ fn delivery_requires_both_identity_and_content() {
         reconcile(&rows, &files, &inodes, &mut (1024_u64)).confirmed,
         0
     );
+}
+
+#[test]
+fn smart_requests_cannot_run_on_an_older_worker_or_downgrade_to_strict() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sample.zip");
+    fs::write(&source, b"plan identity fixture").unwrap();
+    let extract = ExtractRequest {
+        selection: Selection::all(),
+        dest: dir.path().join("out"),
+        conflict: Conflict::Fail,
+    };
+    let mut plan = Plan::read(source, Some(&extract)).unwrap();
+    let Operation::Extract { smart, .. } = &mut plan.op else {
+        unreachable!()
+    };
+    *smart = Some(SmartBinding::Ready([42; 32]));
+    let request = |version| Request {
+        version,
+        action: "submit".into(),
+        id: "smart".into(),
+        request: String::new(),
+        answer: String::new(),
+        plans: vec![plan.clone()],
+    };
+    let mut db = Store::new();
+    assert!(handle(request(1), None, &mut db, dir.path()).is_err());
+    assert!(db.is_empty());
+    let first = handle(request(2), None, &mut db, dir.path()).unwrap();
+    assert_eq!(
+        first,
+        handle(request(2), None, &mut db, dir.path()).unwrap()
+    );
+    let job = db.values().next().unwrap();
+    assert_eq!(job.version, 2);
+    let on_disk: Value =
+        serde_json::from_slice(&fs::read(dir.path().join(format!("{}.json", job.job_id))).unwrap())
+            .unwrap();
+    assert_eq!(on_disk["version"], 2);
 }

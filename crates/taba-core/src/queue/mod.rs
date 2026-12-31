@@ -84,7 +84,15 @@ impl SelectionIds {
 #[derive(Clone, Serialize, Deserialize)]
 enum SmartBinding {
     Ready([u8; 32]),
+    // A completed request can own the occupied target. The worker only
+    // accepts a matching request ID, never queues the occupied plan.
+    Occupied([u8; 32]),
+    Numbered([u8; 32], PathBuf),
     Unavailable,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -100,19 +108,19 @@ enum Operation {
         recovery_percent: Option<u8>,
         solid: bool,
         cache_dir: Option<PathBuf>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         algorithm: Algorithm,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         threads: Option<u32>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         recovery_volumes: Option<u16>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         sfx: bool,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         test_after: bool,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         include: Vec<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_default")]
         exclude: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rar: Option<PathBuf>,
@@ -284,14 +292,30 @@ impl Plan {
         {
             *encoding = (a.zip_encoding() != "auto").then(|| a.zip_encoding().to_owned());
             if let Some(layout) = layout {
-                if !layout.collisions().is_empty() {
-                    return Err(Error::conflict(layout.target()));
-                }
-                *smart = Some(SmartBinding::Ready(layout.fingerprint()));
+                *smart = Some(if layout.collisions().is_empty() {
+                    SmartBinding::Ready(layout.fingerprint())
+                } else {
+                    SmartBinding::Occupied(layout.fingerprint())
+                });
                 plan.dest = Some(layout.target().to_owned());
             }
         }
         Ok(plan)
+    }
+
+    /// Bind an explicit user adjustment, even when the batch originally
+    /// chose an automatic suffix. A retry must respect this exact path.
+    pub fn set_destination(&mut self, target: Option<PathBuf>) {
+        if self.dest != target
+            && let Operation::Extract {
+                smart: Some(binding),
+                ..
+            } = &mut self.op
+            && let SmartBinding::Numbered(id, _) = binding
+        {
+            *binding = SmartBinding::Ready(*id);
+        }
+        self.dest = target;
     }
 
     fn smart_layout(
@@ -302,8 +326,18 @@ impl Plan {
         binding: &SmartBinding,
         c: &Control,
     ) -> Result<(SmartPlan, ExtractRequest)> {
-        let SmartBinding::Ready(expected) = binding else {
-            return Err(Error::msg(Code::Changed, "extract.smart_stale").at(&a.path));
+        let expected = match binding {
+            SmartBinding::Ready(id) | SmartBinding::Numbered(id, _) => id,
+            SmartBinding::Occupied(_) => {
+                return Err(Error::conflict(
+                    self.dest
+                        .as_ref()
+                        .ok_or_else(|| Error::option("plan.target"))?,
+                ));
+            }
+            SmartBinding::Unavailable => {
+                return Err(Error::msg(Code::Changed, "extract.smart_stale").at(&a.path));
+            }
         };
         let target = self
             .dest
@@ -613,7 +647,7 @@ pub fn batch(
             if layout == "smart" {
                 // Bind each child to its own explicit, unoccupied destination. A
                 // second run must not select a different name behind the preview.
-                let preview = (|| -> Result<SmartPlan> {
+                let preview = (|| -> Result<(SmartPlan, PathBuf)> {
                     if let Some(e) = &plan.diagnostic_info {
                         return Err(e.clone());
                     }
@@ -638,12 +672,12 @@ pub fn batch(
                         candidate.push(format!(" ({next_index})"));
                         next.set_target(PathBuf::from(candidate), c)?;
                     }
-                    Ok(next)
+                    Ok((next, base))
                 })();
                 let digest = match preview {
-                    Ok(next) => {
+                    Ok((next, suggested)) => {
                         plan.dest = Some(next.target().to_owned());
-                        SmartBinding::Ready(next.fingerprint())
+                        SmartBinding::Numbered(next.fingerprint(), suggested)
                     }
                     Err(e) if e.code == Code::Cancelled => return Err(e),
                     Err(e) => {

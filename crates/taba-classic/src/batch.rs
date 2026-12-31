@@ -931,7 +931,7 @@ impl Ui {
             // from the original plan. Only recompute member mappings and conflicts.
             let key = key.clone();
             let mut edited = state.plans.take().unwrap();
-            edited.plans[index].dest.clone_from(&dest);
+            edited.plans[index].set_destination(dest.clone());
             edited.infos[index].dest = dest;
             edited.infos[index].selected = selected;
             for (info, plan) in edited.infos.iter_mut().zip(&edited.plans) {
