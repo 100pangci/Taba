@@ -989,3 +989,29 @@ fn only_a_verified_publication_can_carry_navigation_decoders_to_a_new_version() 
         "auto"
     );
 }
+
+#[test]
+fn cancelled_navigation_stops_before_probing_fresh_and_cached_locations() {
+    let root = setup();
+    let place = Place::disk(root.path().to_path_buf());
+    let known = read_dir(root.path());
+    let cancelled = control();
+    cancelled.cancel();
+    for cached in [Some(known), None] {
+        let error = Catalog::navigate(&place, cached, None, &cancelled)
+            .err()
+            .expect("a cancelled request must not return the listing");
+        assert_eq!(error.code, Code::Cancelled);
+    }
+    let missing = root.path().join("removed");
+    let error = Catalog::read(&missing, None, &cancelled).err().unwrap();
+    assert_eq!(error.code, Code::Cancelled);
+    assert_eq!(
+        Catalog::read(&missing, None, &control())
+            .err()
+            .unwrap()
+            .code,
+        Code::NotFound
+    );
+    assert!(Catalog::navigate(&place, None, None, &control()).is_ok());
+}

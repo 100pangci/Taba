@@ -195,6 +195,27 @@ struct DiskIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DiskRoot(u128);
 impl DiskRoot {
+    #[cfg(unix)]
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self((u128::from(metadata.dev()) << 64) | u128::from(metadata.ino()))
+    }
+
+    // A remote metadata request can outlive the tab that submitted it.
+    // Observe cancellation before issuing another request on the same mount.
+    fn probe(path: &Path, c: &Control) -> Result<Option<Self>> {
+        let metadata = fs::metadata(path);
+        c.check()?;
+        let metadata = metadata.map_err(|e| Error::io(e, path))?;
+        if !metadata.is_dir() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        return Ok(Some(Self::from_metadata(&metadata)));
+        #[cfg(not(unix))]
+        Self::read(path).map(Some)
+    }
+
     fn read(path: &Path) -> Result<Self> {
         // This is the read-only navigation target. Opening a symlink for
         // browsing does not let it bypass the writer's no-follow guards.
@@ -222,10 +243,7 @@ impl DiskRoot {
             }
             #[cfg(unix)]
             {
-                use std::os::unix::fs::MetadataExt;
-                Ok(Self(
-                    (u128::from(metadata.dev()) << 64) | u128::from(metadata.ino()),
-                ))
+                Ok(Self::from_metadata(&metadata))
             }
             #[cfg(not(unix))]
             Err(Error::msg(Code::Unsupported, "paths.platform").at(path))
@@ -263,10 +281,11 @@ pub struct Catalog {
 }
 impl Catalog {
     pub fn read(path: &Path, password: Option<&str>, c: &Control) -> Result<Arc<Self>> {
+        c.check()?;
         // Linux 目录枚举只使用系统原始路径；不经有损字符串重建路径。
         // 写入、归档条目及协议仍分别执行原有的路径检查。
         #[cfg(target_os = "linux")]
-        let path = if path.is_dir() && path.to_str().is_none() {
+        let path = if path.to_str().is_none() {
             std::path::absolute(path).map_err(|e| Error::io(e, path))?
         } else {
             normal(path)?
@@ -277,13 +296,14 @@ impl Catalog {
             source: path.clone(),
             ..Self::default()
         };
-        if path.is_dir() {
-            cat.disk_root = Some(DiskRoot::read(&path)?);
+        if let Some(root) = DiskRoot::probe(&path, c)? {
+            cat.disk_root = Some(root);
             c.begin("stage.dir", None)?;
             if Stage::marked(&path) {
                 cat.private_stage = true;
                 cat.staging_notice = Some(Error::msg(Code::Changed, "nav.notice"));
             }
+            c.check()?;
             for f in fs::read_dir(&path).map_err(|e| Error::io(e, &path))? {
                 c.check()?;
                 let f = f?;
@@ -335,8 +355,13 @@ impl Catalog {
                 }
                 cat.rows.push(r);
             }
+            c.check()?;
             cat.check_disk_root()?;
         } else {
+            #[cfg(target_os = "linux")]
+            if path.to_str().is_none() {
+                return Err(Error::msg(Code::UnsafePath, "paths.unicode").at(&path));
+            }
             return Self::from_archive(Arc::new(list(&path, password, c)?), c);
         }
         cat.finish(c)
@@ -347,6 +372,7 @@ impl Catalog {
         password: Option<&str>,
         c: &Control,
     ) -> Result<Arc<Self>> {
+        c.check()?;
         if place.chain.len() >= MAX_LAYERS {
             return Err(Error::msg(Code::Limit, "nested.depth"));
         }
@@ -375,6 +401,7 @@ impl Catalog {
                 return Self::from_archive(common, c);
             } else if place.chain.is_empty() {
                 cat.check_disk_root()?;
+                c.check()?;
                 return Ok(cat);
             }
         }
@@ -396,6 +423,7 @@ impl Catalog {
         plan: &EncodingPlan,
         c: &Control,
     ) -> Result<Arc<Self>> {
+        c.check()?;
         if place.chain.len() >= MAX_LAYERS {
             return Err(Error::msg(Code::Limit, "nested.depth"));
         }
@@ -416,13 +444,16 @@ impl Catalog {
             if cat.archive.is_some() && cached_plan_applied(cat, plan) {
                 return Self::navigate(place, Some(cat.clone()), password, c);
             }
-            if cat.archive.is_none() && place.chain.is_empty() && place.source.is_dir() {
+            if cat.archive.is_none() && place.chain.is_empty() {
                 cat.check_disk_root()?;
+                c.check()?;
                 return Ok(cat.clone());
             }
         }
         let source = normal(&place.source)?;
-        if source.is_dir() {
+        let directory = source.is_dir();
+        c.check()?;
+        if directory {
             return if place.chain.is_empty() {
                 Self::read(&source, password, c)
             } else {
