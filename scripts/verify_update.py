@@ -2,6 +2,7 @@
 --faults uses strace injection on its own direct child, never a running user process.
 """
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -152,15 +153,18 @@ def exercise():
 
 
 def wait_exchange(process, pinned, base, inode, swapped):
-    import fcntl
+    # Do not briefly lock our input while waiting. Even a shared probe can
+    # win against a nonblocking exclusive writer and abort the transaction.
+    info = os.fstat(pinned.fileno())
+    assert info.st_ino == inode
+    key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{inode}"
     deadline = time.monotonic() + 20
     while True:
         assert process.poll() is None and time.monotonic() < deadline
-        try:
-            fcntl.flock(pinned, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            break
-        fcntl.flock(pinned, fcntl.LOCK_UN)
+        with open('/proc/locks', encoding='ascii') as locks:
+            if any(len(fields) >= 6 and fields[1:4] == ['FLOCK', 'ADVISORY', 'WRITE']
+                   and fields[5] == key for fields in map(str.split, locks)):
+                break
         time.sleep(.006)
     time.sleep(.12)
     assert process.poll() is None, 'the process must still be in its final exchange'
@@ -317,6 +321,12 @@ def faults():
     edit.write_bytes(os.urandom(2**20))
     before = digest(edit)
     args = ['update', base, edit, '--replace']
+    with base.open("rb") as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        run(*args, error={"conflict"})
+        assert base.read_bytes() == original and digest(edit) == before
+        assert not list(root.glob(".taba-*"))
+    print("Shared lock blocks a nonblocking replacement without modifying data")
     # An old kernel can lack the descriptor form. Denied access must
     # never be mistaken for this compatibility case.
     for inject, error in [('ENOSYS', None), ('EINVAL:when=1+2', None),
