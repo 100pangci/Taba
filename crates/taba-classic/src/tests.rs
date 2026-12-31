@@ -2498,7 +2498,6 @@ fn wait_for_batch_review(ui: &mut Ui) {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn scan_and_edit_logical_archive_plans() {
     let temp = sandbox();
@@ -2578,7 +2577,6 @@ fn scan_and_edit_logical_archive_plans() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn batch_budget_reports_each_specific_limit() {
     use crate::batch::{
@@ -2626,7 +2624,6 @@ fn batch_budget_reports_each_specific_limit() {
     assert!(e.message.contains("输出映射"), "{}", e.message);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn batch_safe_order_keeps_ancestor_before_descendant_and_unknown_mapping() {
     use crate::batch::safe_order;
@@ -2651,7 +2648,6 @@ fn batch_safe_order_keeps_ancestor_before_descendant_and_unknown_mapping() {
     assert_eq!(safe_order(&[p("/a/out/sub"), p("/a/out")]), vec![1, 0]);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn batch_dedup_collapses_volumes_of_the_same_group() {
     let info = |source: &str, members: &[&str]| crate::batch::PlanInfo {
@@ -2689,7 +2685,6 @@ fn batch_dedup_collapses_volumes_of_the_same_group() {
     assert!(infos[2].diagnostic.is_none());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn batch_preview_collapses_multi_selected_volumes_of_one_group() {
     let temp = sandbox();
@@ -4304,7 +4299,6 @@ fn desktop_resume_is_cancellable_and_never_opens_a_replaced_last_directory_as_an
     assert_eq!(restored.browser.place().source, last);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn batch_cancel_after_first_delivery_keeps_the_completed_inventory() {
     let root = sandbox();
@@ -4352,7 +4346,6 @@ fn batch_cancel_after_first_delivery_keeps_the_completed_inventory() {
     assert!(result.issues.is_empty());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn batch_issue_can_be_relocalized_without_translating_user_or_backend_text() {
     let source = Path::new("取消/刷新{reason}.zip");

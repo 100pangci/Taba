@@ -441,4 +441,4 @@ python3 -I scripts/verify_packing_ui.py "$exe" "$out" x11
 python3 -I scripts/verify_packing_ui.py "$exe" "$out" wayland
 ```
 
-前两项也可用于 Windows 便携包。后台脚本限 Linux，检查任务号复用、相同目标、加密目录拒绝、换源、冲突和进程退出。X11、Wayland 在私有 KWin 中运行。桌面和终端按成品内容、操作前后清单和设置文件逐项核对。正式使用时先在可恢复的副本上试用同步与删源。
+前两项也可用于 Windows 便携包。Windows 和 Linux 的前台批次都通过 RAR 卷头识别同一组缺卷，只按文件名伪装成分卷的单包会分别列出。后台脚本限 Linux，检查任务号复用、相同目标、加密目录拒绝、换源、冲突和进程退出。X11、Wayland 在私有 KWin 中运行。桌面和终端按成品内容、操作前后清单和设置文件逐项核对。正式使用时先在可恢复的副本上试用同步与删源。

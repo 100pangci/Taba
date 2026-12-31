@@ -324,11 +324,21 @@ fn target_created_after_preview_is_a_collision() {
     assert!(!plan.target().join("content.txt").exists());
 }
 
+fn assert_original_directory_only(parent: &Path) {
+    // Windows may resolve both spellings to the same directory.
+    let entries = fs::read_dir(parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, ["Game"]);
+    assert_eq!(fs::read_dir(parent.join("Game")).unwrap().count(), 1);
+    assert!(!parent.join("game/content.txt").exists());
+    #[cfg(target_os = "linux")]
+    assert!(!parent.join("game").exists());
+}
+
 #[test]
 fn casefolded_disk_collision_is_rechecked_before_directory_creation() {
-    #[cfg(not(target_os = "linux"))]
-    return;
-
     let temp = tempfile::tempdir().unwrap();
     let c = control();
     let archive = make_root_archive(temp.path(), "game.zip", "game", &c);
@@ -345,15 +355,12 @@ fn casefolded_disk_collision_is_rechecked_before_directory_creation() {
             .code,
         Code::Conflict
     );
-    assert!(!parent.join("game").exists());
+    assert_original_directory_only(&parent);
     assert_eq!(fs::read(parent.join("Game/keep.txt")).unwrap(), b"existing");
 }
 
 #[test]
 fn casefolded_existing_target_is_reported_in_preview() {
-    #[cfg(not(target_os = "linux"))]
-    return;
-
     let temp = tempfile::tempdir().unwrap();
     let c = control();
     let archive = make_root_archive(temp.path(), "game.zip", "game", &c);
@@ -373,7 +380,7 @@ fn casefolded_existing_target_is_reported_in_preview() {
             .code,
         Code::Conflict
     );
-    assert!(!parent.join("game").exists());
+    assert_original_directory_only(&parent);
     assert_eq!(fs::read(parent.join("Game/keep.txt")).unwrap(), b"existing");
 }
 

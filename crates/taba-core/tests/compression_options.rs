@@ -232,6 +232,38 @@ fn portable_preset_requires_a_new_password_and_excludes_paths_and_authorizations
 }
 
 #[test]
+fn foreground_batch_deduplicates_only_confirmed_missing_rar_groups() {
+    let (root, _, c) = fixture();
+    let mut paths = Vec::new();
+    for (name, index) in [
+        ("broken.part02.rar", 1),
+        ("broken.part03.rar", 2),
+        ("disguised.part02.rar", 0),
+        ("disguised.part03.rar", 0),
+    ] {
+        let path = root.path().join(name);
+        let mut header = b"Rar!\x1a\x07\x01\x00\0\0\0\0".to_vec();
+        if index == 0 {
+            header.extend_from_slice(&[3, 1, 0, 0]); // single archive
+        } else {
+            header.extend_from_slice(&[4, 1, 0, 3, index]);
+        }
+        std::fs::write(&path, header).unwrap();
+        paths.push(path);
+    }
+    let plans = queue::batch(paths, None, "flat", false, false, Conflict::Skip, &c).unwrap();
+    assert_eq!(plans.len(), 3);
+    assert_eq!(
+        plans[0].diagnostic_info.as_ref().unwrap().code,
+        Code::MissingVolume
+    );
+    for plan in &plans[1..] {
+        assert!(plan.diagnostic_info.is_none());
+        assert_eq!(plan.members, std::slice::from_ref(&plan.source));
+    }
+}
+
+#[test]
 fn smart_batch_keeps_preview_targets_and_never_merges_colliding_archives() {
     use std::fs;
     let (root, src, c) = fixture();

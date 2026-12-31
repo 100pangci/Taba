@@ -634,7 +634,6 @@ fn compress(
     Ok(parts)
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn selected_path() -> Result<PathBuf> {
     Ok(locate(false)?.path)
 }
