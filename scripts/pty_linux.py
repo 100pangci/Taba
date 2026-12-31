@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import pty
 import random
+import runpy
 import re
 import secrets
 import select
@@ -366,7 +367,7 @@ def base_env(root):
     env = {**os.environ, 'HOME': str(root), 'XDG_CONFIG_HOME': str(root / 'cfg'),
            'XDG_STATE_HOME': str(root / 'state'), 'XDG_RUNTIME_DIR': str(root / 'run'),
            'TERM': 'xterm-256color', 'LANG': 'C.UTF-8', 'LC_MESSAGES': 'zh_CN.UTF-8'}
-    for k in ['DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL']:
+    for k in ['DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DBUS_SESSION_BUS_ADDRESS', 'LC_ALL']:
         env.pop(k, None)
     return env
 
@@ -377,7 +378,8 @@ def run_legacy():
     def jobs():
         return json.loads(sp.check_output([exe, 'jobs', 'list', '--json'], env=env, cwd=root))['data']
 
-    with tempfile.TemporaryDirectory(prefix='taba-pty-') as tmp:
+    workspace = runpy.run_path(str(Path(__file__).with_name('verify_smart_worker.py')))['isolated_ui_workspace']
+    with workspace(exe, 'taba-pty-', 'run') as tmp:
         root = Path(tmp)
         env = base_env(root)
         (root / 'run').mkdir()
@@ -507,6 +509,12 @@ def run_legacy():
                 b.close()
             result = json.loads(sp.check_output([exe, 'jobs', 'wait', job, '--timeout', '90', '--json'], env=env, cwd=root))['data']
             assert result['status'] == 'completed' and result['attempt'] == 1
+            observed = row['children'][0]
+            assert observed['stage_id'] == 'stage.rar' and observed['item'] == 'work.rar', (
+                observed['stage_id'], observed['item'])
+            counts['rar_progress'] = observed['item']
+            assert observed['output_bytes'] == after and observed['total'] is None
+            assert observed['remaining'] is None and observed['ratio'] is None
             parts = sorted(cwd.glob('*.part*.rar'))
             assert len(parts) >= 3
             sp.run([exe, 'extract', parts[1], '--password-stdin', '--dest', root / 'out', '--json'],

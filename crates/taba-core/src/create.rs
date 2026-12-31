@@ -432,7 +432,7 @@ pub(crate) fn create_named(
         let parts = if opts.format == Format::Rar {
             #[cfg(any(windows, target_os = "linux"))]
             {
-                rar::encode(tmp, &files, opts, c, expected_rar)?
+                rar::encode(tmp, &files, opts, name, c, expected_rar)?
             }
             #[cfg(not(any(windows, target_os = "linux")))]
             {
