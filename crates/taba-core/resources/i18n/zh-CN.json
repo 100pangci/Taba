@@ -1420,5 +1420,8 @@
   "extract.smart_parent": "智能解压只能在原目标父目录内修改文件夹名。要换位置，请返回上一步。",
   "display.free_space": "目标盘可用 {target}，暂存盘可用 {stage}。",
   "display.no_space_info": "无法读取可用空间，请核对目标和暂存目录。",
-  "form.pattern_hint": "线程数留空使用默认值。可用分号分隔通配符，如 *.inf;*.cat。"
+  "form.pattern_hint": "线程数留空使用默认值。可用分号分隔通配符，如 *.inf;*.cat。",
+  "viewer.limit": "包内查看每项最多暂存 1 GiB。请先提取到有足够空间的磁盘再查看。",
+  "viewer.bad_digest": "请输入 8、32 或 64 位十六进制校验值。",
+  "stage.checksums": "正在计算校验值"
 }

@@ -1420,5 +1420,8 @@
   "extract.smart_parent": "Choose another folder name under the same parent. Go back to change the parent.",
   "display.free_space": "Destination free space {target}, staging free space {stage}.",
   "display.no_space_info": "Cannot read free space. Check the destination and staging folders.",
-  "form.pattern_hint": "Leave threads blank for the default. Separate globs with a semicolon, e.g. *.inf;*.cat."
+  "form.pattern_hint": "Leave threads blank for the default. Separate globs with a semicolon, e.g. *.inf;*.cat.",
+  "viewer.limit": "Viewing an archive member requires at most 1 GiB of scratch space. Extract larger members to disk first.",
+  "viewer.bad_digest": "Enter a checksum of 8, 32 or 64 hexadecimal digits.",
+  "stage.checksums": "Calculating checksums"
 }

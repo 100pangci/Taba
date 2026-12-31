@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+viewer-images = ["taba-core/viewer-images"]
+
 [dependencies]
 taba-core.workspace = true
 notify = "9"
