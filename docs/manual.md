@@ -294,7 +294,7 @@ ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256
 
 ### 同包文档连续写回
 
-对每个解包后的程序运行 `python3 -I scripts/verify_edit_encodings.py "$exe"`。脚本生成不带 UTF-8 标志和 Unicode 路径附加字段的两个 ZIP，分别以 GBK 和 CP932 保存名称，再放进同一外包。每次取出、检查和写回都启动新进程。先后跑 A/B/A 和 B/A/B，再用 ASCII 同名文件重复两种顺序。Python zipfile 独立检查中央目录与本地头的原始名、内容、CRC、注释和未改动文件，并验证同一成员的另一副本只能另存。
+对每个解包后的程序运行 `python3 -I scripts/verify_edit_encodings.py "$exe"`。脚本生成不带 UTF-8 标志和 Unicode 路径附加字段的两个 ZIP，分别以 GBK 和 CP932 保存名称，再放进同一外包。每次取出、检查和写回都启动新进程。先后跑 A/B/A 和 B/A/B，再用 ASCII 同名文件重复两种顺序。同一层的 `left/file.txt` 和 `right/file.txt` 分别测试默认解码和 GBK、CP936 两种写法，确认同名不串项。Python zipfile 独立检查中央目录与本地头的原始名、内容、CRC、注释和未改动文件，并验证同一成员的另一副本只能另存。
 
 执行 `cargo test --locked -p taba-core --test transactions sibling_edits` 验证 ZIP、非固实 7z、两个内包、重启、来源替换和缺少版本记录。Linux 可运行 `python3 -I scripts/verify_edits.py "$exe" --concurrent 2`，用 Vim 保存并通过系统 7z 独立测试和提取。运行 `bash scripts/isolated-kde.sh python -I scripts/verify_sibling_editor.py "$exe" "$lab"` 在私有 Xwayland 同时打开两个 KWrite 窗口，通过 CLI 依次写回 A、B、A。
 

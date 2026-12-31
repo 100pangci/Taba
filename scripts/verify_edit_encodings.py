@@ -43,7 +43,7 @@ def read(data):
         return files
 
 
-def exercise(exe, root, ascii_only, order):
+def exercise(exe, root, ascii_only, order, *, folders=False):
     env = dict(os.environ)
     for key in ('HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'XDG_STATE_HOME',
                 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'TMPDIR', 'TEMP', 'TMP'):
@@ -68,18 +68,28 @@ def exercise(exe, root, ascii_only, order):
     raw = {k: names[k].encode(enc[k]) for k in names}
     members = {k: k.lower() + '.zip' for k in names}
     source = root / 'mix.zip'
-    source.write_bytes(pack({**{members[k]: legacy(raw[k]) for k in names}, 'keep': b'outer'}))
+    if folders:
+        names = {'A': 'left/file.txt', 'B': 'right/file.txt'}
+        raw = {k: name.encode() for k, name in names.items()}
+        enc = dict.fromkeys(names) if order == 'ABA' else {'A': 'gbk', 'B': 'cp936'}
+        source.write_bytes(pack({**{name: b'start' for name in names.values()}, 'keep': b'outer'}))
+    else:
+        source.write_bytes(pack({**{members[k]: legacy(raw[k]) for k in names}, 'keep': b'outer'}))
     expected = dict.fromkeys(names, b'start')
 
     def verify():
         outer = read(source.read_bytes())
+        if folders:
+            assert outer == {**{raw[k]: expected[k] for k in names}, b'keep': b'outer'}
+            return
         assert set(outer) == {b'a.zip', b'b.zip', b'keep'} and outer[b'keep'] == b'outer'
         for k in names:
             assert read(outer[members[k].encode()]) == {raw[k]: expected[k], b'other.txt': b'untouched'}
 
     def checkout(k, codec):
-        ticket = edit('checkout', source, '--inner', members[k], '--entry', names[k],
-                      '--encoding', codec)
+        inner = [] if folders else ['--inner', members[k]]
+        encoding = ['--encoding', codec] if codec else []
+        ticket = edit('checkout', source, *inner, '--entry', names[k], *encoding)
         assert ticket['writable'] and Path(ticket['file']).resolve(strict=True).is_relative_to(root)
         assert Path(ticket['file']).read_bytes() == expected[k]
         return ticket
@@ -133,5 +143,10 @@ if __name__ == '__main__':
                     failed += 1
                 else:
                     print('OK, independent readback and same-member conflict/export')
+    for sequence, view in [('ABA', 'default'), ('BAB', 'gbk/cp936')]:
+        print('Same basename in separate directories', view, sequence, flush=True)
+        with tempfile.TemporaryDirectory(prefix='taba-folders-') as folder:
+            exercise(executable, Path(folder).resolve(), True, sequence, folders=True)
+            print('OK, unmodified sibling name and independent content')
     if failed:
         raise SystemExit(f'{failed} edit sequences failed')
