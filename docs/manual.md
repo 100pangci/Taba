@@ -312,6 +312,8 @@ taba view file.txt --compare 352441c2 --json
 
 `view` 接受明确的文件或成员路径，CLI 调用本身授权本次临时展开。多个 `--inner` 可按顺序重复 `--inner-encoding`，中间用 `auto` 表示沿用探测结果。末层名称仍由 `--encoding` 决定。加密读取按现有规则使用 `--password-stdin`。`--rows` 默认 32，行数与可选的 `--wrap` 宽度均限 1 到 1024。JSON 的 `data.offset`、`data.next` 为起点和下一页字节偏移。`hit` 为空表示没有命中。比对不一致时请检查 `data.matches`，成功完成读取不等于摘要相同。CRC32 与 MD5 仅供核对旧清单，文件来源和提交仍按原有规则核验。
 
+在源码目录运行 `python -I scripts/verify_viewer.py <程序路径>` 可复验内容编码、嵌套路径、校验值与图片元数据。Windows 和 Linux 的脚本均用 UTF-8 输出结果和报错，重定向日志时请按 UTF-8 打开。
+
 ## 编辑副本与恢复
 
 可编辑的成员先单独取到用户私有目录。Linux 使用 XDG_STATE_HOME 下的 taba/edits，未指定时用 ~/.local/state/taba/edits。Windows 使用 LOCALAPPDATA 下的 taba/edits。副本是明文，记录包含源包位置、归档链、索引和校验信息，绝不存口令。最多 64 份，单份取出上限 512 MiB，取出时合计上限 8 GiB。外部编辑器自己写入的备份和后续增长不由 Taba 控制。
