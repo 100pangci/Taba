@@ -1,4 +1,6 @@
 {
+  "manage.move_partial": "The destination was delivered. Source removal did not finish. Check both copies of each retained item and the failure list before retrying. {error}",
+  "manage.in_use": "The source is in use, has changed, or cannot be locked safely. Check the source and any delivered copies.",
   "manage.shared_decoder": "The tabs decode names in this archive layer differently. Use matching ZIP name encodings or copy to disk first.",
   "nav.invalid_pattern": "Invalid search pattern ({error})",
   "nav.pattern_limit": "The search pattern is too long or complex. Simplify the pattern.",
@@ -1336,7 +1338,7 @@
   "task.folder_time": "Folder  {time}",
   "task.file_info": "      {description}",
   "batch.issue": "Failed  {source}  ·  {reason}",
-  "stage.instructions": "Taba · Temporary work area\r\n\r\nCheck that all Taba jobs have stopped. A running job may still need these files.\r\nAfter an interruption, keep the originals and this folder. Test the archive and verify its contents on a copy.\r\nNumbered files may contain partial data. Files starting with original, restore or saved may be originals or backups.\r\nAfter an interrupted exchange, a name starting with updated-0 or new may also hold the previous version. Check the contents before replacing anything.\r\nThe contents may be unencrypted. Do not execute or share them, or add this folder to another archive.\r\nAfter a restart Taba only removes verified, unused browsing copies from its layer cache. Keep transaction backups and edited documents.\r\n",
+  "stage.instructions": "Taba · Temporary work area\r\n\r\nCheck that all Taba jobs have stopped. A running job may still need these files.\r\nAfter an interruption, keep the originals and this folder. Test the archive and verify its contents on a copy.\r\nNumbered files may contain partial data. Files starting with original, restore or saved may be originals or backups. A retired file or folder may be the original from an interrupted move or deletion.\r\nAfter an interrupted exchange, a name starting with updated-0 or new may also hold the previous version. Check the contents before replacing anything.\r\nThe contents may be unencrypted. Do not execute or share them, or add this folder to another archive.\r\nAfter a restart Taba only removes verified, unused browsing copies from its layer cache. Keep transaction backups and edited documents.\r\n",
   "usage.arguments": "Invalid or missing arguments. Run taba {command} --help.",
   "edit.launch_failed": "Opening or editing failed. A private plaintext copy remains. Use Ctrl+E to review, save or discard it. {error}",
   "transfer.interrupted": "Drag cancelled or copy declined. You can also use Ctrl+C and paste.",

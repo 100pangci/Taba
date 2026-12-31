@@ -180,6 +180,10 @@ fn disk_rename_and_multiselect_delete_use_rechecked_snapshots() {
     )
     .unwrap();
     assert_eq!(delete.paths(), ["one", "two"]);
+    assert_eq!(
+        delete.affected().collect::<Vec<_>>(),
+        ["one", "one/nested", "one/nested/data.txt", "two"]
+    );
     let report = delete.commit(false, &Control::default()).unwrap();
     assert_eq!(
         report.completed,
@@ -295,6 +299,8 @@ fn disk_move_refuses_descendants_and_reports_the_independent_source_step() {
     #[cfg(windows)]
     drop(held);
     assert_eq!(error.code, Code::Changed);
+    assert!(error.message.contains("目标已交付"), "{error}");
+    assert!(error.message.contains("两份"), "{error}");
     let partial = error
         .partial
         .expect("the delivered target must be reported");
@@ -455,6 +461,9 @@ fn archive_rename_delete_and_move_use_archive_change_snapshots() {
         &Control::default(),
     )
     .unwrap();
+    let mut affected = delete.affected().collect::<Vec<_>>();
+    affected.sort();
+    assert_eq!(affected, ["dir", "dir/b.txt"]);
     delete.commit(false, &Control::default()).unwrap();
     let listed = list(&path, None, &Control::default()).unwrap();
     assert!(
@@ -610,6 +619,8 @@ fn archive_move_second_step_failure_keeps_target_and_source_archive() {
     fs::set_permissions(root, original_permissions).unwrap();
     #[cfg(windows)]
     drop(held);
+    assert!(error.message.contains("目标已交付"), "{error}");
+    assert!(error.message.contains("两份"), "{error}");
     let partial = error
         .partial
         .expect("the delivered target must be reported");
@@ -1193,4 +1204,42 @@ fn nested_ancestor_routes_copy_move_and_reject_carrier_overlap() {
     )
     .unwrap_err();
     assert_eq!(error.code, Code::UnsafePath);
+}
+
+#[test]
+fn an_editor_holding_the_source_open_cannot_lose_its_next_save() {
+    use std::io::Write;
+    for cut in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("source");
+        let dest = root.join("dest");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&dest).unwrap();
+        let file = source.join("editing.txt");
+        fs::write(&file, b"original").unwrap();
+        let c = Control::default();
+        let from = Location::Disk(source.clone());
+        let selected = vec!["editing.txt".to_owned()];
+        let plan = if cut {
+            Plan::transfer(from, selected, Location::Disk(dest.clone()), true, &c)
+        } else {
+            Plan::delete(from, selected, &c)
+        }
+        .unwrap();
+        let mut editor = File::options().append(true).open(&file).unwrap();
+        let error = plan.commit(false, &c).unwrap_err();
+        editor.write_all(b" next save").unwrap();
+        drop(editor);
+        assert_eq!(fs::read(&file).unwrap(), b"original next save");
+        let partial = error.partial.unwrap();
+        assert_eq!(partial.failed, ["editing.txt"]);
+        if cut {
+            assert_eq!(partial.completed, ["editing.txt"]);
+            assert_eq!(fs::read(dest.join("editing.txt")).unwrap(), b"original");
+        } else {
+            assert!(partial.completed.is_empty());
+        }
+        assert!(stage_directory(&source).is_none());
+    }
 }

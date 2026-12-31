@@ -17,6 +17,7 @@ pub(super) struct DiskItem {
 pub(super) struct DiskSource {
     pub(super) base: PathBuf,
     pub(super) base_id: u128,
+    base_readonly: bool,
     pub(super) roots: Vec<(String, PathBuf)>,
     pub(super) items: Vec<DiskItem>,
     pub(super) total: u64,
@@ -50,6 +51,59 @@ fn disk_root(path: &Path) -> Result<(PathBuf, Stamp)> {
     let _guard = DirGuard::take(&path, false)?;
     let source = stamp(&path)?;
     Ok((path, source))
+}
+
+/// Take the public name out of circulation before unlinking. A replacement
+/// save at the original path can never become the object we remove. A read
+/// lease blocks in-place writes, including an idle writable descriptor.
+#[cfg(target_os = "linux")]
+fn retire_linux(stage: &Stage, item: &DiskItem) -> Result<()> {
+    let source = &item.path;
+    let lease = if item.dir {
+        None
+    } else {
+        Some(
+            FileLease::readers_only(source, &item.stamp)
+                .map_err(|error| Error::msg(error.code, "manage.in_use").at(source))?,
+        )
+    };
+    let retired = stage.path().join("retired");
+    stage.checked_dir()?;
+    if !item.dir && stamp(source)? != item.stamp {
+        return Err(source_changed(source));
+    }
+    if let Err(error) = rename_no_replace(source, &retired, item.stamp.id) {
+        if retired.try_exists().unwrap_or(true) {
+            stage.keep_for_recovery();
+        }
+        return Err(error);
+    }
+    let result = (|| {
+        stage.checked_dir()?;
+        if let Some(lease) = lease {
+            let mut version = stamp(&retired)?;
+            // rename updates ctime, but must not change the actual body.
+            version.changed = item.stamp.changed;
+            if version != item.stamp {
+                return Err(source_changed(source));
+            }
+            lease.check()?;
+            linux::remove(&retired, item.stamp.id, false)?;
+            drop(lease);
+        } else {
+            linux::remove(&retired, item.stamp.id, true)?;
+        }
+        Ok(())
+    })();
+    if result.is_err()
+        && (stage.checked_dir().is_err()
+            || rename_no_replace(&retired, source, item.stamp.id).is_err())
+    {
+        // The old name may now belong to someone else. Leave the private copy
+        // and Stage's recovery notice intact and report the recovery path.
+        stage.keep_for_recovery();
+    }
+    result
 }
 
 impl DiskSource {
@@ -114,6 +168,7 @@ impl DiskSource {
         let source = Self {
             base,
             base_id: base_stamp.id,
+            base_readonly: base_stamp.readonly,
             roots,
             items,
             total,
@@ -216,19 +271,83 @@ impl DiskSource {
         Ok(prepared)
     }
 
-    pub(super) fn root_members(&self, entry: &str) -> &[DiskItem] {
+    pub(super) fn remove_selected(
+        &self,
+        c: &Control,
+        report: &mut Report,
+        record_completed: bool,
+    ) -> Result<()> {
+        // Avoid leaving a selection looking successful if the parent itself
+        // became unwritable between delivery and the removal transaction.
+        let mut started = false;
+        let mut remove = |retire: &dyn Fn(&DiskItem) -> Result<()>| {
+            started = true;
+            for (position, (entry, _)) in self.roots.iter().enumerate() {
+                if let Err(error) = self.delete_root(entry, c, report, record_completed, retire) {
+                    for (remaining, _) in &self.roots[position + 1..] {
+                        report.failed.extend(
+                            self.root_members(remaining)
+                                .iter()
+                                .map(|item| item.rel.clone()),
+                        );
+                    }
+                    return Err(error);
+                }
+            }
+            Ok(())
+        };
+        let result = (|| {
+            let parent = stamp(&self.base)?;
+            if parent.id != self.base_id || parent.readonly != self.base_readonly {
+                return Err(source_changed(&self.base));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                Stage::scratch(&self.base, |stage| {
+                    remove(&|item| retire_linux(stage, item))
+                })
+            }
+            #[cfg(windows)]
+            {
+                remove(&|item| {
+                    let removed = if item.dir {
+                        stage::remove_verified(&item.path, item.stamp.id, true)
+                    } else {
+                        stage::remove_document(&item.path, &item.stamp, false)
+                    };
+                    if !removed {
+                        return Err(Error::msg(Code::Changed, "manage.in_use").at(&item.path));
+                    }
+                    Ok(())
+                })
+            }
+            #[cfg(not(any(target_os = "linux", windows)))]
+            {
+                remove(&|item| Err(Error::msg(Code::Unsupported, "paths.platform").at(&item.path)))
+            }
+        })();
+        if !started && result.is_err() {
+            report
+                .failed
+                .extend(self.items.iter().map(|item| item.rel.clone()));
+        }
+        result
+    }
+
+    fn root_members(&self, entry: &str) -> &[DiskItem] {
         &self.items[self.ranges[entry].clone()]
     }
 
     /// Remove one selected root, recording exactly what was removed and what
     /// remains. Successful member paths go to `completed` only when the caller
     /// has no separate destination-side outcome to report.
-    pub(super) fn delete_root(
+    fn delete_root(
         &self,
         entry: &str,
         c: &Control,
         report: &mut Report,
         record_completed: bool,
+        retire: &dyn Fn(&DiskItem) -> Result<()>,
     ) -> Result<()> {
         let members = self.root_members(entry);
         let mut files = Vec::new();
@@ -248,9 +367,7 @@ impl DiskSource {
                 if stamp(&item.path)? != item.stamp {
                     return Err(source_changed(&item.path));
                 }
-                if !stage::remove_verified(&item.path, item.stamp.id, false) {
-                    return Err(Error::msg(Code::Changed, "update.changed").at(&item.path));
-                }
+                retire(item)?;
                 deleted.insert(item.rel.clone());
             }
             for item in dirs {
@@ -259,9 +376,7 @@ impl DiskSource {
                 if current.id != item.stamp.id || !fs::symlink_metadata(&item.path)?.is_dir() {
                     return Err(source_changed(&item.path));
                 }
-                if !stage::remove_verified(&item.path, item.stamp.id, true) {
-                    return Err(Error::msg(Code::Changed, "update.changed").at(&item.path));
-                }
+                retire(item)?;
                 deleted.insert(item.rel.clone());
             }
             Ok(())
@@ -684,6 +799,25 @@ pub(super) fn disk_rename(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn late_child_refuses_directory_retirement_and_restores_its_original_name() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("selected");
+        fs::create_dir(&path).unwrap();
+        let item = DiskItem {
+            rel: "selected".into(),
+            stamp: stamp(&path).unwrap(),
+            path: path.clone(),
+            dir: true,
+        };
+        fs::write(path.join("new"), b"late").unwrap();
+        Stage::scratch(root.path(), |stage| retire_linux(stage, &item)).unwrap_err();
+        assert_eq!(stamp(&path).unwrap().id, item.stamp.id);
+        assert_eq!(fs::read(path.join("new")).unwrap(), b"late");
+        assert!(stage_directories(root.path()).is_empty());
+    }
 
     #[test]
     fn rename_checks_the_preview_identity_before_moving_a_replacement() {

@@ -72,10 +72,7 @@ enum PlanKind {
         entry: String,
         destination: PathBuf,
     },
-    DiskDelete {
-        source: DiskSource,
-        entries: Vec<String>,
-    },
+    DiskDelete(DiskSource),
     ArchiveRename {
         archive: Arc<Archive>,
         change: Option<ArchiveChange>,
@@ -534,7 +531,21 @@ fn cut_from_refreshed(
         .map_err(|error| archive_cut_failure(error, &source.base, failed_archive_sources(source)))
 }
 
+// Only a verified destination can authorize a source deletion or this message.
+// A publication error may itself carry partial output from the target instead.
+fn delivered_error(mut cause: Error) -> Error {
+    let path = cause.path.take();
+    let partial = cause.partial.take();
+    let mut error = Error::msg(cause.code, "manage.move_partial").caused_by(cause);
+    error.path = path;
+    error.partial = partial;
+    error
+}
+
 fn source_partial(mut error: Error, mut report: Report, failed: Vec<String>) -> Error {
+    if report.has_output() {
+        error = delivered_error(error);
+    }
     if let Some(mut inner) = error.partial.take() {
         report.publications.append(&mut inner.publications);
         report.warnings += inner.warnings;
@@ -573,19 +584,10 @@ fn finish_cut_disk(
             failed_sources(source),
         ));
     }
-    for (position, (entry, _)) in source.roots.iter().enumerate() {
-        if let Err(error) = source.delete_root(entry, c, report, false) {
-            for (remaining, _) in &source.roots[position + 1..] {
-                for item in source.root_members(remaining) {
-                    report.failed.push(item.rel.clone());
-                }
-            }
-            report.renamed.clear();
-            let failed = report.failed.clone();
-            return Err(source_partial(error, std::mem::take(report), failed));
-        }
-    }
-    Ok(())
+    source.remove_selected(c, report, false).map_err(|error| {
+        report.renamed.clear();
+        attach_partial(delivered_error(error), std::mem::take(report))
+    })
 }
 
 fn finish_cut_archive(
@@ -903,17 +905,13 @@ impl Plan {
         match source {
             Location::Disk(base) => {
                 let snapshot = DiskSource::snapshot(&base, &entries, c)?;
-                let entries = snapshot
+                let paths = snapshot
                     .roots
                     .iter()
-                    .map(|v| v.0.clone())
-                    .collect::<Vec<_>>();
-                let paths = normalized_entries(&entries, c)?;
+                    .map(|(name, _)| name.clone())
+                    .collect();
                 Ok(Self {
-                    kind: PlanKind::DiskDelete {
-                        source: snapshot,
-                        entries,
-                    },
+                    kind: PlanKind::DiskDelete(snapshot),
                     paths,
                     conflicts: Vec::new(),
                     mismatch: None,
@@ -944,6 +942,23 @@ impl Plan {
 
     pub fn paths(&self) -> &[String] {
         &self.paths
+    }
+
+    /// The full impact of a plan, including descendants of a selected deletion.
+    /// Preview borrows the validated snapshot instead of expanding the tree again.
+    pub fn affected(&self) -> Box<dyn ExactSizeIterator<Item = &str> + '_> {
+        match &self.kind {
+            PlanKind::DiskDelete(source) => {
+                Box::new(source.items.iter().map(|item| item.rel.as_str()))
+            }
+            PlanKind::ArchiveDelete { change, base, .. } => Box::new(
+                change
+                    .paths()
+                    .iter()
+                    .map(|path| strip_archive_base(path, base).unwrap_or(path)),
+            ),
+            _ => Box::new(self.paths.iter().map(String::as_str)),
+        }
     }
 
     pub fn conflicts(&self) -> &[String] {
@@ -1200,19 +1215,12 @@ impl Plan {
                     ..Default::default()
                 })
             }
-            PlanKind::DiskDelete { source, entries } => {
+            PlanKind::DiskDelete(source) => {
                 source.verify(c)?;
                 c.commit()?;
                 let mut report = Report::default();
-                for (position, entry) in entries.iter().enumerate() {
-                    if let Err(error) = source.delete_root(entry, c, &mut report, true) {
-                        for remaining in &entries[position + 1..] {
-                            for item in source.root_members(remaining) {
-                                report.failed.push(item.rel.clone());
-                            }
-                        }
-                        return Err(attach_partial(error, report));
-                    }
+                if let Err(error) = source.remove_selected(c, &mut report, true) {
+                    return Err(attach_partial(error, report));
                 }
                 Ok(report)
             }

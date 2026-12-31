@@ -344,8 +344,9 @@ impl Action {
                     error
                 })?);
                 let mut details = vec![Message::raw(request.object())];
-                details.push(Message::pair("manage.affected", plan.paths().len()));
-                for path in plan.paths() {
+                let affected = plan.affected();
+                details.push(Message::pair("manage.affected", affected.len()));
+                for path in affected {
                     control.check()?;
                     details.push(Message::raw(safe_text(path)));
                 }
@@ -428,22 +429,24 @@ fn describe(dialog: &mut Dialog, prepared: &Prepared, conflicts_only: bool) {
         Intent::Delete => dialog.message(Message::text("manage.delete_note")),
     }
     let paths = if conflicts_only {
-        prepared.plan.conflicts()
+        Box::new(prepared.plan.conflicts().iter().map(String::as_str))
+            as Box<dyn ExactSizeIterator<Item = &str>>
     } else {
-        prepared.plan.paths()
+        prepared.plan.affected()
     };
+    let count = paths.len();
     dialog.message(Message::pair(
         if conflicts_only {
             "manage.conflicts"
         } else {
             "manage.affected"
         },
-        paths.len(),
+        count,
     ));
-    for path in paths.iter().take(8) {
+    for path in paths.take(8) {
         dialog.message(Message::raw(safe_text(path)));
     }
-    if paths.len() > 8 {
+    if count > 8 {
         dialog.message(Message::text("manage.details_note"));
     }
     if !conflicts_only && !prepared.plan.conflicts().is_empty() {
