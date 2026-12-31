@@ -55,8 +55,7 @@ fn ranges(target: &Path) -> Result<Vec<(u64, bool)>> {
 }
 
 #[cfg(target_os = "linux")]
-fn lock(file: &File, offset: u64, exclusive: bool) -> io::Result<bool> {
-    use std::os::fd::AsRawFd;
+fn region(offset: u64, exclusive: bool) -> libc::flock {
     // SAFETY: all fields are initialized before fcntl reads this flock.
     let mut region: libc::flock = unsafe { std::mem::zeroed() };
     region.l_type = if exclusive {
@@ -67,6 +66,13 @@ fn lock(file: &File, offset: u64, exclusive: bool) -> io::Result<bool> {
     region.l_whence = libc::SEEK_SET as _;
     region.l_start = offset as _;
     region.l_len = 1;
+    region
+}
+
+#[cfg(target_os = "linux")]
+fn lock(file: &File, offset: u64, exclusive: bool) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let region = region(offset, exclusive);
     // OFD locks also conflict across different handles in this process.
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &region) } == 0 {
         return Ok(true);
@@ -137,10 +143,10 @@ pub fn foreground(c: &Control) -> Result<File> {
 // Check again while holding the shared lock to close the first-creation race.
 #[cfg(target_os = "linux")]
 fn before_first_lock(root: &Path) -> Result<Option<File>> {
-    let lock = root.join("taba/targets.lock");
-    if !lock.try_exists()? {
+    let path = root.join("taba/targets.lock");
+    if !path.try_exists()? {
         let file = File::open(root)?;
-        if file.try_lock_shared().is_ok() && !lock.try_exists()? {
+        if lock(&file, FOREGROUND, false)? && !path.try_exists()? {
             return Ok(Some(file));
         }
     }
@@ -177,9 +183,18 @@ impl Power {
             .filter(|dir| dir.ends_with("taba"))
             .and_then(Path::parent)
         {
-            File::open(root)?
-                .try_lock()
-                .map_err(|_| Error::option("service.arm_unsafe"))?;
+            use std::os::fd::AsRawFd;
+            let directory = File::open(root)?;
+            // No new caller can finish before_first_lock now. Query the
+            // reserved byte without interfering with publication's flock.
+            let mut check = region(FOREGROUND, true);
+            // SAFETY: check is a live, initialized flock for the entire call.
+            if unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_OFD_GETLK, &mut check) } < 0 {
+                return Err(Error::io(io::Error::last_os_error(), root));
+            }
+            if check.l_type != libc::F_UNLCK as libc::c_short {
+                return Err(Error::option("service.arm_unsafe"));
+            }
         }
         let guard = Self {
             path: path.to_owned(),
@@ -257,6 +272,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let guard = before_first_lock(dir.path()).unwrap().unwrap();
         assert!(dir.path().read_dir().unwrap().next().is_none());
+        // A portable setup may use the same folder for the archive and XDG
+        // runtime files. Its transaction takes a whole-directory flock.
+        File::open(dir.path()).unwrap().try_lock().unwrap();
         let runtime = dir.path().join("taba");
         fs::create_dir(&runtime).unwrap();
         let lock = runtime.join("targets.lock");

@@ -112,7 +112,7 @@ JSON v1 保持 `schema_version / command / status / data / error`。退出 0 成
 
 ## SSH 和持久化边界
 
-后台由本机同用户的 `taba __worker` 管理，优先 `systemd-run --user`，不可用时另建会话。仅本机 Unix socket，无网络端口。重新登录后需保持相同用户和 XDG 目录。配置 `$XDG_CONFIG_HOME/taba`，记录 `$XDG_STATE_HOME/taba/jobs-v1`，运行目录 `$XDG_RUNTIME_DIR/taba`。默认分别回退到 `~/.config`、`~/.local/state` 下的应用目录和本人私有临时目录。首次只读查看在已有私有 XDG 运行目录上临时加共享锁，结束后不留下文件。写入和任务协调使用应用运行目录中的空文件 `targets.lock`，不要在运行中删除或替换。不要手工编辑活动任务文件。目录包含来源及目标位置，应按私人数据保护。
+后台由本机同用户的 `taba __worker` 管理，优先 `systemd-run --user`，不可用时另建会话。仅本机 Unix socket，无网络端口。重新登录后需保持相同用户和 XDG 目录。配置 `$XDG_CONFIG_HOME/taba`，记录 `$XDG_STATE_HOME/taba/jobs-v1`，运行目录 `$XDG_RUNTIME_DIR/taba`。默认分别回退到 `~/.config`、`~/.local/state` 下的应用目录和本人私有临时目录。首次只读查看在已有私有 XDG 运行目录上临时预留一个字节范围，避免与归档发布所用的整目录锁冲突，结束后不留下文件。写入和任务协调使用应用运行目录中的空文件 `targets.lock`，不要在运行中删除或替换。不要手工编辑活动任务文件。目录包含来源及目标位置，应按私人数据保护。
 
 断开客户端与最后一次注销不同。通过 `systemctl --user is-system-running` 和 `loginctl show-user "$UID" -p Linger` 检查策略。用户管理器退出或会话 cgroup 被回收时不保证继续；如有需要请管理员评估用户服务与 linger。应用不修改这些策略。进程丢失后不续写旧卷，保留暂存，先核查成品，再决定是否按包重试。多文件不是一次原子提交。
 
