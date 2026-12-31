@@ -15,25 +15,26 @@ use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
         ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        ERROR_PIPE_NOT_CONNECTED, GENERIC_ALL, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-        LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_PIPE_NOT_CONNECTED, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
+            GetSecurityInfo, SE_FILE_OBJECT,
         },
         CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
-        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
+        INHERIT_ONLY_ACE, INHERITED_ACE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE,
+        OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, OPEN_EXISTING,
-        PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-        WRITE_OWNER, WriteFile,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_GENERIC_EXECUTE,
+        FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL,
+        ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -50,13 +51,18 @@ use windows_sys::Win32::{
 };
 #[cfg(test)]
 use windows_sys::Win32::{
-    Security::PROTECTED_DACL_SECURITY_INFORMATION, Storage::FileSystem::WRITE_DAC,
+    Security::{
+        Authorization::SetSecurityInfo, PROTECTED_DACL_SECURITY_INFORMATION,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    },
+    Storage::FileSystem::WRITE_DAC,
 };
 
 const MAX_IO: usize = 64 * 1024;
 const IO_TIMEOUT_MS: u32 = 4_000;
 const PIPE_ATTEMPTS: usize = 100;
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 
 struct Handle(HANDLE);
 
@@ -355,16 +361,108 @@ fn validate_jobs_dacl(security: &DirectorySecurity, sid: &Sid) -> io::Result<()>
     let ace = raw_ace.cast::<ACCESS_ALLOWED_ACE>();
     let file_all_access = windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
     let actual_mask = unsafe { (*ace).Mask };
-    let user: windows_sys::Win32::Security::PSID =
-        unsafe { ptr::addr_of!((*ace).SidStart).cast_mut().cast() };
+    let user = ace_sid(raw_ace, header.AceSize as usize)?;
     if (actual_mask != GENERIC_ALL && actual_mask != file_all_access)
-        || user.is_null()
         || unsafe { EqualSid(user, sid.value) } == 0
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "untrusted jobs directory DACL",
         ));
+    }
+    Ok(())
+}
+
+fn ace_sid(raw_ace: *mut std::ffi::c_void, ace_size: usize) -> io::Result<*mut std::ffi::c_void> {
+    let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+    if ace_size < sid_offset + 8 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid taba directory DACL",
+        ));
+    }
+    let sid = unsafe {
+        raw_ace
+            .cast::<u8>()
+            .add(sid_offset)
+            .cast::<std::ffi::c_void>()
+    };
+    let sub_authorities = unsafe { *sid.cast::<u8>().add(1) as usize };
+    let sid_size = 8 + sub_authorities * std::mem::size_of::<u32>();
+    if sub_authorities > 15 || sid_offset + sid_size > ace_size {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid taba directory DACL",
+        ));
+    }
+    Ok(sid)
+}
+
+fn validate_taba_dacl(security: &DirectorySecurity, sid: &Sid) -> io::Result<()> {
+    let Some(dacl) = security.dacl else {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "missing taba directory DACL",
+        ));
+    };
+    let mut info = ACL_SIZE_INFORMATION::default();
+    if unsafe {
+        GetAclInformation(
+            dacl,
+            (&raw mut info).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let known_flags = (OBJECT_INHERIT_ACE
+        | CONTAINER_INHERIT_ACE
+        | NO_PROPAGATE_INHERIT_ACE
+        | INHERIT_ONLY_ACE
+        | INHERITED_ACE) as u8;
+    let read_access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
+    for index in 0..info.AceCount {
+        let mut raw_ace = ptr::null_mut();
+        if unsafe { GetAce(dacl, index, &mut raw_ace) } == 0 || raw_ace.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let header = unsafe { (*raw_ace.cast::<ACCESS_ALLOWED_ACE>()).Header };
+        let ace_size = header.AceSize as usize;
+        if header.AceFlags & !known_flags != 0
+            || ace_size < std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "untrusted taba directory DACL",
+            ));
+        }
+        match header.AceType {
+            ACCESS_DENIED_ACE_TYPE => {
+                ace_sid(raw_ace, ace_size)?;
+            }
+            ACCESS_ALLOWED_ACE_TYPE => {
+                let ace = raw_ace.cast::<ACCESS_ALLOWED_ACE>();
+                let principal = ace_sid(raw_ace, ace_size)?;
+                let text = sid_text(principal)?;
+                let trusted = unsafe { EqualSid(principal, sid.value) } != 0
+                    || matches!(text.as_str(), "S-1-5-18" | "S-1-5-32-544")
+                    || (text == "S-1-3-0" && header.AceFlags & INHERIT_ONLY_ACE as u8 != 0);
+                if !trusted && unsafe { (*ace).Mask } & !read_access != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "untrusted taba directory DACL",
+                    ));
+                }
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "unknown taba directory ACE",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -419,42 +517,18 @@ fn check_directory_handle(file: &File, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ensure_taba_directory(path: &Path, sid: &Sid) -> Result<()> {
-    let created = create_directory(path, ptr::null()).map_err(|e| Error::io(e, path))?;
-    let access = FILE_READ_ATTRIBUTES | READ_CONTROL | if created { WRITE_OWNER } else { 0 };
-    let file = open_directory(path, access).map_err(|e| Error::io(e, path))?;
-    check_directory_handle(&file, path)?;
-    if created {
-        let status = unsafe {
-            SetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                sid.value,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        if status != 0 {
-            return Err(Error::io(io::Error::from_raw_os_error(status as i32), path));
-        }
-    }
-    let security = directory_security(file.as_raw_handle()).map_err(|e| Error::io(e, path))?;
-    if !trusted_owner(security.owner, sid) {
-        return Err(Error::msg(Code::Permission, "service.permissions").at(path));
-    }
-    Ok(())
-}
-
-fn ensure_jobs_directory(path: &Path, sid: &Sid) -> Result<()> {
+fn ensure_private_directory(
+    path: &Path,
+    sid: &Sid,
+    validate_existing: fn(&DirectorySecurity, &Sid) -> io::Result<()>,
+) -> Result<()> {
     let descriptor = SecurityDescriptor::for_jobs_directory(sid).map_err(|e| Error::io(e, path))?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
-    create_directory(path, &attributes).map_err(|e| Error::io(e, path))?;
+    let created = create_directory(path, &attributes).map_err(|e| Error::io(e, path))?;
     let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL)
         .map_err(|e| Error::io(e, path))?;
     check_directory_handle(&file, path)?;
@@ -462,7 +536,12 @@ fn ensure_jobs_directory(path: &Path, sid: &Sid) -> Result<()> {
     if !trusted_owner(security.owner, sid) {
         return Err(Error::msg(Code::Permission, "service.permissions").at(path));
     }
-    validate_jobs_dacl(&security, sid).map_err(|e| Error::io(e, path))?;
+    let validate = if created {
+        validate_jobs_dacl
+    } else {
+        validate_existing
+    };
+    validate(&security, sid).map_err(|e| Error::io(e, path))?;
     Ok(())
 }
 
@@ -482,9 +561,9 @@ pub(super) fn private(dir: PathBuf) -> Result<PathBuf> {
         if !parent_is_taba {
             return Err(Error::msg(Code::Permission, "service.permissions").at(&dir));
         }
-        ensure_jobs_directory(&dir, &sid)?;
+        ensure_private_directory(&dir, &sid, validate_jobs_dacl)?;
     } else if leaf.eq_ignore_ascii_case("taba") {
-        ensure_taba_directory(&dir, &sid)?;
+        ensure_private_directory(&dir, &sid, validate_taba_dacl)?;
     } else {
         return Err(Error::msg(Code::Permission, "service.permissions").at(&dir));
     }
@@ -709,12 +788,15 @@ impl Listener {
         self.pending = None;
     }
 
-    fn reset_pipe(&mut self) {
+    // A disconnected instance is not listening until the next
+    // ConnectNamedPipe. Always install a new listening instance before our
+    // current handle is closed, including if the peer vanished on connect.
+    fn replace_pipe(&mut self) -> Result<Handle> {
         self.cancel_pending();
-        unsafe {
-            DisconnectNamedPipe(self.pipe.0);
-        }
+        let next =
+            create_pipe(&self.name, &self.sid, false).map_err(|e| Error::io(e, "named pipe"))?;
         self.connected = false;
+        Ok(std::mem::replace(&mut self.pipe, next))
     }
 
     pub(super) fn accept(&mut self) -> Result<Option<Stream>> {
@@ -736,7 +818,7 @@ impl Listener {
                     error,
                     ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA | ERROR_BROKEN_PIPE
                 ) {
-                    self.reset_pipe();
+                    drop(self.replace_pipe()?);
                     return Ok(None);
                 } else {
                     return Err(Error::io(
@@ -757,7 +839,7 @@ impl Listener {
                     } == 0
                     {
                         let error = unsafe { GetLastError() };
-                        self.reset_pipe();
+                        drop(self.replace_pipe()?);
                         if matches!(
                             error,
                             ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA | ERROR_BROKEN_PIPE
@@ -773,18 +855,15 @@ impl Listener {
                     self.connected = true;
                 }
                 _ => {
-                    self.reset_pipe();
-                    return Err(Error::io(io::Error::last_os_error(), "named pipe"));
+                    let error = io::Error::last_os_error();
+                    self.cancel_pending();
+                    return Err(Error::io(error, "named pipe"));
                 }
             }
         }
         // Keep the first-instance guard effective for the entire lifetime
         // of the listener. A previous client may still be reading its reply.
-        let next =
-            create_pipe(&self.name, &self.sid, false).map_err(|e| Error::io(e, "named pipe"))?;
-        let pipe = std::mem::replace(&mut self.pipe, next);
-        self.connected = false;
-        self.pending = None;
+        let pipe = self.replace_pipe()?;
         if check_process_sid(pipe.0, false, &self.sid).is_err() {
             unsafe {
                 DisconnectNamedPipe(pipe.0);
@@ -928,15 +1007,20 @@ mod tests {
             .unwrap()
     }
 
-    fn set_test_dacl(path: &Path, sddl: &str) {
+    fn set_test_dacl(path: &Path, sddl: &str, protected: bool) {
         let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
         let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC).unwrap();
         let dacl = descriptor.dacl().unwrap();
+        let protection = if protected {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
         let status = unsafe {
             SetSecurityInfo(
                 file.as_raw_handle(),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                DACL_SECURITY_INFORMATION | protection,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 dacl,
@@ -953,20 +1037,55 @@ mod tests {
         unsafe { slice::from_raw_parts(dacl.cast::<u8>(), (*dacl).AclSize as usize).to_vec() }
     }
 
+    fn owner_snapshot(path: &Path) -> String {
+        let file = open_directory(path, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
+        let security = directory_security(file.as_raw_handle()).unwrap();
+        sid_text(security.owner).unwrap()
+    }
+
     #[test]
     fn private_rejects_relative_paths() {
         assert!(private(PathBuf::from("relative-state")).is_err());
     }
 
     #[test]
-    fn existing_taba_dacl_is_preserved() {
+    fn new_taba_directory_has_atomic_private_acl_and_preserves_it() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("taba");
         private(dir.clone()).unwrap();
-        set_test_dacl(&dir, "D:P(A;;GA;;;WD)");
+        let sid = current_sid().unwrap();
+        let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
+        let security = directory_security(file.as_raw_handle()).unwrap();
+        assert!(unsafe { EqualSid(sid.value, security.owner) != 0 });
+        assert!(security.dacl_protected);
+        validate_taba_dacl(&security, &sid).unwrap();
         let before = dacl_snapshot(&dir);
+        let owner_before = owner_snapshot(&dir);
         assert_eq!(private(dir.clone()).unwrap(), dir);
         assert_eq!(dacl_snapshot(&dir), before);
+        assert_eq!(owner_snapshot(&dir), owner_before);
+    }
+
+    #[test]
+    fn existing_taba_accepts_inherited_default_acl_and_preserves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("taba");
+        let sid = current_sid().unwrap();
+        let sddl = format!(
+            "D:P(D;OICI;GW;;;AN)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})(A;OICI;FRFX;;;WD)(A;OICIIO;FA;;;CO)",
+            sid.text().unwrap()
+        );
+        set_test_dacl(root.path(), &sddl, true);
+        std::fs::create_dir(&dir).unwrap();
+        let before = dacl_snapshot(&dir);
+        let owner_before = owner_snapshot(&dir);
+        let file = open_directory(&dir, FILE_READ_ATTRIBUTES | READ_CONTROL).unwrap();
+        let security = directory_security(file.as_raw_handle()).unwrap();
+        assert!(!security.dacl_protected);
+        validate_taba_dacl(&security, &sid).unwrap();
+        assert_eq!(private(dir.clone()).unwrap(), dir);
+        assert_eq!(dacl_snapshot(&dir), before);
+        assert_eq!(owner_snapshot(&dir), owner_before);
     }
 
     #[test]
@@ -1007,10 +1126,32 @@ mod tests {
         private(parent.clone()).unwrap();
         let dir = parent.join("jobs-v1");
         private(dir.clone()).unwrap();
-        set_test_dacl(&dir, "D:P(A;;GA;;;WD)");
+        set_test_dacl(&dir, "D:P(A;;GA;;;WD)", true);
         let before = dacl_snapshot(&dir);
+        let owner_before = owner_snapshot(&dir);
         assert!(private(dir.clone()).is_err());
         assert_eq!(dacl_snapshot(&dir), before);
+        assert_eq!(owner_snapshot(&dir), owner_before);
+    }
+
+    #[test]
+    fn existing_taba_rejects_inherited_external_write_and_preserves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("taba");
+        private(dir.clone()).unwrap();
+        set_test_dacl(
+            &dir,
+            &format!(
+                "D:(A;;FA;;;{})(A;OICIIO;FA;;;WD)",
+                current_sid().unwrap().text().unwrap()
+            ),
+            false,
+        );
+        let before = dacl_snapshot(&dir);
+        let owner_before = owner_snapshot(&dir);
+        assert!(private(dir.clone()).is_err());
+        assert_eq!(dacl_snapshot(&dir), before);
+        assert_eq!(owner_snapshot(&dir), owner_before);
     }
 
     #[test]
@@ -1046,8 +1187,11 @@ mod tests {
         assert_eq!(&bytes, b"later");
         first.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"first");
-        drop(connect_test(&listener));
-        drop(listener.accept().unwrap());
+        for _ in 0..8 {
+            drop(connect_test(&listener));
+            drop(listener.accept().unwrap());
+            assert!(create_pipe(&listener.name, &listener.sid, true).is_err());
+        }
         let mut next = connect_test(&listener);
         let mut server = listener.accept().unwrap().unwrap();
         next.write_all(b"again").unwrap();

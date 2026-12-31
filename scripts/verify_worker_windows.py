@@ -73,6 +73,55 @@ def wait_for_worker_exit(lock_path, timeout=50):
     raise TimeoutError("worker did not release its state lock")
 
 
+def foreground_competition(root, environment, payload):
+    destination = root / "overlap"
+    destination.mkdir()
+    old = destination / "sample.txt"
+    old.write_bytes(b"keep until explicitly released")
+    original = (root / "sample.zip").read_bytes()
+    args = ("extract", "sample.zip", "--dest", destination.name)
+    identifier = call(root, environment, *args, "--background", "--on-conflict", "ask")["job_id"]
+    foreground = None
+    released = False
+    try:
+        job = wait_for_job(root, environment, identifier, {"conflict", "failed", "completed"})
+        if job["status"] != "conflict":
+            raise RuntimeError("worker never acquired the conflicting destination")
+        foreground = subprocess.Popen(
+            [str(executable), *args, "--on-conflict", "overwrite", "--json"],
+            cwd=root,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        )
+        call(root, environment, "extract", "sample.zip", "--dest", "independent")
+        if (root / "independent/sample.txt").read_bytes() != payload:
+            raise RuntimeError("independent destination was not delivered")
+        try:
+            foreground.wait(timeout=0.6)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            raise RuntimeError("foreground process bypassed the worker reservation")
+        if old.read_bytes() != b"keep until explicitly released":
+            raise RuntimeError("foreground changed the held target")
+        call(root, environment, "jobs", "cancel", identifier)
+        released = True
+        wait_for_job(root, environment, identifier, {"cancelled"})
+        data, _ = foreground.communicate(timeout=30)
+        if foreground.returncode or json.loads(data)["status"] != "ok":
+            raise RuntimeError("foreground failed after cancellation released the target")
+        if old.read_bytes() != payload or (root / "sample.zip").read_bytes() != original:
+            raise RuntimeError("wrong foreground delivery or modified source")
+    finally:
+        if not released:
+            invoke(root, environment, "jobs", "cancel", identifier)
+        if foreground is not None and foreground.poll() is None:
+            foreground.terminate()
+            foreground.communicate(timeout=10)
+
+
 def verify(root, local_app_data):
     environment = dict(
         os.environ,
@@ -163,6 +212,7 @@ def verify(root, local_app_data):
     )
     if retried_job["status"] != "completed":
         raise RuntimeError("retried background test did not complete")
+    foreground_competition(root, environment, sample_bytes)
 
     jobs = call(root, environment, "jobs", "list")
     if not any(item["job_id"] == job_id for item in jobs):
@@ -206,6 +256,7 @@ with tempfile.TemporaryDirectory(prefix="taba-worker-windows-") as temporary:
                 "isolated_state": True,
                 "concurrent_submit": "deduplicated",
                 "concurrent_retry": "deduplicated",
+                "foreground_overlap": "released after worker cancellation",
                 "zip_readback": "passed",
                 "jobs_status_limits": "passed",
                 "worker_exit": "lock released",
