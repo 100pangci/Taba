@@ -9,36 +9,71 @@ type RootIndex = Arc<OnceLock<Option<Roots>>>;
 #[derive(Default)]
 pub(super) struct Scope {
     roots: RootIndex,
-    paths: OnceLock<Box<Paths>>,
+    paths: Arc<OnceLock<Paths>>,
 }
 
 struct Paths {
-    target: Option<PathBuf>,
+    targets: Vec<PathBuf>,
     sources: Vec<PathBuf>,
 }
 
+impl Paths {
+    fn new(plan: &Plan, names: impl Fn(&Path) -> Vec<PathBuf>) -> Self {
+        Self {
+            targets: target(plan).map(&names).unwrap_or_default(),
+            sources: std::iter::once(&plan.source)
+                .chain(plan.members.iter().filter(|p| *p != &plan.source))
+                .flat_map(|p| names(p))
+                .collect(),
+        }
+    }
+}
+
 impl Item {
-    // Plans are immutable for the lifetime of one item, including a retry.
-    // Compute the folded forms once, off the filesystem, not on every poll.
     fn paths(&self) -> &Paths {
-        self.scope.paths.get_or_init(|| {
-            let plan = &self.plan;
-            Box::new(Paths {
-                target: target(plan).map(reservation::path_key),
-                sources: std::iter::once(&plan.source)
-                    .chain(plan.members.iter().filter(|p| *p != &plan.source))
-                    .map(|p| reservation::path_key(p))
-                    .collect(),
-            })
-        })
+        // Windows resolves long names off the service loop before dispatch.
+        // Restored, inactive items may have only their lexical spelling.
+        self.scope
+            .paths
+            .get_or_init(|| Paths::new(&self.plan, |p| vec![reservation::path_key(p)]))
     }
 }
 
 #[derive(Default)]
 pub(super) struct Index {
+    #[cfg(windows)]
+    resolving: Option<JoinHandle<()>>,
     pending: Option<(RootIndex, Control, JoinHandle<()>)>,
 }
 impl Index {
+    #[cfg(windows)]
+    fn ready(&mut self, item: &Item) -> bool {
+        if item.scope.paths.get().is_some() {
+            return true;
+        }
+        // One bound on native lookups even if the user submits 10,000
+        // requests. Cancellation or a closed job drops the receiving scope.
+        if self.resolving.as_ref().is_some_and(|t| !t.is_finished()) {
+            return false;
+        }
+        if let Some(done) = self.resolving.take() {
+            let _ = done.join();
+        }
+        let paths = Arc::downgrade(&item.scope.paths);
+        let plan = item.plan.clone();
+        self.resolving = Some(thread::spawn(move || {
+            let resolved = Paths::new(&plan, |p| {
+                if paths.strong_count() == 0 {
+                    return Vec::new();
+                }
+                reservation::spellings(p)
+            });
+            if let Some(slot) = paths.upgrade() {
+                let _ = slot.set(resolved);
+            }
+        }));
+        false
+    }
     fn poll(&mut self) {
         if let Some((scope, control, handle)) = &self.pending {
             if handle.is_finished() {
@@ -124,20 +159,17 @@ fn intersects(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-fn touches_input(target: Option<&Path>, other: &Paths) -> bool {
-    target.is_some_and(|a| other.sources.iter().any(|b| intersects(a, b)))
+fn overlap(a: &[PathBuf], b: &[PathBuf]) -> bool {
+    a.iter().any(|p| b.iter().any(|q| intersects(p, q)))
 }
 
 fn blocked(candidate: &Item, owner: &Item, sibling: bool, index: &mut Index) -> bool {
-    let a = candidate.paths().target.as_deref();
-    let b = owner.paths().target.as_deref();
-    if touches_input(a, owner.paths()) || touches_input(b, candidate.paths()) {
+    let a = candidate.paths();
+    let b = owner.paths();
+    if overlap(&a.targets, &b.sources) || overlap(&b.targets, &a.sources) {
         return true;
     }
-    let (Some(a), Some(b)) = (a, b) else {
-        return false;
-    };
-    if !intersects(a, b) {
+    if !overlap(&a.targets, &b.targets) {
         return false;
     }
     // Permit independent entries of one strict batch to make progress during
@@ -195,16 +227,22 @@ impl Store {
             }
             for idx in 0..self.jobs[&id].children.len() {
                 let candidate = &self.jobs[&id].children[idx];
-                if candidate.status != "queued"
-                    || active.iter().any(|(owner, n)| {
-                        blocked(
-                            candidate,
-                            &self.jobs[owner].children[*n],
-                            *owner == id,
-                            &mut self.index,
-                        )
-                    })
-                {
+                if candidate.status != "queued" {
+                    continue;
+                }
+                #[cfg(windows)]
+                if !self.index.ready(candidate) {
+                    // Do not let a later entry in this ordered batch overtake it.
+                    break;
+                }
+                if active.iter().any(|(owner, n)| {
+                    blocked(
+                        candidate,
+                        &self.jobs[owner].children[*n],
+                        *owner == id,
+                        &mut self.index,
+                    )
+                }) {
                     continue;
                 }
                 let job = self.jobs.get_mut(&id).unwrap();

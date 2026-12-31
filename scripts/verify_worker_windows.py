@@ -103,13 +103,33 @@ def foreground_competition(root, environment, payload):
         job = wait_for_job(root, environment, identifier, {"conflict", "failed", "completed"})
         if job["status"] != "conflict":
             raise RuntimeError("worker never acquired the conflicting destination")
-        extended = "\\\\?\\" + str(destination.resolve())
-        alias = call(root, environment, "extract", "sample.zip", "--dest", extended,
-                     "--background", "--on-conflict", "overwrite")["job_id"]
-        try:
-            if call(root, environment, "jobs", "show", alias)["status"] != "queued":
-                raise RuntimeError("extended destination bypassed the regular path reservation")
-        finally:
+        ordinary = Path(job["children"][0]["dest"])
+        resolved = destination.resolve(strict=True)
+        assert ordinary.samefile(resolved) and resolved.is_absolute()
+        print(json.dumps({
+            "same_directory": True,
+            "expanded_names_differ": ordinary != resolved,
+            "contains_short_form": "~" in str(ordinary),
+        }), flush=True)
+        for spelling in (ordinary, resolved):
+            extended = "\\\\?\\" + str(spelling).removeprefix("\\\\?\\")
+            alias = call(root, environment, "extract", "sample.zip", "--dest", extended,
+                         "--background", "--on-conflict", "overwrite")["job_id"]
+            try:
+                independent = root / ("test-" + alias)
+                another = call(root, environment, "extract", "sample.zip", "--dest",
+                               independent, "--background")["job_id"]
+                wait_for_job(root, environment, another, {"completed"})
+                if (independent / "sample.txt").read_bytes() != payload:
+                    raise RuntimeError("unrelated archive delivery failed")
+                rival = call(root, environment, "jobs", "show", alias)
+                status = rival["status"]
+                if status != "queued" or old.read_bytes() != b"keep until explicitly released":
+                    raise RuntimeError(f"equivalent target escaped queue: {status}, "
+                                       f"original preserved={old.read_bytes() == b'keep until explicitly released'}")
+            except BaseException:
+                invoke(root, environment, "jobs", "cancel", alias)
+                raise
             call(root, environment, "jobs", "cancel", alias)
             wait_for_job(root, environment, alias, {"cancelled"})
         foreground = subprocess.Popen(

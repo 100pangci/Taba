@@ -56,18 +56,89 @@ pub(super) fn path_key(target: &Path) -> PathBuf {
     PathBuf::from(folded)
 }
 
-fn ranges(target: &Path) -> Result<Vec<(u64, bool)>> {
-    let clean = path_key(&normal(target)?);
-    let mut keys = Vec::new();
-    for (n, part) in clean.ancestors().enumerate() {
-        // Treat case variants as one family on either platform. A hash
-        // collision only serializes unrelated writers.
-        let hash = Sha256::digest(part.as_os_str().as_encoded_bytes());
-        let offset = u64::from_le_bytes(hash[..8].try_into().unwrap()) & ((1u64 << 62) - 1);
-        keys.push((offset, n == 0));
+#[cfg(any(windows, test))]
+fn spellings_with(target: &Path, expand: impl Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let mut keys = vec![path_key(target)];
+    // A new output often does not exist yet. Keep its entire missing tail
+    // when looking up the longest existing prefix. A failed lookup never
+    // drops the ordinary spelling or authorizes a different destination.
+    for parent in target.ancestors() {
+        if let Some(expanded) = expand(parent) {
+            let tail = target.strip_prefix(parent).expect("ancestor");
+            let other = path_key(&expanded.join(tail));
+            if other != keys[0] {
+                keys.push(other);
+            }
+            break;
+        }
     }
-    keys.reverse();
-    Ok(keys)
+    keys
+}
+
+#[cfg(windows)]
+fn long_path(path: &Path) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    // Verbatim paths can suppress short-name expansion. Query using a
+    // regular spelling, keeping the extended one for long absolute paths.
+    let raw = path.to_str()?;
+    let plain = match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            std::path::Prefix::VerbatimUNC(..) => format!(r"\\{}", raw.get(8..)?),
+            std::path::Prefix::VerbatimDisk(_) => raw.get(4..)?.to_owned(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::UNC(..) => raw.to_owned(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut input: Vec<_> = plain.encode_utf16().chain([0]).collect();
+    if input.len() > 260 {
+        input = crate::paths::win_path(path);
+    }
+    let mut out = vec![0u16; input.len().max(512)];
+    for _ in 0..2 {
+        // SAFETY: input is terminated and the capacity passed to the OS
+        // is exactly the initialized length of the separate output buffer.
+        let n = unsafe { GetLongPathNameW(input.as_ptr(), out.as_mut_ptr(), out.len() as u32) }
+            as usize;
+        if n == 0 || n > 32768 {
+            break;
+        }
+        if n < out.len() {
+            return Some(OsString::from_wide(&out[..n]).into());
+        }
+        out.resize(n, 0);
+    }
+    None
+}
+
+pub(super) fn spellings(target: &Path) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        spellings_with(target, long_path)
+    }
+    #[cfg(not(windows))]
+    {
+        vec![path_key(target)]
+    }
+}
+
+fn combined_ranges(spellings: &[PathBuf]) -> Vec<(u64, bool)> {
+    // LockFileEx cannot reacquire a range already held by this handle.
+    // Merge common parent ranges, keeping exclusive access on any leaf.
+    let mut keys = std::collections::BTreeMap::new();
+    for clean in spellings {
+        for (n, part) in clean.ancestors().enumerate() {
+            let hash = Sha256::digest(part.as_os_str().as_encoded_bytes());
+            let offset = u64::from_le_bytes(hash[..8].try_into().unwrap()) & ((1u64 << 62) - 1);
+            *keys.entry(offset).or_insert(false) |= n == 0;
+        }
+    }
+    keys.into_iter().collect()
+}
+
+fn ranges(target: &Path) -> Result<Vec<(u64, bool)>> {
+    Ok(combined_ranges(&spellings(&normal(target)?)))
 }
 
 #[cfg(target_os = "linux")]
@@ -290,10 +361,45 @@ mod tests {
             (r"\\server\share\out", r"\\?\UNC\server\share\out"),
         ] {
             assert_eq!(
-                ranges(Path::new(ordinary)).unwrap(),
-                ranges(Path::new(extended)).unwrap()
+                combined_ranges(&[path_key(&normal(Path::new(ordinary)).unwrap())]),
+                combined_ranges(&[path_key(&normal(Path::new(extended)).unwrap())])
             );
         }
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("New output").join("file.zip");
+        let extended = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("New output")
+            .join("file.zip");
+        let a = ranges(&plain).unwrap();
+        let b = ranges(&extended).unwrap();
+        assert!(a.iter().any(|entry| entry.1 && b.contains(entry)));
+        assert!(spellings(&plain).contains(&path_key(&extended)));
+    }
+
+    #[test]
+    fn short_parent_and_missing_child_share_the_long_parent_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("Long parent");
+        fs::create_dir(&long).unwrap();
+        let short = dir.path().join("LONGPA~1");
+        let proposed = short.join("new").join("file.zip");
+        let keys = spellings_with(&proposed, |p| (p == short).then(|| long.clone()));
+        assert_eq!(keys[0], path_key(&proposed));
+        assert_eq!(keys[1], path_key(&long.join("new").join("file.zip")));
+        let scopes = combined_ranges(&keys);
+        let owner = combined_ranges(&[path_key(&long)]);
+        assert!(
+            owner
+                .iter()
+                .any(|(id, write)| *write && scopes.contains(&(*id, false)))
+        );
+        let unique = scopes.iter().map(|r| r.0).collect::<HashSet<_>>();
+        assert_eq!(unique.len(), scopes.len());
+        assert_eq!(scopes.iter().filter(|r| r.1).count(), 2);
+        assert_eq!(spellings_with(&proposed, |_| None), [path_key(&proposed)]);
     }
 
     #[cfg(target_os = "linux")]
