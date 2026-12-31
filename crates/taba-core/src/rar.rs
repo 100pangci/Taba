@@ -166,9 +166,24 @@ pub(crate) fn check_names(out: &Path, c: &Control) -> Result<()> {
         let name = name.to_lowercase();
         if let Some(tail) = name.strip_prefix(&stem)
             && (tail == ".rar"
+                || tail == ".rev"
+                || tail == ".sfx"
+                || tail == ".exe"
                 || tail
                     .strip_prefix(".part")
                     .and_then(|s| s.strip_suffix(".rar"))
+                    .is_some_and(numeric)
+                || tail
+                    .strip_prefix(".part")
+                    .and_then(|s| s.strip_suffix(".rev"))
+                    .is_some_and(numeric)
+                || tail
+                    .strip_prefix(".part")
+                    .and_then(|s| s.strip_suffix(".sfx"))
+                    .is_some_and(numeric)
+                || tail
+                    .strip_prefix(".part")
+                    .and_then(|s| s.strip_suffix(".exe"))
                     .is_some_and(numeric)
                 || tail
                     .strip_prefix(".r")
@@ -181,10 +196,26 @@ pub(crate) fn check_names(out: &Path, c: &Control) -> Result<()> {
 }
 
 fn number(name: &str) -> Option<u32> {
-    if name == "taba.rar" {
+    if matches!(name, "taba.rar" | "taba.sfx" | "taba.exe") {
         return Some(0);
     }
-    let digits = name.strip_prefix("taba.part")?.strip_suffix(".rar")?;
+    let digits = name.strip_prefix("taba.part")?;
+    let digits = digits
+        .strip_suffix(".rar")
+        .or_else(|| digits.strip_suffix(".sfx"))
+        .or_else(|| digits.strip_suffix(".exe"))?;
+    if digits.bytes().all(|b| b.is_ascii_digit()) {
+        digits.parse().ok().filter(|v| *v > 0)
+    } else {
+        None
+    }
+}
+
+fn recovery_number(name: &str) -> Option<u32> {
+    if name == "taba.rev" {
+        return Some(0);
+    }
+    let digits = name.strip_prefix("taba.part")?.strip_suffix(".rev")?;
     if digits.bytes().all(|b| b.is_ascii_digit()) {
         digits.parse().ok().filter(|v| *v > 0)
     } else {
@@ -197,6 +228,36 @@ fn members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
     for entry in fs::read_dir(stage_dir(stage)?)? {
         let e = entry?;
         if let Some(n) = e.file_name().to_str().and_then(number) {
+            let m = match e.metadata() {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !m.is_file() || reparse(&m) {
+                return Err(Error::msg(Code::UnsafePath, "rar.regular"));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if m.nlink() != 1 {
+                    return Err(Error::msg(Code::UnsafePath, "rar.regular"));
+                }
+            }
+            parts.push((n, stage.path().join(e.file_name()), m.len()));
+            if parts.len() > 4096 {
+                return Err(Error::msg(Code::Limit, "rar.limit"));
+            }
+        }
+    }
+    parts.sort_by_key(|p| p.0);
+    Ok(parts)
+}
+
+fn recovery_members(stage: &Stage) -> Result<Vec<(u32, PathBuf, u64)>> {
+    let mut parts = Vec::new();
+    for entry in fs::read_dir(stage_dir(stage)?)? {
+        let e = entry?;
+        if let Some(n) = e.file_name().to_str().and_then(recovery_number) {
             let m = match e.metadata() {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -422,6 +483,13 @@ fn compress(
         (opts.solid, f.solid, "rar.solid"),
         (opts.volume.is_some(), f.volumes, "hint.split"),
         (opts.recovery_percent.is_some(), f.recovery, "rar.recovery"),
+        (
+            opts.recovery_volumes.is_some(),
+            f.recovery_volumes,
+            "rar.recovery_volumes",
+        ),
+        (opts.dictionary.is_some(), f.dictionary, "rar.dictionary"),
+        (opts.threads.is_some(), f.threads, "rar.threads"),
         (opts.encrypt_names, f.headers, "rar.names"),
         (opts.password.is_some(), f.password, "hint.encrypt"),
     ] {
@@ -429,11 +497,32 @@ fn compress(
             return Err(Error::msg(Code::Unsupported, "rar.missing_option").label("option", label));
         }
     }
+    if opts.sfx && !f.sfx {
+        return Err(Error::msg(
+            Code::Unsupported,
+            f.sfx_reason.unwrap_or("rar.sfx_probe"),
+        ));
+    }
+    if opts.dictionary.is_some_and(|value| {
+        !(128 * 1024..=128 * 1024 * 1024).contains(&value) || !value.is_power_of_two()
+    }) {
+        return Err(Error::option("model.power"));
+    }
     let inputs = inputs::Tree::build(tmp, files, c)?;
     let roots = Roots::in_inputs(tmp, &inputs)?;
-    let output = roots.stage().join("taba.rar");
+    #[cfg(windows)]
+    let output = roots
+        .stage()
+        .join(if opts.sfx { "taba.exe" } else { "taba.rar" });
+    #[cfg(not(windows))]
+    let output = roots
+        .stage()
+        .join(if opts.sfx { "taba.sfx" } else { "taba.rar" });
     let mut cmd = engine.command("a", &roots);
-    cmd.args(["-r", "-ol-", "-idq", "-o-", "-mt4"]);
+    cmd.args(["-r", "-ol-", "-idq", "-o-"]);
+    if f.threads {
+        cmd.arg(format!("-mt{}", opts.threads.unwrap_or(4)));
+    }
     cmd.arg(match opts.level {
         Level::Store => "-m0",
         Level::Fastest => "-m1",
@@ -448,8 +537,22 @@ fn compress(
     if let Some(v) = opts.volume {
         cmd.arg(format!("-v{v}b"));
     }
+    if let Some(v) = opts.recovery_volumes {
+        cmd.arg(format!("-rv{v}"));
+    }
     if let Some(p) = opts.recovery_percent {
         cmd.arg(format!("-rr{p}p"));
+    }
+    if let Some(v) = opts.dictionary {
+        let size = if v % (1024 * 1024) == 0 {
+            format!("{}m", v / (1024 * 1024))
+        } else {
+            format!("{}k", v / 1024)
+        };
+        cmd.arg(format!("-md{size}"));
+    }
+    if opts.sfx {
+        cmd.arg("-sfx");
     }
     if opts.password.is_some() {
         cmd.arg(if opts.encrypt_names { "-hp" } else { "-p" });
@@ -460,7 +563,8 @@ fn compress(
     let result = engine.run(cmd, opts.password.as_ref(), tmp, c, true);
     drop(inputs);
     let entries = members(tmp)?;
-    for (_, part, _) in &entries {
+    let recovery = recovery_members(tmp)?;
+    for (_, part, _) in entries.iter().chain(&recovery) {
         let id = stamp(part)?.id;
         tmp.record(part, id)?;
         tmp.open_owned(part, false)?.sync_all()?;
@@ -471,7 +575,7 @@ fn compress(
     for (i, (n, p, bytes)) in entries.iter().enumerate() {
         let invalid = if let Some(limit) = opts.volume {
             (*n != i as u32 + 1 && !(entries.len() == 1 && *n == 0))
-                || *bytes > limit
+                || (*bytes > limit && !(opts.sfx && i == 0))
                 || (i + 1 < entries.len() && *bytes != limit)
         } else {
             *n != 0 || entries.len() != 1
@@ -480,6 +584,21 @@ fn compress(
             return Err(Error::msg(Code::Corrupt, "rar.volumes"));
         }
         parts.push(p.clone());
+    }
+    if let Some(wanted) = opts.recovery_volumes {
+        if wanted as usize > parts.len().saturating_mul(10) {
+            return Err(Error::option("model.rev"));
+        }
+        if recovery.len() != usize::from(wanted)
+            || recovery
+                .iter()
+                .enumerate()
+                .any(|(i, (n, _, size))| *n != i as u32 + 1 || *size == 0)
+        {
+            return Err(Error::msg(Code::Corrupt, "rar.recovery_volumes"));
+        }
+    } else if !recovery.is_empty() {
+        return Err(Error::msg(Code::Corrupt, "rar.recovery_volumes"));
     }
     let first = parts
         .first()
@@ -511,6 +630,7 @@ fn compress(
             }
         }
     }
+    parts.extend(recovery.into_iter().map(|(_, path, _)| path));
     Ok(parts)
 }
 

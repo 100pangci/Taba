@@ -10,7 +10,7 @@ const BACKEND_FILE: &str = "engine/7z.dll";
 #[cfg(not(windows))]
 const BACKEND_FILE: &str = "engine/7z.so";
 
-const PROBE_OK: u32 = 1 << 31;
+const PROBE_OK: u64 = 1 << 63;
 const HANDLERS: [u8; Format::ALL.len()] = {
     let mut ids = [0; Format::ALL.len()];
     let mut i = 0;
@@ -27,9 +27,9 @@ mod probe {
     use super::HANDLERS;
     use std::path::Path;
     #[cfg(target_os = "linux")]
-    pub fn bits(path: &Path) -> u32 {
+    pub fn bits(path: &Path) -> u64 {
         unsafe extern "C" {
-            fn taba_probe(path: *const std::ffi::c_char, ids: *const u8, len: u32) -> u32;
+            fn taba_probe(path: *const std::ffi::c_char, ids: *const u8, len: u32) -> u64;
         }
         let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
             return 0;
@@ -37,15 +37,15 @@ mod probe {
         unsafe { taba_probe(text.as_ptr(), HANDLERS.as_ptr(), HANDLERS.len() as u32) }
     }
     #[cfg(windows)]
-    pub fn bits(path: &Path) -> u32 {
+    pub fn bits(path: &Path) -> u64 {
         unsafe extern "C" {
-            fn taba_probe(path: *const u16, ids: *const u8, len: u32) -> u32;
+            fn taba_probe(path: *const u16, ids: *const u8, len: u32) -> u64;
         }
         let wide = crate::paths::win_path(path);
         unsafe { taba_probe(wide.as_ptr(), HANDLERS.as_ptr(), HANDLERS.len() as u32) }
     }
     #[cfg(not(any(target_os = "linux", windows)))]
-    pub fn bits(_path: &Path) -> u32 {
+    pub fn bits(_path: &Path) -> u64 {
         0
     }
 }
@@ -82,6 +82,7 @@ pub struct EngineSupport {
     pub installed: bool,
     pub read: FormatSupport,
     pub create: FormatSupport,
+    pub update: FormatSupport,
 }
 impl EngineSupport {
     pub fn can_read(&self, format: Format) -> bool {
@@ -89,6 +90,9 @@ impl EngineSupport {
     }
     pub fn can_create(&self, format: Format) -> bool {
         self.installed && self.create.of(format)
+    }
+    pub fn can_update(&self, format: Format) -> bool {
+        self.installed && self.update.of(format)
     }
 }
 static SUPPORT: std::sync::OnceLock<EngineSupport> = std::sync::OnceLock::new();
@@ -98,18 +102,20 @@ pub fn engine_support() -> &'static EngineSupport {
     SUPPORT.get_or_init(|| {
         let path = backend_path();
         let bits = probe::bits(&path);
-        let support = |mask: u32| FormatSupport {
-            zip: mask & 1 != 0,
-            seven: mask & 2 != 0,
-            rar: mask & 4 != 0,
-            rar5: mask & 8 != 0,
-            mask,
+        let mask = (1u64 << HANDLERS.len()) - 1;
+        let support = |bits: u64| FormatSupport {
+            zip: bits & 1 != 0,
+            seven: bits & 2 != 0,
+            rar: bits & 4 != 0,
+            rar5: bits & 8 != 0,
+            mask: bits as u32,
         };
         EngineSupport {
             path,
             installed: bits & PROBE_OK != 0,
-            read: support(bits & ((1 << HANDLERS.len()) - 1)),
-            create: support((bits >> 28) & 3),
+            read: support(bits & mask),
+            update: support((bits >> HANDLERS.len()) & mask),
+            create: support((bits >> (HANDLERS.len() * 2)) & mask),
         }
     })
 }
@@ -118,12 +124,14 @@ pub fn engine_support() -> &'static EngineSupport {
 pub fn seven_probe() -> serde_json::Value {
     let support = engine_support();
     let mut read = serde_json::Map::new();
+    let mut update = serde_json::Map::new();
     let mut create = serde_json::Map::new();
     for f in Format::ALL {
         read.insert(f.tag().into(), support.can_read(f).into());
+        update.insert(f.tag().into(), support.can_update(f).into());
         create.insert(f.tag().into(), support.can_create(f).into());
     }
-    serde_json::json!({"path":support.path,"installed":support.installed,"read":read,"create":create})
+    serde_json::json!({"path":support.path,"installed":support.installed,"read":read,"update":update,"create":create})
 }
 
 pub fn backend_path() -> PathBuf {
@@ -225,10 +233,13 @@ impl Run<'_> {
         }
         // The engine file can be replaced by the user. A writer the engine
         // does not have must not start compressing.
-        if matches!(self.mode, Mode::Create | Mode::Update)
-            && matches!(self.format, Format::Zip | Format::Seven)
-            && !engine_support().can_create(self.format)
-        {
+        let support = engine_support();
+        let unavailable = match self.mode {
+            Mode::Create => !support.can_create(self.format),
+            Mode::Update => !support.can_update(self.format),
+            _ => false,
+        };
+        if unavailable {
             return Err(Error::localized(
                 Code::Unsupported,
                 "error.create_format",
@@ -267,6 +278,30 @@ fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+const RAR_SFX_PREFIX_LIMIT: usize = 4 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+fn linux_rar_sfx_elf_prefix(path: &Path, prefix: &[u8]) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("sfx"))
+        && prefix.starts_with(b"\x7fELF")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_rar_sfx_candidate(path: &Path, prefix: &[u8]) -> Option<Format> {
+    if !linux_rar_sfx_elf_prefix(path, prefix) {
+        return None;
+    }
+    prefix
+        .get(..prefix.len().min(RAR_SFX_PREFIX_LIMIT))?
+        .windows(8)
+        .find_map(|window| {
+            Format::detect(window).filter(|format| matches!(format, Format::Rar | Format::Rar5))
+        })
+}
+
 pub fn list(path: &Path, password: Option<&str>, c: &Control) -> Result<Archive> {
     list_with(path, password, c, false)
 }
@@ -313,6 +348,14 @@ pub(crate) fn list_parts(
     let mut source = open_snapshot(&path, &stamps[0])?;
     let read = source.read(&mut signature)?;
     let mut candidate = Format::detect(&signature[..read]);
+    #[cfg(target_os = "linux")]
+    let mut rar_sfx = false;
+    #[cfg(not(target_os = "linux"))]
+    let rar_sfx = false;
+    #[cfg(target_os = "linux")]
+    let linux_sfx_hint = linux_rar_sfx_elf_prefix(hint, &signature[..read]);
+    #[cfg(not(target_os = "linux"))]
+    let linux_sfx_hint = false;
     if candidate.is_none() && signature.starts_with(b"MZ") {
         // 只读取有界前缀，绝不运行自解压文件。
         let mut prefix = signature[..read].to_vec();
@@ -330,6 +373,18 @@ pub(crate) fn list_parts(
                 None
             }
         });
+    } else if candidate.is_none() && linux_sfx_hint {
+        #[cfg(target_os = "linux")]
+        {
+            let mut prefix = signature[..read].to_vec();
+            source
+                .take(RAR_SFX_PREFIX_LIMIT.saturating_sub(read) as u64)
+                .read_to_end(&mut prefix)?;
+            if let Some(format) = linux_rar_sfx_candidate(hint, &prefix) {
+                candidate = Some(format);
+                rar_sfx = true;
+            }
+        }
     } else if candidate.is_none() && stamps[0].size >= 32774 {
         use std::io::{Seek, SeekFrom};
         source.seek(SeekFrom::Start(32768))?;
@@ -397,6 +452,7 @@ pub(crate) fn list_parts(
     // PE stubs, app packages, JAR signatures and APK metadata must never
     // be stripped by the ordinary ZIP/7z writers, even under a renamed file.
     index.metadata_lock |= signature.starts_with(b"MZ")
+        || rar_sfx
         || Format::executable_hint(hint)
         || Format::package_hint(hint)
         || format == Format::Zip
@@ -537,6 +593,9 @@ mod win {
         level: u32,
         dict: u32,
         headers: u32,
+        algorithm: u32,
+        threads: u32,
+        solid: u32,
         volume_count: u32,
         volume_base: W,
     }
@@ -780,12 +839,26 @@ mod win {
             volume_base: base.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
             count: items.len() as u32,
             level: job.settings.map_or(5, |o| o.level.number()),
-            // The 7-Zip 0d property expects log2(bytes) in VT_UI4.
             dict: job
                 .settings
                 .and_then(|s| s.dictionary)
-                .map_or(0, u64::ilog2),
+                .map_or(0, |v| v as u32),
             headers: job.settings.is_some_and(|s| s.encrypt_names) as u32,
+            algorithm: job.settings.map_or(0, |s| match s.algorithm {
+                Algorithm::Auto => 0,
+                Algorithm::Deflate => 1,
+                Algorithm::Deflate64 => 2,
+                Algorithm::Bzip2 => 3,
+                Algorithm::Lzma => 4,
+                Algorithm::Lzma2 => 5,
+                Algorithm::Ppmd => 6,
+            }),
+            threads: job
+                .settings
+                .and_then(|s| s.threads)
+                .unwrap_or(1)
+                .clamp(1, 32),
+            solid: job.settings.is_some_and(|s| s.solid) as u32,
         };
         let mut index = u32::MAX;
         // All buffers and the context outlive this blocking call. The DLL is unloaded after callbacks return.
@@ -874,6 +947,9 @@ mod unix {
         level: u32,
         dict: u32,
         headers: u32,
+        algorithm: u32,
+        threads: u32,
+        solid: u32,
         volume_count: u32,
         volume_base: W,
     }
@@ -1124,8 +1200,23 @@ mod unix {
             dict: job
                 .settings
                 .and_then(|s| s.dictionary)
-                .map_or(0, u64::ilog2),
+                .map_or(0, |v| v as u32),
             headers: job.settings.is_some_and(|s| s.encrypt_names) as u32,
+            algorithm: job.settings.map_or(0, |s| match s.algorithm {
+                Algorithm::Auto => 0,
+                Algorithm::Deflate => 1,
+                Algorithm::Deflate64 => 2,
+                Algorithm::Bzip2 => 3,
+                Algorithm::Lzma => 4,
+                Algorithm::Lzma2 => 5,
+                Algorithm::Ppmd => 6,
+            }),
+            threads: job
+                .settings
+                .and_then(|s| s.threads)
+                .unwrap_or(1)
+                .clamp(1, 32),
+            solid: job.settings.is_some_and(|s| s.solid) as u32,
         };
         let mut index = u32::MAX;
         let code = unsafe { taba_seven(&r, &mut index) };
@@ -1139,5 +1230,48 @@ mod unix {
             job.parts.first().map(|p| p.as_path())
         };
         Err(backend_error(code, index, missing()).at(object.or(job.output).unwrap_or(&path)))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_sfx_tests {
+    use super::*;
+
+    fn elf_sfx_with(signature: &[u8]) -> (tempfile::TempDir, PathBuf, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.sfx");
+        let mut prefix = b"\x7fELFsynthetic-stub".to_vec();
+        prefix.extend_from_slice(signature);
+        (dir, path, prefix)
+    }
+
+    #[test]
+    fn rar_sfx_requires_elf_sfx_name_and_rar_signature() {
+        let (_dir, path, prefix) = elf_sfx_with(b"Rar!\x1a\x07\x00");
+        let mut prefix = prefix;
+        prefix.push(0);
+        assert_eq!(linux_rar_sfx_candidate(&path, &prefix), Some(Format::Rar));
+
+        let non_elf = prefix.strip_prefix(b"\x7fELF").unwrap();
+        assert_eq!(linux_rar_sfx_candidate(&path, non_elf), None);
+
+        let wrong_extension = path.with_extension("bin");
+        assert_eq!(linux_rar_sfx_candidate(&wrong_extension, &prefix), None);
+
+        let (_dir, path5, prefix5) = elf_sfx_with(b"Rar!\x1a\x07\x01");
+        let mut prefix5 = prefix5;
+        prefix5.push(0);
+        assert_eq!(
+            linux_rar_sfx_candidate(&path5, &prefix5),
+            Some(Format::Rar5)
+        );
+    }
+
+    #[test]
+    fn rar_sfx_signature_scan_stops_at_four_mib() {
+        let (_dir, path, mut prefix) = elf_sfx_with(b"not-a-rar-signature");
+        prefix.resize(RAR_SFX_PREFIX_LIMIT, b'x');
+        prefix.extend_from_slice(b"Rar!\x1a\x07\x00");
+        assert_eq!(linux_rar_sfx_candidate(&path, &prefix), None);
     }
 }

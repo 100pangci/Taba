@@ -53,12 +53,18 @@ pub(super) struct Features {
     pub solid: bool,
     pub recovery: bool,
     pub volumes: bool,
+    pub dictionary: bool,
+    pub threads: bool,
     pub headers: bool,
     pub password: bool,
     pub repair: bool,
     pub reconstruct: bool,
     pub reconstruct_multiple: bool,
     pub recovery_volumes: bool,
+    pub sfx: bool,
+    pub sfx_reason: Option<&'static str>,
+    sfx_switch: bool,
+    licensed: bool,
 }
 
 struct Cached {
@@ -519,7 +525,7 @@ fn parse(help: &str) -> Result<Features> {
         help.lines().any(|l| {
             l.split_whitespace()
                 .next()
-                .is_some_and(|v| v.split('[').next() == Some(key))
+                .is_some_and(|v| v.split(['[', '<', '=']).next() == Some(key))
         })
     };
     if banner.next() != Some("RAR") || !help.contains("Roshal") || !has("a") || !has("t") {
@@ -549,7 +555,150 @@ fn parse(help: &str) -> Result<Features> {
         reconstruct_multiple: false,
         recovery_volumes: has("rv"),
         volumes: help.lines().any(|l| l.trim_start().starts_with("v<")),
+        dictionary: has("md"),
+        threads: has("mt"),
+        sfx: false,
+        sfx_reason: Some("rar.sfx_license"),
+        sfx_switch: has("sfx"),
+        licensed: help
+            .lines()
+            .any(|line| line.trim_start().starts_with("Registered to ")),
     })
+}
+
+fn probe_option(
+    budget: &Budget,
+    program: &Path,
+    root: &Path,
+    name: &str,
+    switch: &str,
+) -> Result<()> {
+    let dir = root.join(name);
+    fs::create_dir(&dir)?;
+    let payload = b"Taba RAR option probe";
+    fs::write(dir.join("probe.txt"), payload)?;
+    let args = [
+        "a",
+        "-cfg-",
+        "-@",
+        "-m3",
+        "-idq",
+        "-o-",
+        switch,
+        "--",
+        "probe.rar",
+        "probe.txt",
+    ];
+    run(budget, program, &dir, &args)?;
+    run(
+        budget,
+        program,
+        &dir,
+        &["t", "-cfg-", "-idq", "--", "probe.rar"],
+    )?;
+    let archive = list(&dir.join("probe.rar"), None, budget.control)?;
+    if archive.entries.len() != 1
+        || preview_entry(&archive, "probe.txt", None, budget.control)?.text
+            != String::from_utf8_lossy(payload)
+    {
+        return Err(Error::option("discovery.readback"));
+    }
+    Ok(())
+}
+
+fn sfx_module(path: &Path) -> bool {
+    let mut candidates = Vec::new();
+    if let Some(parent) = path.parent() {
+        candidates.push(parent.join("default.sfx"));
+    }
+    #[cfg(unix)]
+    {
+        candidates.push(PathBuf::from("/usr/lib/default.sfx"));
+        candidates.push(PathBuf::from("/usr/local/lib/default.sfx"));
+    }
+    candidates.iter().any(|candidate| {
+        fs::symlink_metadata(candidate)
+            .ok()
+            .is_some_and(|meta| meta.is_file() && !reparse(&meta) && meta.len() > 0)
+    })
+}
+
+fn probe_sfx(budget: &Budget, program: &Path, root: &Path) -> Result<()> {
+    let dir = root.join("sfx-probe");
+    fs::create_dir(&dir)?;
+    let payload = "Taba RAR SFX probe";
+    let name = if cfg!(windows) {
+        "probe.exe"
+    } else {
+        "probe.sfx"
+    };
+    fs::write(dir.join("probe.txt"), payload)?;
+    run(
+        budget,
+        program,
+        &dir,
+        &[
+            "a",
+            "-cfg-",
+            "-@",
+            "-m0",
+            "-idq",
+            "-o-",
+            "-sfx",
+            "--",
+            name,
+            "probe.txt",
+        ],
+    )?;
+    let path = dir.join(name);
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || reparse(&meta) || meta.len() == 0 {
+        return Err(Error::option("discovery.readback"));
+    }
+    run(budget, program, &dir, &["t", "-cfg-", "-idq", "--", name])?;
+    let archive = list(&path, None, budget.control)?;
+    if archive.entries.len() != 1
+        || preview_entry(&archive, "probe.txt", None, budget.control)?.text != payload
+    {
+        return Err(Error::option("discovery.readback"));
+    }
+    Ok(())
+}
+
+fn probe_recovery_volumes(budget: &Budget, program: &Path, root: &Path) -> Result<()> {
+    let dir = root.join("recovery-volumes");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("input.bin"), vec![0x5a; 201_000])?;
+    run(
+        budget,
+        program,
+        &dir,
+        &[
+            "a",
+            "-cfg-",
+            "-@",
+            "-m0",
+            "-idq",
+            "-o-",
+            "-v64k",
+            "-rv1",
+            "--",
+            "vol.rar",
+            "input.bin",
+        ],
+    )?;
+    let data = (1..=4).all(|index| {
+        fs::symlink_metadata(dir.join(format!("vol.part{index}.rar")))
+            .ok()
+            .is_some_and(|meta| meta.is_file() && !reparse(&meta) && meta.len() > 0)
+    });
+    let recovery = fs::symlink_metadata(dir.join("vol.part1.rev"))
+        .ok()
+        .is_some_and(|meta| meta.is_file() && !reparse(&meta) && meta.len() > 0);
+    if !data || !recovery {
+        return Err(Error::option("discovery.readback"));
+    }
+    Ok(())
 }
 
 /// A successful return from rc does not prove that any files were
@@ -672,6 +821,18 @@ fn inspect(
     {
         return Err(Error::option("discovery.readback"));
     }
+    if features.dictionary {
+        features.dictionary = probe_option(budget, program, dir, "dictionary", "-md128k").is_ok();
+        budget.check(Instant::now(), 0)?;
+    }
+    if features.threads {
+        features.threads = probe_option(budget, program, dir, "threads", "-mt1").is_ok();
+        budget.check(Instant::now(), 0)?;
+    }
+    if features.recovery_volumes {
+        features.recovery_volumes = probe_recovery_volumes(budget, program, dir).is_ok();
+        budget.check(Instant::now(), 0)?;
+    }
     if features.reconstruct {
         let exercise = |missing: &[usize]| -> Result<bool> {
             let ok = probe_reconstruction(budget, program, dir, missing).is_ok();
@@ -681,6 +842,21 @@ fn inspect(
         features.reconstruct = exercise(&[1])?;
         features.reconstruct_multiple = exercise(&[0, 3])?;
     }
+    features.sfx_reason = if !features.sfx_switch {
+        Some("rar.sfx_switch")
+    } else if help.contains("Trial version") {
+        Some("rar.sfx_trial")
+    } else if !features.licensed {
+        Some("rar.sfx_license")
+    } else if !sfx_module(path) {
+        Some("rar.sfx_module")
+    } else if probe_sfx(budget, program, dir).is_ok() {
+        features.sfx = true;
+        None
+    } else {
+        Some("rar.sfx_probe")
+    };
+    budget.check(Instant::now(), 0)?;
     // 帮助声明不等于已验证的安全输入通道。Windows 暂不接受外部 RAR 口令。
     #[cfg(windows)]
     let features = Features {
@@ -819,7 +995,7 @@ pub fn probe_info(control: &Control, force: bool) -> ProbeInfo {
     match locate_with(force, control, &mut state) {
         Ok(e) => {
             let f = e.features;
-            let value = json!({"state":"available","path":e.path,"source":crate::Language::Chinese.text(e.source.id()),"available":true,"version":f.version,"official":false,"message":crate::Language::Chinese.text("rar.message"),"create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"reconstruct_multiple":f.reconstruct_multiple,"recovery_volumes":f.recovery_volumes,"delete":false});
+            let value = json!({"state":"available","path":e.path,"source":crate::Language::Chinese.text(e.source.id()),"available":true,"version":f.version,"official":false,"message":crate::Language::Chinese.text("rar.message"),"create":true,"volumes":f.volumes,"recovery_record":f.recovery,"solid":f.solid,"dictionary":f.dictionary,"threads":f.threads,"encrypt_names":f.headers,"password":f.password,"repair":f.repair,"reconstruct_one":f.reconstruct,"reconstruct_multiple":f.reconstruct_multiple,"recovery_volumes":f.recovery_volumes,"sfx":f.sfx,"sfx_reason":f.sfx_reason,"delete":false});
             ProbeInfo {
                 value,
                 source_id: Some(e.source.id()),
@@ -863,10 +1039,13 @@ mod tests {
     #[test]
     fn banner_variants() {
         for (v, expected) in [("10.2.42", "10.2.42"), ("版", "未知")] {
-            let s = format!("  RAR    {v}   Alexander Roshal\n a 添加\n t 测试\n hp[密码] 加密");
+            let s = format!(
+                "  RAR    {v}   Alexander Roshal\n a 添加\n t 测试\n hp[密码] 加密\n mt<threads> 设置线程数"
+            );
             let f = parse(&s).unwrap();
             assert_eq!(f.version, expected);
             assert!(f.headers);
+            assert!(f.threads);
             assert!(!f.solid);
             assert!(parse(&s.replace("RAR", "UNRAR")).is_err());
         }

@@ -101,6 +101,9 @@ pub(crate) fn open(mut outer: Archive, hint: &std::path::Path, c: &Control) -> R
         .to_ascii_lowercase();
     let suffix = [
         ".tgz",
+        ".tbz2",
+        ".txz",
+        ".tzst",
         ".tar.gz",
         ".tar.bz2",
         ".tar.xz",

@@ -346,6 +346,7 @@ pub(super) fn advanced_options(
         solid,
         recovery_percent,
         cache_dir,
+        ..Default::default()
     };
     opts.validate(Path::new(&format!("archive.{}", format.extension())))?;
     Ok(opts)

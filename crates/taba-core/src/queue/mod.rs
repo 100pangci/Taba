@@ -90,6 +90,20 @@ enum Operation {
         recovery_percent: Option<u8>,
         solid: bool,
         cache_dir: Option<PathBuf>,
+        #[serde(default)]
+        algorithm: Algorithm,
+        #[serde(default)]
+        threads: Option<u32>,
+        #[serde(default)]
+        recovery_volumes: Option<u16>,
+        #[serde(default)]
+        sfx: bool,
+        #[serde(default)]
+        test_after: bool,
+        #[serde(default)]
+        include: Vec<String>,
+        #[serde(default)]
+        exclude: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rar: Option<PathBuf>,
     },
@@ -139,6 +153,7 @@ impl Plan {
     ) -> Result<Self> {
         let output = normal(&output)?;
         o.validate(&output)?;
+        NameFilter::new(&o.include, &o.exclude)?;
         let sources = sources
             .iter()
             .map(|p| {
@@ -169,6 +184,13 @@ impl Plan {
                 encrypted: o.password.is_some(),
                 recovery_percent: o.recovery_percent,
                 solid: o.solid,
+                algorithm: o.algorithm,
+                threads: o.threads,
+                recovery_volumes: o.recovery_volumes,
+                sfx: o.sfx,
+                test_after: o.test_after,
+                include: o.include.clone(),
+                exclude: o.exclude.clone(),
                 expected_rar: (o.format == Format::Rar)
                     .then(rar::selected_path)
                     .transpose()?,
@@ -279,6 +301,13 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
         recovery_percent,
         solid,
         cache_dir,
+        algorithm,
+        threads,
+        recovery_volumes,
+        sfx,
+        test_after,
+        include,
+        exclude,
         expected_rar,
     } = &plan.op
     {
@@ -298,6 +327,13 @@ pub fn run(plan: &Plan, password: Option<&str>, c: &Control) -> Result<Report> {
                 recovery_percent: *recovery_percent,
                 solid: *solid,
                 cache_dir: cache_dir.clone(),
+                algorithm: *algorithm,
+                threads: *threads,
+                recovery_volumes: *recovery_volumes,
+                sfx: *sfx,
+                test_after: *test_after,
+                include: include.clone(),
+                exclude: exclude.clone(),
             },
             c,
             expected_rar.as_deref(),

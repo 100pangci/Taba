@@ -782,6 +782,7 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
                 recovery_percent,
                 solid,
                 cache_dir,
+                ..Default::default()
             };
             #[cfg(target_os = "linux")]
             if common.background {

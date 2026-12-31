@@ -344,10 +344,10 @@ impl Format {
             "rar" | "rar4" => Some(Self::Rar),
             "rar5" | "r5" => Some(Self::Rar5),
             "tar" => Some(Self::Tar),
-            "gz" | "gzip" | "tgz" => Some(Self::Gzip),
-            "bz2" | "bzip2" => Some(Self::Bzip2),
-            "xz" => Some(Self::Xz),
-            "zst" | "zstd" => Some(Self::Zstd),
+            "gz" | "gzip" | "tgz" | "tar.gz" => Some(Self::Gzip),
+            "bz2" | "bzip2" | "tar.bz2" | "tbz2" => Some(Self::Bzip2),
+            "xz" | "tar.xz" | "txz" => Some(Self::Xz),
+            "zst" | "zstd" | "tar.zst" | "tzst" => Some(Self::Zstd),
             "msi" | "msp" | "msm" => Some(Self::Compound),
             "esd" => Some(Self::Wim),
             "deb" | "udeb" => Some(Self::Ar),
@@ -443,14 +443,41 @@ pub struct Capabilities {
     pub header_encryption: bool,
 }
 impl Format {
+    pub fn algorithms(self, level: Level) -> &'static [Algorithm] {
+        use Algorithm::*;
+        if level == Level::Store {
+            return &[Auto];
+        }
+        match self {
+            Self::Zip => &[Auto, Deflate, Deflate64, Bzip2, Lzma, Ppmd],
+            Self::Seven => &[Auto, Lzma2, Lzma, Bzip2, Ppmd],
+            _ => &[Auto],
+        }
+    }
+    pub fn accepts_output(self, path: &Path) -> bool {
+        if path.extension().is_none() {
+            return true;
+        }
+        if !self.tar_stream() {
+            return path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension()));
+        }
+        let Some(file) = path.file_name().and_then(|x| x.to_str()) else {
+            return false;
+        };
+        let name = file.to_ascii_lowercase();
+        name.ends_with(&format!(".{}", self.output_extension()))
+            || name.ends_with(&format!(".t{}", self.extension()))
+    }
     pub fn capabilities(self, level: Level) -> Capabilities {
         let write = matches!(self, Self::Zip | Self::Seven);
         let seven = self == Self::Seven;
         let rar = cfg!(any(windows, target_os = "linux")) && self == Self::Rar;
         Capabilities {
-            create: write || rar,
+            create: write || rar || matches!(self, Self::Tar | Self::Gzip | Self::Bzip2 | Self::Xz),
             delete: write,
-            dictionary: seven && level != Level::Store,
+            dictionary: (seven || rar || self == Self::Xz) && level != Level::Store,
             volumes: seven || rar,
             header_encryption: seven || rar,
         }
@@ -497,6 +524,18 @@ impl Format {
     }
     pub fn writable(self) -> bool {
         self.capabilities(Level::Normal).create
+    }
+    pub fn tar_stream(self) -> bool {
+        matches!(self, Self::Gzip | Self::Bzip2 | Self::Xz | Self::Zstd)
+    }
+    pub fn output_extension(self) -> &'static str {
+        match self {
+            Self::Gzip => "tar.gz",
+            Self::Bzip2 => "tar.bz2",
+            Self::Xz => "tar.xz",
+            Self::Zstd => "tar.zst",
+            _ => self.extension(),
+        }
     }
     /// An executable extension is only a read-only probe hint. It never
     /// names a decoder, permits launching code or selects a writer.
@@ -728,10 +767,42 @@ impl Archive {
         }
     }
 }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Algorithm {
+    #[default]
+    Auto,
+    Deflate,
+    Deflate64,
+    Bzip2,
+    Lzma,
+    Lzma2,
+    Ppmd,
+}
+impl Algorithm {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Deflate => "Deflate",
+            Self::Deflate64 => "Deflate64",
+            Self::Bzip2 => "BZip2",
+            Self::Lzma => "LZMA",
+            Self::Lzma2 => "LZMA2",
+            Self::Ppmd => "PPMd",
+        }
+    }
+}
 #[derive(Clone, Default)]
 pub struct CreateOptions {
     pub format: Format,
     pub level: Level,
+    pub algorithm: Algorithm,
+    pub threads: Option<u32>,
+    pub recovery_volumes: Option<u16>,
+    pub sfx: bool,
+    pub test_after: bool,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
     pub dictionary: Option<u64>,
     pub volume: Option<u64>,
     pub password: Option<Secret>,
@@ -741,13 +812,51 @@ pub struct CreateOptions {
     pub solid: bool,
 }
 impl CreateOptions {
+    pub fn output_extension(&self) -> &'static str {
+        if self.sfx {
+            if cfg!(windows) { "exe" } else { "sfx" }
+        } else {
+            self.format.output_extension()
+        }
+    }
     pub fn validate(&self, path: &Path) -> Result<()> {
         let available = self.format.capabilities(self.level);
         if !available.create {
             return Err(Error::msg(Code::Unsupported, "model.create"));
         }
+        if !self.format.algorithms(self.level).contains(&self.algorithm) {
+            return Err(Error::option("model.algorithm"));
+        }
+        if self.threads.is_some_and(|n| {
+            !(1..=32).contains(&n) || self.format == Format::Tar || self.level == Level::Store
+        }) {
+            return Err(Error::option("model.threads"));
+        }
+        if self.format == Format::Gzip && self.threads.is_some_and(|n| n > 1) {
+            return Err(Error::option("model.gzip_threads"));
+        }
+        if self.solid && !matches!(self.format, Format::Rar | Format::Seven) {
+            return Err(Error::option("model.solid"));
+        }
+        if (self.format == Format::Tar || self.format.tar_stream()) && self.password.is_some() {
+            return Err(Error::option("model.tar_password"));
+        }
+        if self.format == Format::Tar && !matches!(self.level, Level::Normal | Level::Store)
+            || self.format.tar_stream() && self.level == Level::Store
+        {
+            return Err(Error::option("model.tar_level"));
+        }
+        if self
+            .recovery_volumes
+            .is_some_and(|n| self.volume.is_none() || !(1..=4095).contains(&n))
+        {
+            return Err(Error::option("model.rev"));
+        }
+        if self.sfx && (self.format != Format::Rar || self.volume.is_some()) {
+            return Err(Error::msg(Code::Unsupported, "model.sfx"));
+        }
         if self.format != Format::Rar
-            && (self.solid
+            && (self.recovery_volumes.is_some()
                 || self.recovery_percent.is_some()
                 || self.cache_dir.is_some()
                 || matches!(self.level, Level::Fastest | Level::Good))
@@ -763,22 +872,30 @@ impl CreateOptions {
         if self.format == Format::Rar && self.volume.is_some_and(|v| v < 65536) {
             return Err(Error::option("model.minimum"));
         }
-        if Format::package_hint(path)
-            || path.extension().is_some()
-                && !path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(self.format.extension()))
-            || crate::is_volume(path)
-        {
+        let name_ok = if self.sfx {
+            path.extension()
+                .is_none_or(|ext| ext.eq_ignore_ascii_case(self.output_extension()))
+        } else {
+            self.format.accepts_output(path)
+        };
+        if Format::package_hint(path) || !name_ok || crate::is_volume(path) {
             return Err(Error::localized(
                 Code::InvalidOption,
                 "error.extension",
-                [("extension", self.format.extension().to_string())],
+                [("extension", self.output_extension().to_string())],
             )
             .at(path));
         }
         if let Some(d) = self.dictionary {
-            if !available.dictionary {
+            if self.format == Format::Rar && d < 128 * 1024 {
+                return Err(Error::option("model.rar_dictionary"));
+            }
+            if !available.dictionary
+                || !matches!(
+                    self.algorithm,
+                    Algorithm::Auto | Algorithm::Lzma | Algorithm::Lzma2
+                )
+            {
                 return Err(Error::option("model.dictionary"));
             }
             if !(4096..=134217728).contains(&d) || !d.is_power_of_two() {
