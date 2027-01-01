@@ -5821,3 +5821,32 @@ fn help_does_not_advertise_a_reassigned_extract_key() {
         );
     }
 }
+
+#[test]
+fn compact_terminal_keeps_menus_and_dialog_actions_reachable() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    for &lang in &Language::ALL[1..] {
+        ui.prefs.language = lang;
+        for (w, h) in [(57, 15), (63, 19), (80, 24)] {
+            let scene = Scene::build(&mut ui, w, h);
+            assert!(!scene.small);
+            assert!(scene.list.h >= 2);
+            for i in 0..MENUS.len() {
+                point(&scene, &Target::Menu(i));
+                ui.select_menu(Menu::Main(i), 0, 0);
+                for j in 0..ui.menu_snapshot.len() {
+                    ui.menu_item = j;
+                    point(&Scene::build(&mut ui, w, h), &Target::MenuItem(j));
+                }
+                ui.close_menu();
+            }
+            ui.execute(Cmd::Settings);
+            let scene = Scene::build(&mut ui, w, h);
+            point(&scene, &Target::Button(Button::Ok));
+            point(&scene, &Target::Button(Button::Close));
+            ui.close_dialog();
+        }
+    }
+    assert!(Scene::build(&mut ui, 45, 12).small);
+}

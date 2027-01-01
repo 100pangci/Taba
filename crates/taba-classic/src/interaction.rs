@@ -1884,6 +1884,16 @@ impl Ui {
         }
         if let Pointer::Wheel(n) = event {
             if self.menu.is_some() {
+                if scene.terminal
+                    && self.menu_snapshot.len() >= scene.h as usize
+                    && matches!(hit, Target::MenuItem(_) | Target::Popup)
+                {
+                    self.menu_item = self
+                        .menu_item
+                        .saturating_add_signed(n.signum() as isize)
+                        .min(self.menu_snapshot.len() - 1);
+                    self.dirty = true;
+                }
                 return;
             }
             if let Some(d) = self.dialogs.last_mut() {

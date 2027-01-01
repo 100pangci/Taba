@@ -198,7 +198,7 @@ impl Scene {
             modal_content: Rect::default(),
             tiles: Vec::new(),
             terminal: t,
-            small: t && (w < 80 || h < 18),
+            small: t && (w < 57 || h < 15),
         };
         if s.small {
             s.put(
@@ -303,7 +303,11 @@ impl Scene {
             let hot = ui.menu == Some(crate::Menu::Main(i))
                 || (ui.focus == Focus::Menu && ui.menu.is_none() && ui.active == i);
             let title = lang.text(label);
-            let width = (title.width() as i32 + 2).max(7) * u;
+            let width = if t && w < 80 {
+                (w - 16) / MENUS.len() as i32
+            } else {
+                (title.width() as i32 + 2).max(7) * u
+            };
             self.put(
                 x,
                 y,
@@ -316,10 +320,11 @@ impl Scene {
             );
             x += width;
         }
+        let action_w = if t && w < 80 { 8 } else { 10 * u };
         self.put(
-            w - 20 * u,
+            w - 2 * action_w,
             y,
-            10 * u,
+            action_w,
             bar,
             Menu,
             lang.text("menu.action"),
@@ -327,9 +332,9 @@ impl Scene {
             true,
         );
         self.put(
-            w - 10 * u,
+            w - action_w,
             y,
-            10 * u,
+            action_w,
             bar,
             if ui.busy() || ui.nav.is_some() || ui.focus == Focus::Status {
                 Active
@@ -1008,7 +1013,12 @@ impl Scene {
             .unwrap_or(0)
             .clamp(24, 68);
         let w = (if self.terminal { 42 } else { columns as i32 } * u).min(self.w);
-        let h = (commands.len() as i32 + 1) * r;
+        let rows = commands.len().min((self.h / r - 1).max(1) as usize);
+        let first = ui
+            .menu_item
+            .saturating_sub(rows / 2)
+            .min(commands.len() - rows);
+        let h = (rows as i32 + 1) * r;
         let (x, y) = match menu {
             Menu::Main(i) => self
                 .tiles
@@ -1023,7 +1033,7 @@ impl Scene {
         let x = x.clamp(0, (self.w - w).max(0));
         let y = y.clamp(0, (self.h - h).max(0));
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
-        for (i, cmd) in commands.iter().enumerate() {
+        for (i, cmd) in commands.iter().enumerate().skip(first).take(rows) {
             let why = &ui.menu_reasons[i];
             let hot = i == ui.menu_item;
             let hint = if menu == Menu::Context && *cmd == Cmd::Actions {
@@ -1050,7 +1060,7 @@ impl Scene {
             );
             self.put(
                 x,
-                y + i as i32 * r,
+                y + (i - first) as i32 * r,
                 w,
                 r,
                 if hot {
@@ -1069,6 +1079,9 @@ impl Scene {
         // The footer of the popup states what the menu works on, so the scope
         // is never left to the label of a single entry.
         let mut status = format!(" {}", lang.text("menu.close"));
+        if rows < commands.len() {
+            status = format!("{}/{}  ↑↓  {}", ui.menu_item + 1, commands.len(), status);
+        }
         if let Some(Some(reason)) = ui.menu_reasons.get(ui.menu_item) {
             status = format!(" {reason}");
         }
