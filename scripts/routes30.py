@@ -213,7 +213,17 @@ def desktop(work, out, mode, trace, click, control, key, write, wait, capture):
     wait('depth=1', 'field=-', 'busy=false')
     capture('paste')
     boundary = trace.stat().st_size
-    button('Apply', 'Right', 'Return')
+    button('Confirm', 'Right', 'Return')
+    wait('depth=2', 'busy=false', after=boundary)
+    capture('paste-confirm')
+    verify(work, False)
+    boundary = trace.stat().st_size
+    button('Confirm', 'Right', 'Return')
+    wait('depth=1', 'busy=false', 'loading=false', after=boundary)
+    capture('paste-result')
+    verify(work, True)
+    boundary = trace.stat().st_size
+    button('Ok', 'Escape')
     view(3, boundary)
     capture('pasted')
     commands = trace.read_text(errors='replace').splitlines()

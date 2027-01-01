@@ -220,12 +220,13 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                     if not set(states).intersection(('queued','running')):return data,states
                 time.sleep(.05)
             raise RuntimeError('混合批次未稳定',states)
-    def launch(path):return ui.Terminal(path,120,38,env=env,prefix='engine-'+ui.mode,root=root,secrets=[secret],counts=counts)
+    def launch(path):return ui.Terminal(path,120,54 if scenario in ('','161') else 38,env=env,prefix='engine-'+ui.mode,root=root,secrets=[secret],counts=counts)
     counts=dict(keys=0,mouse=0,text=0)
     a=launch(cwd)
     def settings(name):
         a.menu(mouse,3,0,'设置…')
         a.wait_for('预设与引擎')
+        a.wait_for(predicate=lambda s:'RAR 引擎可用' in s or 'RAR 引擎不可用' in s)
         return a.capture(name)
     try:
         a.wait_for('Taba')
@@ -421,7 +422,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             else:a.key('tab','tab','space')
             a.capture('remove')
             if mouse:a.click_button('确定')
-            else:a.key('tab','enter')
+            else:a.key_button('确定')
             a.wait_absent('预设与引擎');a.capture('deleted')
             if presets() or (cwd/'pick.zip').exists():raise RuntimeError('删除预设或取消建包失败')
             a.menu(mouse,4,0,'按键与帮助');a.capture('preset-help','Linux x64')
@@ -836,7 +837,10 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             for i,layout in enumerate(['保留相对目录','全部合并到目的地','与原包同目录','每个压缩包单独目录'][:choice]):
                 if mouse:
                     a.click_field('目录布局',dx=44);a.click_text(layout,last=True)
-                else:a.key('right')
+                else:
+                    a.key('right')
+                    if i==3:
+                        a.wait_for('智能解压');a.capture('smart','智能解压');a.key('right')
                 a.wait_for('3/3 个逻辑包');a.capture('layout'+str(i),layout)
             if mouse:a.click_button('逐包调整…')
             else:a.key(*['shift-tab']*4,'enter')
@@ -873,16 +877,18 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                 a.click_field('设置密码');a.paste(secret);a.click_field('确认密码');a.paste(secret)
                 if scenario=='78':a.click_field('加密文件名')
             else:
+                a.key('tab');a.wait_for('› 分卷大小')
                 if scenario=='78':a.key('right')
-                a.key('tab','tab','tab');a.paste(secret);a.key('tab');a.paste(secret);a.key('tab','tab')
+                a.key('tab','tab','tab');a.wait_for('› 设置密码');a.paste(secret)
+                a.key('tab');a.wait_for('› 确认密码');a.paste(secret);a.key('tab','tab')
                 if scenario=='78':a.key('space')
-                a.key(*['tab']*6)
+
             a.capture('options')
             if mouse:a.click_button('确定')
-            else:a.key('enter')
+            else:a.key_button('确定')
             a.wait_for('data.rar');a.capture('configured')
             if mouse:a.click_button('确定')
-            else:a.key('enter')
+            else:a.key_button('确定')
             a.wait_for('添加 · 完成',timeout=30);a.capture('result')
             verify=runpy.run_path(str(Path(__file__).with_name('rar_readback26.py')))['verify']
             parts=verify(cwd,root/'readback',payload,secret,scenario=='78')
@@ -907,24 +913,24 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             a.wait_for('添加到新压缩包')
             if mouse:
                 a.click_field('压缩格式',dx=45);a.capture('choices');a.click_text('RAR',last=True)
-            else:a.key('tab','tab','tab','right','right',*['tab']*(5 if level is None and not advanced_rar else 0))
+            else:a.key('tab','tab','tab','right','right')
             if advanced_rar:
                 if mouse:a.click_text('字典、分卷与密码')
                 else:a.key('tab','tab','enter')
                 a.wait_for('固实压缩');a.capture('advanced')
                 if mouse:a.click_field('固实压缩');a.click_field('恢复记录')
-                else:a.key(*['tab']*7,'space','tab')
+                else:a.key(*['tab']*8,'space','tab');a.wait_for('› 恢复记录')
                 a.paste('3');a.capture('options')
                 if mouse:a.click_button('确定')
-                else:a.key(*['tab']*4,'enter')
-                a.wait_absent('固实压缩（RAR）')
+                else:a.key_button('确定')
+                a.wait_absent('固实压缩（7z、RAR）')
             if level is not None:
                 if mouse:a.click_field('压缩等级',dx=45);a.click_text(level_names[level],last=True)
-                else:a.key('tab',*['left']*3,*['right']*level,*['tab']*4)
+                else:a.key('tab',*['left']*3,*['right']*level)
                 a.wait_for(level_names[level])
             a.capture('format','work.rar')
             if mouse:a.click_button('确定')
-            else:a.key('enter')
+            else:a.key_button('确定')
             a.wait_for('添加 · 完成');a.capture('result','完成')
             archive=cwd/'work.rar';dest=root/'readback';dest.mkdir()
             rar=shutil.which('rar');assert rar
@@ -999,7 +1005,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                     else:a.key('tab','tab','tab','right','right')
                     a.wait_for('RAR 引擎不可用');a.capture('retained','verify.rar')
                     if mouse:a.click_button('确定')
-                    else:a.key('tab','tab','tab','tab','tab','enter')
+                    else:a.key_button('确定')
                     a.wait_for('详情 F1');a.capture('refused','verify.rar')
                     if mouse:a.click_text('详情 F1')
                     else:a.key('f1')

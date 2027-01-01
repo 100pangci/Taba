@@ -83,7 +83,16 @@ def verify_full(kind):
             assert Path(m.name).name.lower() not in ('rar','rarreg.key','settings.json','jobs-v1','rar.key')
         tf.extractall(dest,filter='data')
     app=dest/name;exe=app/'taba'
-    assert set(p.name for p in app.iterdir())=={'engine','taba','README.md','third-party'}
+    expected={'engine','taba','README.md','third-party'}
+    if 'gui' in interfaces:
+        expected.add('docs')
+        guides={'integration','appearance','manual','container-formats','recovery','preview','linux','parity'}
+        files={Path(f'{guide}.md') for guide in guides}
+        files.update(p.relative_to(base/'docs') for p in (base/'docs/assets').rglob('*') if p.is_file())
+        assert {p.relative_to(app/'docs') for p in (app/'docs').rglob('*') if p.is_file()}==files
+        for relative in files:
+            assert sha(app/'docs'/relative)==sha(base/'docs'/relative),relative
+    assert set(p.name for p in app.iterdir())==expected
     gui_flag=['--has-gui'] if 'gui' in interfaces else []
     files={}
     for p in app.rglob('*'):
