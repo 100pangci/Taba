@@ -115,6 +115,19 @@ fn record() -> Result<(), Box<dyn Error>> {
     }
     publish(directory, "argv.bin", &encode_arguments(&arguments)?)?;
     publish(directory, "stdin.bin", &bytes)?;
+    if env::var_os("TABA_EXPLORER_OBSERVE").is_some() {
+        // Keep the receiver and any native console host alive while the
+        // verifier checks the Windows job's process IDs and images.
+        let release = directory.join("observed");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !release.try_exists()? {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::other("receiver observation timed out").into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        publish(directory, "finished", b"ok")?;
+    }
     Ok(())
 }
 

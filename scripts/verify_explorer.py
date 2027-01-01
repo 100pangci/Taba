@@ -6,8 +6,9 @@ Only synthetic files and a recording-only taba.exe are used in a fresh temporary
 directory. Every worker and receiver belongs to a kill-on-close Windows job.
 The fixture is never a release artifact. This verifies direct COM activation and
 stdin delivery, not Explorer menu installation, MSIX identity or the real GUI.
-Workers have a 120-second deadline. After shell setup, each invocation must
-start exactly one process and record exactly one receiver PID. On failure, the
+Workers have a 120-second deadline. For each invocation the job may contain
+only the worker, one receiver and their Windows console hosts. Check process
+images, unique receiver PID and the final job lifetime count. On failure, the
 job is terminated and reaped before cleanup. Pipe stress queries the actual stdin
 buffer capacity in the Windows fixture and requires a larger complete message.
 Use --self-test for the platform-independent verifier regression tests.
@@ -81,11 +82,23 @@ def verify_capture(arguments: bytes, frame: bytes, executable: str, action: str,
     require(frame == encode_frame(paths), "receiver TABAPTH1 bytes differ")
 
 
-def verify_receiver(starts: bytes, worker: int, before: int, total: int) -> None:
+def receiver_pid(starts: bytes, worker: int) -> int:
     require(len(starts) == 4, f"expected one receiver PID, got {len(starts)} bytes")
-    require(struct.unpack("<I", starts)[0] not in (0, worker), "invalid receiver PID")
-    require(before >= 1 and total == before + 1,
-            f"expected one new job process during COM execution, before={before} total={total}")
+    pid = struct.unpack("<I", starts)[0]
+    require(pid not in (0, worker), "invalid receiver PID")
+    return pid
+
+
+def verify_members(before, after, worker, receiver, total):
+    require(before.get(worker) == "worker", "worker missing before DLL load")
+    require(before.items() <= after.items(), "worker or console host changed")
+    require(after.get(receiver) == "receiver" and receiver not in before,
+            "recorded receiver is not the new executable")
+    for stage, group, owner in (("setup", before, worker),
+                                ("invoke", {k: v for k, v in after.items() if k not in before}, receiver)):
+        require(1 <= len(group) <= 2 and all(role == "conhost" for pid, role in group.items() if pid != owner),
+                f"unexpected {stage} process list {list(group.values())}")
+    require(total == len(after), f"unobserved job processes, saw {len(after)} of {total}")
 
 
 def make_selection(directory: Path, action: str) -> list[str]:
@@ -150,16 +163,55 @@ def bind(library, name, result, arguments):
     return function
 
 
-def accounting_snapshot(handle=None):
+class JobMembers(ctypes.Structure):
+    _fields_ = [("assigned", ctypes.c_uint32), ("count", ctypes.c_uint32),
+                ("pids", ctypes.c_size_t * 8)]
+
+
+def query_job(handle, kind, result):
     # A null handle selects the calling process's immediate job, including
     # when the runner already placed the parent in an outer Windows job.
     query = bind(ctypes.WinDLL("kernel32", use_last_error=True), "QueryInformationJobObject",
                  ctypes.c_int32, [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p,
                                    ctypes.c_uint32, ctypes.c_void_p])
-    accounting = Accounting()
-    if not query(handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+    if not query(handle, kind, ctypes.byref(result), ctypes.sizeof(result), None):
         raise ctypes.WinError(ctypes.get_last_error())
-    return accounting
+    return result
+
+
+def job_members(directory: Path) -> dict[int, str]:
+    # A hidden console can still have a real system console host. Verify its
+    # absolute executable in the live job. A matching basename is insufficient.
+    members = query_job(None, 3, JobMembers())
+    require(0 < members.count == members.assigned <= len(members.pids), "incomplete job process list")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer, integer = ctypes.c_void_p, ctypes.c_uint32
+    system = bind(kernel, "GetSystemDirectoryW", integer, [ctypes.c_wchar_p, integer])
+    open_process = bind(kernel, "OpenProcess", pointer, [integer, ctypes.c_int32, integer])
+    close = bind(kernel, "CloseHandle", ctypes.c_int32, [pointer])
+    image = bind(kernel, "QueryFullProcessImageNameW", ctypes.c_int32,
+                 [pointer, integer, ctypes.c_wchar_p, ctypes.POINTER(integer)])
+    buffer = ctypes.create_unicode_buffer(32768)
+    require(0 < system(buffer, len(buffer)) < len(buffer), "system directory unavailable")
+    allowed = {Path(sys.executable): "worker", directory / "taba.exe": "receiver",
+               Path(buffer.value) / "conhost.exe": "conhost"}
+    observed = {}
+    for pid in members.pids[:members.count]:
+        handle = open_process(0x1000, 0, pid)
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            size = integer(len(buffer))
+            if not image(handle, 0, buffer, ctypes.byref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            path = Path(buffer[:size.value])
+            require(path in allowed, f"unexpected executable in invocation job: {path.name}")
+            observed[pid] = allowed[path]
+        finally:
+            if not close(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+    require(len(observed) == members.count, "duplicate job process ID")
+    return observed
 
 
 class WindowsJob:
@@ -191,7 +243,7 @@ class WindowsJob:
     def wait_empty(self):
         deadline = time.monotonic() + 5
         while True:
-            accounting = accounting_snapshot(self.handle)
+            accounting = query_job(self.handle, 1, Accounting())
             if accounting.ActiveProcesses == 0:
                 return accounting
             require(time.monotonic() < deadline, "worker left a live receiver or compiler process")
@@ -228,8 +280,11 @@ def run_worker(arguments: list[str], environment: dict[str, str], directory: Pat
         result = json.loads(output)
         if arguments[0] == "invoke":
             require(accounting.TotalTerminatedProcesses == 0, "job forcibly terminated a process")
-            verify_receiver((directory / "invocations.bin").read_bytes(), process.pid,
-                            result["setup_processes"], accounting.TotalProcesses)
+            pid = receiver_pid((directory / "invocations.bin").read_bytes(), process.pid)
+            before = {int(k): v for k, v in result.pop("before").items()}
+            after = {int(k): v for k, v in result.pop("after").items()}
+            verify_members(before, after, process.pid, pid, accounting.TotalProcesses)
+            result["consoles"] = list(after.values()).count("conhost")
         completed = True
         return result
     finally:
@@ -265,7 +320,7 @@ def check_hresult(result, operation):
     require(result == 0, f"{operation} returned HRESULT 0x{result & 0xffffffff:08x}")
 
 
-def invoke_com(directory: Path, action: str, paths: list[str]) -> int:
+def invoke_com(directory: Path, action: str, paths: list[str]) -> dict[int, str]:
     pointer = ctypes.c_void_p
     output_pointer = ctypes.POINTER(pointer)
     hresult = ctypes.c_int32
@@ -297,8 +352,7 @@ def invoke_com(directory: Path, action: str, paths: list[str]) -> int:
         check_hresult(com_method(array, 7, hresult, [ctypes.POINTER(ctypes.c_uint32)])(
             array, ctypes.byref(count)), "IShellItemArray.GetCount")
         require(count.value == len(paths), "native shell array item count differs")
-        setup = accounting_snapshot()
-        require(setup.ActiveProcesses == 1, f"setup left {setup.ActiveProcesses} active job processes")
+        setup = job_members(directory)
         library = ctypes.WinDLL(str(directory / "taba_explorer.dll"), winmode=0x900)
         get_class = bind(library, "DllGetClassObject", hresult,
                          [ctypes.POINTER(Guid), ctypes.POINTER(Guid), output_pointer])
@@ -322,7 +376,7 @@ def invoke_com(directory: Path, action: str, paths: list[str]) -> int:
         release(command)
         release(factory)
         check_hresult(can_unload(), "final DllCanUnloadNow")
-        return setup.TotalProcesses
+        return setup
     finally:
         release(array)
         release(command)
@@ -355,8 +409,15 @@ def verify_invocation(directory: Path, action: str) -> dict:
         time.sleep(0.02)
     verify_capture(arguments_path.read_bytes(), input_path.read_bytes(),
                    str(directory / "taba.exe"), action, paths)
+    after = job_members(directory)
+    (directory / "observed").touch(exist_ok=False)
+    deadline = time.monotonic() + 5
+    while not (directory / "finished").is_file():
+        require(time.monotonic() < deadline, "receiver did not acknowledge observation")
+        time.sleep(0.02)
+    require((directory / "finished").read_bytes() == b"ok", "invalid receiver completion")
     return {"action": action, "items": len(paths), "bytes": len(frame),
-            "pipe_stress": stress, "setup_processes": setup}
+            "pipe_stress": stress, "before": setup, "after": after}
 
 
 def pe_machine(path: Path) -> int:
@@ -408,12 +469,13 @@ def verify(dll: Path) -> None:
                 private.mkdir()
                 worker_environment[variable] = str(private)
             worker_environment.pop("TABA_EXPLORER_PIPE_STRESS", None)
+            worker_environment["TABA_EXPLORER_OBSERVE"] = "1"
             if action == "quick-add":
                 worker_environment["TABA_EXPLORER_PIPE_STRESS"] = "1"
             result = run_worker(["invoke", str(directory), action], worker_environment, directory, 120)
             require(result.get("action") == action, "worker reported another action")
             print(f"OK {action} items={result['items']} bytes={result['bytes']} "
-                  f"pipe_stress={result['pipe_stress']} setup={result['setup_processes']} receivers=1", flush=True)
+                  f"pipe_stress={result['pipe_stress']} conhost={result['consoles']} receivers=1", flush=True)
     print("PASS all six packaged Explorer COM invocations; isolated files and processes cleaned")
 
 
@@ -448,14 +510,26 @@ def self_test() -> None:
     class RegressionTests(unittest.TestCase):
         def test_job_counts_exactly_one_receiver_after_setup(self):
             pid = struct.pack("<I", 17)
-            verify_receiver(pid, 23, 1, 2)
-            verify_receiver(pid, 23, 3, 4)
+            self.assertEqual(receiver_pid(pid, 23), 17)
             for record in (b"", pid[:3], pid * 2, bytes(4), struct.pack("<I", 23)):
                 with self.subTest(record=record), self.assertRaises(ValueError):
-                    verify_receiver(record, 23, 1, 2)
-            for before, total in ((0, 1), (1, 1), (1, 4), (3, 5)):
-                with self.subTest(before=before, total=total), self.assertRaises(ValueError):
-                    verify_receiver(pid, 23, before, total)
+                    receiver_pid(record, 23)
+
+        def test_console_host_is_distinct_from_a_duplicate_receiver(self):
+            before = {23: "worker"}
+            both = {**before, 17: "receiver"}
+            verify_members(before, both, 23, 17, 2)
+            setup = {**before, 31: "conhost"}
+            active = {**both, 31: "conhost", 32: "conhost"}
+            verify_members(setup, active, 23, 17, 4)
+            for initial, final, total in (
+                (before, both, 3), (before, active, 4), (setup, both, 2),
+                (before, {**both, 33: "receiver"}, 3), (before, {**both, 33: "worker"}, 3),
+                (before, {**both, 33: "other"}, 3), (before, {**before, 61: "receiver"}, 2),
+                ({**before, 31: "receiver"}, active, 4),
+            ):
+                with self.subTest(final=final, total=total), self.assertRaises(ValueError):
+                    verify_members(initial, final, 23, 17, total)
 
         def test_protocol_preserves_order_and_special_characters(self):
             paths = [r"C:\synthetic\- 中文 🦀 %PATH% & (x)^!.zip", r"C:\a b\two.zip"]
@@ -511,6 +585,7 @@ def self_test() -> None:
                 self.assertEqual(ctypes.sizeof(BasicLimits), 64)
                 self.assertEqual(ctypes.sizeof(ExtendedLimits), 144)
                 self.assertEqual(ctypes.sizeof(Accounting), 48)
+                self.assertEqual(ctypes.sizeof(JobMembers), 72)
 
         def test_pe_architecture_reader_rejects_truncation(self):
             with tempfile.TemporaryDirectory(prefix="explorer-pe-test-") as directory:
