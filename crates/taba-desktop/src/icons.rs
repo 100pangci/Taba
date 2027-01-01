@@ -82,6 +82,7 @@ fn menu(cmd: Cmd) -> &'static str {
             include_str!("../resources/fluent/ic_fluent_filter_dismiss_16_regular.svg")
         }
         Cmd::Settings => include_str!("../resources/fluent/ic_fluent_settings_16_regular.svg"),
+        Cmd::Integration => include_str!("../resources/fluent/ic_fluent_settings_16_regular.svg"),
         Cmd::Layout => include_str!("../resources/fluent/ic_fluent_table_settings_16_regular.svg"),
         Cmd::Reset => include_str!("../resources/fluent/ic_fluent_arrow_reset_24_regular.svg"),
         Cmd::Mouse => include_str!("../resources/fluent/ic_fluent_cursor_16_regular.svg"),

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -67,6 +68,59 @@ class PrivateDisplay(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.connect(name, self.server)
             open_display.assert_not_called()
+
+
+class WindowProbe(unittest.TestCase):
+    def test_interleaved_windows_require_fresh_complete_observations(self):
+        layout = runpy.run_path(str(Path(__file__).with_name('verify_integration_gui.py')))['window_layout']
+        focused = b'TABA_UI frame active=true loading=false busy=false depth=0\n'
+        blurred = focused.replace(b'active=true', b'active=false')
+        first = focused + b'TABA_UI layout rows=1 cursor=0 top=0 tabs=1 active_tab=1 targets=\n'
+        second = first.replace(b'cursor=0', b'cursor=1')
+        primary = focused + b'TABA_UI layout rows=4 cursor=1 top=0 tabs=10 active_tab=10 targets=\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'observations'
+            path.write_bytes(first + primary + second[:-1])
+            self.assertIsNone(layout(path, len(first), 1))
+            self.assertEqual(layout(path, len(first), 10), (4, 1, 0, 10))
+            path.write_bytes(first + primary + second + primary.replace(focused, blurred))
+            self.assertEqual(layout(path, 0, 1), (1, 1, 0, 1))
+            self.assertIsNone(layout(path, 0, 10))
+            self.assertIsNone(layout(path, len(first + primary + second), 1))
+            self.assertIsNone(layout(path, 0, 2))
+            for state in (blurred, focused.replace(b'loading=false', b'loading=true'), b''):
+                path.write_bytes(first.replace(focused, state))
+                self.assertIsNone(layout(path, 0, 1))
+
+
+class SelectionServer(unittest.TestCase):
+    def test_reader_binds_both_x_servers_to_their_recorded_authority(self):
+        check = runpy.run_path(str(Path(__file__).with_name('read_x_selection.py')))['selection_server']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / 'clients'
+            home.mkdir()
+            client = home / 'client-authority'
+            nested = home / 'run' / 'nested-auth'
+            nested.parent.mkdir()
+            outside = root / 'other'
+            for path in (client, nested, outside):
+                path.touch()
+            for name, path, native in ((':47', client, ''), (':48', nested, 'wayland-2')):
+                pair = home / 'server-pair'
+                pair.write_text(f'{name}\n{path}\n{native}\n')
+                self.assertEqual(check(home, name, path), name)
+                for display_name, cookie in ((':49', path), (name, outside),
+                                             (name, nested if path == client else client)):
+                    with self.assertRaises(ValueError):
+                        check(home, display_name, cookie)
+            for display_name, path in (('localhost:0', client), (':47', outside)):
+                pair.write_text(f'{display_name}\n{path}\n\n')
+                with self.assertRaises(ValueError):
+                    check(home, display_name, path)
+            pair.unlink()
+            with self.assertRaises(FileNotFoundError):
+                check(home, ':47', client)
 
 
 if __name__ == '__main__':

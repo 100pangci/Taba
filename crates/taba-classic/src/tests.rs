@@ -286,8 +286,20 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 }
                 let old_id = ui.tab_id();
                 let before = ui.tab_index();
+                #[cfg(not(feature = "integration"))]
+                if cmd == Integration {
+                    assert!(ui.commands(Menu::Main(cmd.menu())).contains(&cmd));
+                    assert_eq!(
+                        ui.reason(cmd).as_deref(),
+                        Some(ui.language().text("integration.full"))
+                    );
+                    ui.execute(cmd);
+                    assert!(ui.dialogs.is_empty());
+                    continue;
+                }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    Integration => assert_eq!(ui.dialogs[0].title, "系统集成"),
                     NewTab | DuplicateTab | ReopenTab | RestoreSession => {
                         settle(&mut ui);
                         assert_eq!(ui.tab_count(), 2);
@@ -3684,6 +3696,12 @@ fn inline_validation_marks_only_the_invalid_field_in_both_languages() {
         let mut ui = run(dir.path(), terminal);
         focus(&mut ui, "打印机驱动.zip");
         ui.execute(Cmd::Add);
+        assert_eq!(ui.dialogs[0].get("name"), "打印机驱动.zip.zip");
+        assert!(!frame(&mut ui).tiles.iter().any(|t| t.role == Role::Error));
+        // The safe suggestion no longer collides. Enter the source name to
+        // exercise the same overwrite guard as a user editing the field.
+        ui.dialogs[0].set("name", "打印机驱动.zip");
+        ui.changed();
         for (language, name) in [
             (Language::Chinese, "文件名"),
             (Language::English, "File name"),

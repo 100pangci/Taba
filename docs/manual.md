@@ -12,6 +12,16 @@ Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CL
 
 [安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
+## 系统集成复验
+
+在 Linux 隔离终端用 `python -I scripts/verify_integration_pty.py "$exe"` 复验真实按键、鼠标、确认前取消、安装和撤销后的 CLI 读回，以及退出后终端属性恢复。需要本文 PTY 与查看器复验使用的 pyte 和 Pillow。
+
+完整包从“选项 → 系统集成”或 `integration` 子命令管理。操作、脚本、升级和卸载见[系统集成](integration.md)。验收只使用全新的用户数据和合成归档。普通用户的默认应用和现有菜单都不应参与测试。
+
+- 在 Linux 安装发行版的 `desktop-file-utils`。运行 `python3 -I scripts/verify_integration.py "$exe"`，复验旧版登记迁移、并发锁、第三方接管、程序移动及中断保护。运行 `python3 -I scripts/verify_integration_gui.py "$exe" "$lab/integration-x11" x11`，再以新目录和 `wayland` 重测。脚本使用本文的隔离 KWin 环境和 Python Xlib，核对面板操作、转发清单、新窗口、五种表单的取消和实际产物。界面截图只保留不含真实路径的面板和确认页。CI 的 Xvfb 只覆盖 X11。
+- Windows x64 在 64 位 Python 及 MSVC 构建环境中运行 `python -I scripts/verify_integration_windows.py "$out/taba.exe"` 和 `python -I scripts/verify_explorer.py "$out/taba_explorer.dll"`。前者在 `HKCU\Software\TabaIntegrationTest\<随机标识>\Classes` 下核对注册表值、修复、旧登记、第三方接管和撤销。后者在临时目录构造系统选择列表，再直接加载 DLL，调用六个 COM 命令。每次只允许新增一个接收程序。核对作业内的实际可执行文件路径、进程号、启动总数、参数和长清单。工作进程和接收程序各自可能带一个系统目录中的控制台宿主，单独核对。夹具不进发行包。自动检查不代表 Explorer 桌面交互已通过。
+- 隔离桌面人工复核时，先安装，再移动完整包并修复。分别在 Dolphin、Nautilus、Explorer 中右键多选含空格、中文、百分号、开头短横线的不同归档，逐页核对。Linux 再加入换行和引号。确认先取消不会交付，再执行并独立解包。撤销后检查系统默认和第三方登记原样保留。签名身份包的新式菜单单独验证。
+
 # Linux 构建与复验
 
 Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。只输出一个包含 GUI、TUI 和 CLI 的完整包；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
@@ -76,6 +86,8 @@ done
 在宽 650 的窗口里复制地址，在隐藏及临时显示的密码框测试复制和剪切，粘贴原地址回车打开。搜索时由 Rime 以拼音提交「中文」，复制、剪切、粘贴，切换主题及语言再确认。只允许提取唯一匹配项并校验实际内容。截图仅截取合成的查询区域。GPUI 0.3 未提供 XIM 就绪回调，有 XIM 配置的 X11 启动会先异步让出四轮事件处理（每轮 8 毫秒）再映射窗口，极慢或启动后才出现的输入法仍可能需要重开窗口。
 
 ### Dolphin 与两种显示协议
+
+测试直接 X11 和嵌套 XWayland 的增量剪贴板时，读取器先比对隔离环境记录的显示号及客户授权文件，再读取合成 URI。记录缺失、远程显示或授权文件不匹配时退出，不接触其他桌面的选择。用 `python -I scripts/test_private_display.py` 验证这些边界，使用下文真实文件管理器步骤核对实际字节。
 
 下面的脚本在私有桌面里用真实 Dolphin 测试。使用前创建私有结果目录，依赖与上述桌面路线相同，还需要 Dolphin 和系统 7z。原生 Wayland 拖到 Xwayland 时，用 Tesseract 的 eng 词库识别测试会话中 Dolphin 的复制选项。每个用例独立运行，失败后保留退出码。调试用的坐标针对脚本构建的虚拟显示器，不能用当前桌面替代。
 

@@ -19,7 +19,7 @@ try {
   [void](New-Item -ItemType Directory -Path $log -Force)
   $portable="$root/完整 Taba"
   [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $zip).Path,(Join-Path $TabaRoot $portable))
-  foreach($p in 'taba.exe','engine/7z.dll'){
+  foreach($p in 'taba.exe','taba_explorer.dll','engine/7z.dll'){
     if ((Get-FileHash -LiteralPath "$portable/$p").Hash -ne (Get-FileHash -LiteralPath "target/release/$p").Hash){throw "二进制不一致 $p"}
   }
   Invoke-TabaLogged "$log/pe.log" python @('scripts/pe_audit.py',$portable,'--variant','full')
@@ -30,7 +30,7 @@ try {
   # Exercise the packaged processes from a separate working directory. Each harness
   # constrains only its own test child, never PATH for the shell or the system.
   $machine=[ordered]@{run=$id;sha256=$hash;bytes=(Get-Item -LiteralPath $zip).Length;os=[Environment]::OSVersion.VersionString;ps=$PSVersionTable.PSVersion.ToString();probe_skipped=$SkipDesktopProbe.IsPresent;files=@()}
-  foreach($p in @($exe,"$portable/engine/7z.dll","$portable/engine/7z2606-src.tar.xz")){
+  foreach($p in @($exe,"$portable/taba_explorer.dll","$portable/engine/7z.dll","$portable/engine/7z2606-src.tar.xz")){
     $machine.files+=@([ordered]@{path=$p.Substring($root.Length+1);bytes=(Get-Item -LiteralPath $p).Length;sha256=(Get-FileHash -LiteralPath $p).Hash.ToLowerInvariant()})
   }
   $machine|ConvertTo-Json -Depth 8|Set-Content -LiteralPath "$log/package.json" -Encoding utf8NoBOM

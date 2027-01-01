@@ -22,6 +22,7 @@ ACCEPT = EVIDENCE / "accept"
 NAME = PACKAGES["windows"].stem()
 BINS = {
     "完整 Taba/taba.exe": "target/release/taba.exe",
+    "完整 Taba/taba_explorer.dll": "target/release/taba_explorer.dll",
     "完整 Taba/engine/7z.dll": "engine/7z.dll",
     "完整 Taba/engine/7z2606-src.tar.xz": "engine/7z2606-src.tar.xz",
 }
@@ -64,6 +65,15 @@ def source_hashes():
             and p.suffix
             in {".rs", ".cpp", ".h", ".zip", ".rar", ".toml", ".ico", ".rc"}
         ]
+    for pattern in (
+        "crates/taba-core/resources/i18n/*.json",
+        "crates/taba-classic/resources/themes/*.json",
+        "crates/taba-desktop/resources/fluent/manifest.json",
+        "crates/taba-desktop/resources/fluent/ic_fluent_*.svg",
+        "packaging/windows/action-*.xml",
+        "packaging/windows/README.md",
+    ):
+        files.extend(ROOT.glob(pattern))
     return hashes(files)
 
 
@@ -169,6 +179,7 @@ def verify_package(pkg):
                     "engine/License.txt",
                     "engine/7z2606-src.tar.xz",
                     "taba.exe",
+                    "taba_explorer.dll",
                     "engine/7z.dll",
                     "third-party/cargo-licenses.tsv",
                 ]

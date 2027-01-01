@@ -2,6 +2,7 @@ mod dialog;
 mod file_icons;
 mod files;
 mod icons;
+mod instance;
 #[cfg(test)]
 mod multi_window_tests;
 mod paint;
@@ -9,7 +10,9 @@ mod paint;
 mod tests;
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
-use std::{path::PathBuf, time::Duration};
+#[cfg(all(windows, test))]
+use std::path::PathBuf;
+use std::time::Duration;
 use taba_classic::{Mods, PlatformRequest, Pointer, Preferences, Scene, ThemeChoice, Ui};
 
 struct Desktop {
@@ -140,7 +143,9 @@ impl Desktop {
         }));
         view._window_observers
             .push(cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+                if window.is_window_active() {
+                    instance::activated(window, cx);
+                } else {
                     if this
                         .edit
                         .as_ref()
@@ -544,27 +549,26 @@ fn open_desktop_window(
     )
 }
 
-pub fn run(target: Option<PathBuf>) {
-    taba_core::with_archive_cleanup(|| desktop(target))
+pub fn run(request: taba_core::integration::Launch) -> taba_core::Result<()> {
+    taba_core::with_archive_cleanup(|| instance::run(request))
 }
-fn desktop(target: Option<PathBuf>) {
-    // Opt-in timing for the product binary. It emits no filename or contents.
-    let start = std::time::Instant::now();
-    let measure =
-        std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1") && target.is_some();
-    // The directory remembered by settings may live on an unavailable share.
-    // Start its probe and listing while GPUI brings up the window.
-    let mut ui = Ui::desktop(target, Preferences::load());
-    ui.resume_edits();
+fn desktop(ui: Ui, probe: Option<std::time::Instant>, inbox: Option<instance::Inbox>) {
     gpui_kit::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             let open = move |cx: &mut App| {
-                open_desktop_window(ui, !measure, measure.then_some(start), cx)
-                    .detach_and_log_err(cx);
-                if !measure {
+                let first = open_desktop_window(ui, probe.is_none(), probe, cx);
+                cx.spawn(async move |cx| {
+                    first.await?;
+                    if let Some(inbox) = inbox {
+                        cx.update(|cx| inbox.start(cx));
+                    }
+                    Result::<()>::Ok(())
+                })
+                .detach_and_log_err(cx);
+                if probe.is_none() {
                     cx.activate(true);
                 }
             };

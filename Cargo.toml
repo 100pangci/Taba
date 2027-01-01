@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/taba-core", "crates/taba-classic", "crates/taba-console", "crates/taba-desktop"]
+members = ["crates/taba-core", "crates/taba-classic", "crates/taba-console", "crates/taba-desktop", "crates/taba-explorer"]
 
 [workspace.package]
 version = "0.1.0"

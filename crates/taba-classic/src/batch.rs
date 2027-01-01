@@ -231,6 +231,7 @@ pub(crate) struct BatchKey {
 }
 
 pub(crate) struct BatchState {
+    fixed_layout: Option<String>,
     pub key: Option<BatchKey>,
     pub control: Option<Control>,
     pub rx: Option<mpsc::Receiver<Result<BatchPlans>>>,
@@ -241,7 +242,11 @@ pub(crate) struct BatchState {
 
 impl BatchState {
     pub fn new() -> Self {
+        Self::with_layout(None)
+    }
+    fn with_layout(layout: Option<&str>) -> Self {
         Self {
+            fixed_layout: layout.map(str::to_owned),
             key: None,
             control: None,
             rx: None,
@@ -270,6 +275,26 @@ const LAYOUT_LABELS: [&str; 5] = [
     "batch.same",
     "form.smart",
 ];
+
+#[cfg(feature = "integration")]
+#[derive(Clone, Copy)]
+pub(super) enum LaunchBatchMode {
+    Here,
+    Named,
+    Editable,
+}
+
+#[cfg(feature = "integration")]
+impl LaunchBatchMode {
+    fn layout(self) -> Option<&'static str> {
+        match self {
+            Self::Here => Some("here"),
+            Self::Named => Some("beside"),
+            Self::Editable => None,
+        }
+    }
+}
+
 pub(crate) fn layout_names() -> [&'static str; 5] {
     LAYOUT_LABELS
 }
@@ -279,7 +304,11 @@ fn byte_summary(bytes: Option<u64>) -> Argument {
 }
 pub(crate) const LAYOUTS: [&str; 5] = ["per-archive", "preserve", "merge", "beside", "smart"];
 
-pub(crate) fn parse_key(d: &Dialog, paths: &[PathBuf]) -> Result<BatchKey> {
+pub(crate) fn parse_key(
+    d: &Dialog,
+    paths: &[PathBuf],
+    fixed_layout: Option<&str>,
+) -> Result<BatchKey> {
     if matches!(d.sheet, Sheet::Batch { test: true, .. }) {
         return Ok(BatchKey {
             paths: paths.to_vec(),
@@ -288,6 +317,20 @@ pub(crate) fn parse_key(d: &Dialog, paths: &[PathBuf]) -> Result<BatchKey> {
             scan: d.index("scan") == 1,
             recursive: d.index("recursive") == 1,
             conflict: Conflict::Fail,
+        });
+    }
+    if let Some(layout) = fixed_layout {
+        let conflict = POLICIES
+            .get(d.index("conflict"))
+            .copied()
+            .ok_or_else(|| Error::option("batch.unknown_conflict"))?;
+        return Ok(BatchKey {
+            paths: paths.to_vec(),
+            dest: None,
+            layout: layout.to_owned(),
+            scan: false,
+            recursive: false,
+            conflict,
         });
     }
     let text = d.get("path");
@@ -317,15 +360,59 @@ pub(crate) fn parse_key(d: &Dialog, paths: &[PathBuf]) -> Result<BatchKey> {
 fn preview_plans(key: &BatchKey, edited: Option<BatchPlans>, c: &Control) -> Result<BatchPlans> {
     let mut batch = match edited {
         Some(batch) => batch,
-        None => BatchPlans::from_core(taba_core::queue::batch(
-            key.paths.clone(),
-            key.dest.clone(),
-            &key.layout,
-            key.scan,
-            key.recursive,
-            key.conflict,
-            c,
-        )?),
+        None => {
+            let fixed = key.dest.is_none() && matches!(key.layout.as_str(), "here" | "beside");
+            let core_layout = if fixed { "beside" } else { &key.layout };
+            // The core uses a missing destination for tests. Fixed shell
+            // layouts still need extraction operations, one per source.
+            let destination = if fixed {
+                Some(
+                    key.paths
+                        .first()
+                        .and_then(|p| p.parent())
+                        .ok_or_else(|| Error::option("plan.name"))?
+                        .to_owned(),
+                )
+            } else {
+                key.dest.clone()
+            };
+            let mut plans = taba_core::queue::batch(
+                key.paths.clone(),
+                destination,
+                core_layout,
+                key.scan,
+                key.recursive,
+                key.conflict,
+                c,
+            )?;
+            if fixed {
+                for plan in &mut plans {
+                    let destination = if key.layout == "here" {
+                        plan.source
+                            .parent()
+                            .ok_or_else(|| Error::option("plan.name"))?
+                            .to_owned()
+                    } else {
+                        suggest_dest(&plan.source)
+                    };
+                    plan.set_destination(Some(destination));
+                }
+                let order: std::collections::HashMap<_, _> = key
+                    .paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| (path, i))
+                    .collect();
+                plans.sort_by_key(|plan| {
+                    std::iter::once(&plan.source)
+                        .chain(&plan.members)
+                        .filter_map(|path| order.get(path).copied())
+                        .min()
+                        .unwrap_or(usize::MAX)
+                });
+            }
+            BatchPlans::from_core(plans)
+        }
     };
     let mut mapped = std::collections::HashSet::new();
     let mut budget = Budget::default();
@@ -524,33 +611,72 @@ pub(crate) fn job_id(value: &serde_json::Value) -> Option<String> {
 
 impl Ui {
     pub(super) fn batch_form(&mut self, paths: Vec<PathBuf>, test: bool, directories: bool) {
+        self.show_batch_form(paths, test, directories, None, None, false);
+    }
+
+    #[cfg(feature = "integration")]
+    pub(super) fn integration_batch_form(
+        &mut self,
+        paths: Vec<PathBuf>,
+        mode: LaunchBatchMode,
+        destination: PathBuf,
+    ) {
+        self.show_batch_form(paths, false, false, mode.layout(), Some(destination), true);
+    }
+
+    fn show_batch_form(
+        &mut self,
+        paths: Vec<PathBuf>,
+        test: bool,
+        directories: bool,
+        fixed_layout: Option<&str>,
+        initial_dest: Option<PathBuf>,
+        external: bool,
+    ) {
         let mut d = Dialog::named(
             Sheet::Batch { test, paths },
             if test { "menu.tests" } else { "menu.batch" },
             &[Button::Ok, Button::Details, Button::Close],
         );
-        let dir = self.current_dir();
-        let policy = conflict_choice(self.prefs.conflict);
-        d.fields = vec![
-            Field::text("path", "form.dest", dir.display().to_string()),
-            Field::link("browse", Button::Browse),
-            Field::choice("layout", "batch.layout", layout_names(), 0),
-            Field::check("scan", "batch.scan", true),
-            Field::check("recursive", "batch.recurse", false),
-            policy,
-            #[cfg(any(windows, target_os = "linux"))]
-            Field::check("background", "form.bg", false),
-            Field::password("pass", "batch.common"),
-        ];
         if test {
-            d.fields
-                .retain(|f| !matches!(f.id, "path" | "browse" | "layout" | "conflict"));
+            d.fields = Vec::new();
+            if directories {
+                d.fields.push(Field::check("scan", "batch.scan", true));
+                d.fields
+                    .push(Field::check("recursive", "batch.recurse", false));
+            }
+        } else if fixed_layout.is_none() {
+            let dir = initial_dest.unwrap_or_else(|| self.current_dir());
+            d.fields = vec![
+                Field::text("path", "form.dest", dir.display().to_string()),
+                Field::link("browse", Button::Browse),
+                Field::choice("layout", "batch.layout", layout_names(), 0),
+            ];
+            if directories {
+                d.fields.push(Field::check("scan", "batch.scan", true));
+                d.fields
+                    .push(Field::check("recursive", "batch.recurse", false));
+            }
+        } else {
+            d.fields = Vec::new();
         }
-        if !directories {
-            d.fields.retain(|f| !matches!(f.id, "scan" | "recursive"));
+        if !test {
+            let conflict = if external {
+                Conflict::Fail
+            } else {
+                self.prefs.conflict
+            };
+            d.fields.push(conflict_choice(conflict));
         }
-        d.binding.source = self.browser.snapshot(false);
-        self.batch = Some(BatchState::new());
+        #[cfg(any(windows, target_os = "linux"))]
+        d.fields.push(Field::check("background", "form.bg", false));
+        d.fields.push(Field::password("pass", "batch.common"));
+        d.binding.source = if external {
+            None
+        } else {
+            self.browser.snapshot(false)
+        };
+        self.batch = Some(BatchState::with_layout(fixed_layout));
         self.push(d);
         self.refresh_batch();
     }
@@ -594,7 +720,11 @@ impl Ui {
             return;
         };
         let paths = paths.clone();
-        let parsed = parse_key(d, &paths);
+        let fixed_layout = self
+            .batch
+            .as_ref()
+            .and_then(|batch| batch.fixed_layout.as_deref());
+        let parsed = parse_key(d, &paths, fixed_layout);
         let pending_key = self.batch.as_ref().and_then(|b| b.key.clone());
         match parsed {
             Ok(key) => {
@@ -623,6 +753,15 @@ impl Ui {
     pub(super) fn render_batch_lines(&mut self) {
         use Argument::{Raw, Text};
         let lang = self.language();
+        let fixed_layout = self
+            .batch
+            .as_ref()
+            .and_then(|batch| batch.fixed_layout.as_deref())
+            .map(|layout| match layout {
+                "here" => "integration.here",
+                "beside" => "integration.named",
+                _ => "form.unknown",
+            });
         let Some(d) = self.dialogs.last_mut() else {
             return;
         };
@@ -639,6 +778,8 @@ impl Ui {
         ));
         if test {
             d.message(Message::new("batch.test", []));
+        } else if let Some(layout) = fixed_layout {
+            d.message(Message::text(layout));
         } else {
             let layout = LAYOUT_LABELS
                 .get(d.index("layout"))
@@ -836,7 +977,9 @@ impl Ui {
             ),
             Field::check("included", "batch.enabled", true),
         ];
-        if plans.infos.iter().any(|i| i.dest.is_some()) {
+        if self.batch.as_ref().is_none_or(|b| b.fixed_layout.is_none())
+            && plans.infos.iter().any(|i| i.dest.is_some())
+        {
             d.fields.push(Field::text("path", "batch.distinct", ""));
             d.fields.push(Field::link("browse", Button::Browse));
         }
@@ -901,7 +1044,9 @@ impl Ui {
             .get(index)
             .ok_or_else(|| Error::option("queue.child_stale"))?;
         let selected = d.index("included") == 1;
-        let dest = if row.dest.is_some() {
+        let dest = if state.fixed_layout.is_some() {
+            row.dest.clone()
+        } else if row.dest.is_some() {
             if d.get("path").is_empty() {
                 return Err(Error::option("batch.enter"));
             }
@@ -944,3 +1089,6 @@ impl Ui {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

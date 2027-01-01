@@ -1,5 +1,6 @@
 """Read only verify_dolphin.py's synthetic selection on its private X server."""
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -8,23 +9,32 @@ from zipfile import ZipFile
 from Xlib import X, display
 
 
+def selection_server(home, display_name, authority):
+    pair = home / 'server-pair'
+    if pair.is_symlink():
+        raise ValueError('not a private display record')
+    name, path, _ = pair.read_text().splitlines()
+    cookie = Path(authority).resolve(strict=True)
+    if (not re.fullmatch(r':[0-9]+', name) or display_name != name
+            or not cookie.is_relative_to(home) or not cookie.is_file()
+            or cookie != Path(path).resolve(strict=True)):
+        raise ValueError('display or authority differs from the private test server')
+    return name
+
+
 def private_display():
     home = Path.home().resolve(strict=True)
     assert os.environ['TABA_VIRTUAL_KWIN'] == '1'
     assert home.name == 'clients' and home.parent.parent == Path('/tmp')
     assert home.parent.name.startswith('taba-kde.') and not os.getenv('WAYLAND_DISPLAY')
-    cookie = Path(os.environ['XAUTHORITY']).resolve(strict=True)
-    assert cookie.is_relative_to(home)
-    if cookie != home/'authority':
-        name, path, _ = (home/'server-pair').read_text().splitlines()
-        assert name == os.environ['DISPLAY'] and cookie == Path(path).resolve(strict=True)
+    name = selection_server(home, os.environ['DISPLAY'], os.environ['XAUTHORITY'])
     root, = (home/'run/taba/transfers').glob('send-*/files')
     with ZipFile(home/'work/outer.zip') as z:
         assert len(z.namelist()) in (1024, 8500)
         if dolphin:
             root = home/'to'
         expected = b''.join(((root/name).as_uri() + '\r\n').encode() for name in z.namelist())
-    return display.Display(), expected
+    return display.Display(name), expected
 
 
 def read():

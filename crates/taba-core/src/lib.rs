@@ -4,6 +4,8 @@ pub use compound::with_archive_cleanup;
 mod delivery;
 pub mod edit;
 mod engine;
+#[cfg(feature = "integration")]
+pub mod integration;
 pub mod manage;
 mod model;
 mod paths;

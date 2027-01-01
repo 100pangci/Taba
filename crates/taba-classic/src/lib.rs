@@ -17,6 +17,10 @@ mod edits;
 pub use edits::DocumentDialog;
 mod queue_ui;
 mod request;
+#[cfg(feature = "integration")]
+mod shell;
+#[cfg(feature = "integration")]
+mod system_integration;
 pub use request::Review;
 mod actions;
 mod form;
@@ -462,6 +466,8 @@ pub struct Ui {
     return_focus: Focus,
     last_open: Option<PathBuf>,
     rar_pending: Option<(Control, mpsc::Receiver<RarReply>)>,
+    #[cfg(feature = "integration")]
+    shell_pending: Option<shell::Pending>,
     rar_identity: Option<rar::ProbeIdentity>,
     rar_checked: Option<Instant>,
     pub(crate) rar_probe: Option<serde_json::Value>,
@@ -560,6 +566,8 @@ impl Ui {
             return_focus: Focus::List,
             last_open: None,
             rar_pending: None,
+            #[cfg(feature = "integration")]
+            shell_pending: None,
             rar_checked: None,
             rar_identity: None,
             rar_probe: None,
@@ -581,6 +589,10 @@ impl Ui {
         }
     }
     pub fn is_loading(&self) -> bool {
+        #[cfg(feature = "integration")]
+        if self.shell_loading() {
+            return true;
+        }
         self.nav.is_some()
             || self.preflight.is_some()
             || self.saves.blocked()

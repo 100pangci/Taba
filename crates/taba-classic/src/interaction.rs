@@ -429,6 +429,10 @@ impl Ui {
                 self.message.clear();
             }
             CycleTheme | CycleLanguage => self.cycle_appearance(cmd == CycleTheme),
+            Integration => {
+                #[cfg(feature = "integration")]
+                self.integration_panel();
+            }
             Mouse => {
                 self.mouse = !self.mouse;
                 self.invalidate_input();
@@ -853,6 +857,10 @@ impl Ui {
         }
     }
     pub fn request_exit(&mut self) {
+        #[cfg(feature = "integration")]
+        if self.cancel_integration_write() {
+            return;
+        }
         self.stop_preflight();
         if self.saves.blocked() || self.pending_exit {
             return;
@@ -928,6 +936,10 @@ impl Ui {
         self.finish_native(Some(p));
     }
     pub fn close_dialog(&mut self) {
+        #[cfg(feature = "integration")]
+        if self.cancel_integration_write() {
+            return;
+        }
         if self.saves.blocked() {
             self.saves.cancel();
             return;
@@ -1029,6 +1041,10 @@ impl Ui {
             return Success(());
         }
         if self.queue_handle_button(b)? {
+            return Success(());
+        }
+        #[cfg(feature = "integration")]
+        if self.integration_button(b)? {
             return Success(());
         }
         if self.view_button(b)?
@@ -1727,6 +1743,13 @@ impl Ui {
             return;
         }
         if k == "escape" {
+            #[cfg(feature = "integration")]
+            if self.shell_loading() {
+                self.stop_shell();
+                self.stop_navigation(true);
+                self.message = self.language().text("nav.stop_read").into();
+                return;
+            }
             if self.nav.is_some() {
                 self.stop_navigation(true);
                 self.message = self.language().text("nav.stop_read").into();

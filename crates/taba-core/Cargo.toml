@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+integration = ["windows-sys/Win32_System_StationsAndDesktops", "windows-sys/Win32_System_RemoteDesktop"]
 viewer-images = ["dep:image"]
 
 [dependencies]

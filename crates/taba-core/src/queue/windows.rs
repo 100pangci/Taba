@@ -1,4 +1,9 @@
 use super::*;
+#[cfg(feature = "integration")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     env,
     fs::File,
@@ -10,6 +15,15 @@ use std::{
 };
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW,
+};
+#[cfg(feature = "integration")]
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetProcessWindowStation, GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+};
+#[cfg(feature = "integration")]
+use windows_sys::Win32::{
+    Foundation::ERROR_ACCESS_DENIED,
+    System::Threading::{SetEvent, WaitForMultipleObjects},
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -60,6 +74,8 @@ use windows_sys::Win32::{
 
 const MAX_IO: usize = 64 * 1024;
 const IO_TIMEOUT_MS: u32 = 4_000;
+#[cfg(feature = "integration")]
+const DESKTOP_IO_TIMEOUT_MS: u32 = 3_000;
 const PIPE_ATTEMPTS: usize = 100;
 
 struct Handle(HANDLE);
@@ -534,6 +550,77 @@ fn pipe_name(dir: &Path, sid: &Sid) -> Result<Vec<u16>> {
         .collect())
 }
 
+#[cfg(feature = "integration")]
+fn desktop_object_name(handle: HANDLE) -> io::Result<String> {
+    let mut needed = 0;
+    unsafe {
+        GetUserObjectInformationW(handle, UOI_NAME, ptr::null_mut(), 0, &mut needed);
+    }
+    if needed < std::mem::size_of::<u16>() as u32 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0_u16; (needed as usize).div_ceil(std::mem::size_of::<u16>())];
+    if unsafe {
+        GetUserObjectInformationW(
+            handle,
+            UOI_NAME,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * std::mem::size_of::<u16>()) as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let length = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16(&buffer[..length])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(feature = "integration")]
+fn desktop_scope() -> io::Result<String> {
+    let mut session = 0;
+    if unsafe {
+        windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+            std::process::id(),
+            &mut session,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let station = unsafe { GetProcessWindowStation() };
+    let thread_id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let desktop = unsafe { GetThreadDesktop(thread_id) };
+    if station.is_null() || desktop.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(format!(
+        "{session}\0{}\0{}",
+        desktop_object_name(station)?,
+        desktop_object_name(desktop)?
+    ))
+}
+
+#[cfg(feature = "integration")]
+fn desktop_pipe_name(key: &str, sid: &Sid) -> Result<Vec<u16>> {
+    let identity = format!(
+        "{}\0{}\0{}",
+        sid.text()
+            .map_err(|error| Error::io(error, "integration"))?,
+        desktop_scope().map_err(|error| Error::io(error, "integration"))?,
+        key
+    );
+    let digest = crate::sha256_hex(identity.as_bytes());
+    Ok(format!(r"\\.\pipe\LOCAL\Taba-Gui-v1-{}", &digest[..32])
+        .encode_utf16()
+        .chain([0])
+        .collect())
+}
+
 fn create_pipe(name: &[u16], sid: &Sid, first: bool) -> io::Result<Handle> {
     let mode = FILE_FLAG_OVERLAPPED
         | PIPE_ACCESS_DUPLEX
@@ -624,7 +711,10 @@ pub(super) fn connect() -> Result<Stream> {
         match open_pipe(&name) {
             Ok(pipe) => {
                 check_process_sid(pipe.0, true, &sid).map_err(|e| Error::io(e, &dir))?;
-                return Ok(Stream { pipe });
+                return Ok(Stream {
+                    pipe,
+                    timeout_ms: IO_TIMEOUT_MS,
+                });
             }
             Err(error)
                 if matches!(
@@ -676,6 +766,39 @@ pub(super) struct Listener {
     connected: bool,
 }
 
+#[cfg(feature = "integration")]
+struct DesktopEvent(Handle);
+
+// This is an owned manual-reset event. SetEvent and WaitForMultipleObjects
+// can run on different threads. The last Arc runs CloseHandle only after both.
+#[cfg(feature = "integration")]
+unsafe impl Send for DesktopEvent {}
+
+#[cfg(feature = "integration")]
+unsafe impl Sync for DesktopEvent {}
+
+#[cfg(feature = "integration")]
+#[derive(Clone)]
+pub(super) struct DesktopControl {
+    event: Arc<DesktopEvent>,
+    stopped: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "integration")]
+impl DesktopControl {
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    pub(super) fn stop(&self) {
+        if !self.stopped.swap(true, Ordering::AcqRel) {
+            unsafe {
+                SetEvent(self.event.0.0);
+            }
+        }
+    }
+}
+
 impl Listener {
     pub(super) fn bind() -> Result<Self> {
         let dir = state()?;
@@ -689,6 +812,42 @@ impl Listener {
             pending: None,
             connected: false,
         })
+    }
+
+    #[cfg(feature = "integration")]
+    pub(super) fn try_bind_desktop(key: &str) -> Result<Option<(Self, DesktopControl)>> {
+        let sid = current_sid().map_err(|error| Error::io(error, "integration"))?;
+        let name = desktop_pipe_name(key, &sid)?;
+        let pipe = match create_pipe(&name, &sid, true) {
+            Ok(pipe) => pipe,
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|value| value as u32),
+                    Some(ERROR_ACCESS_DENIED) | Some(ERROR_ALREADY_EXISTS)
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(Error::io(error, "integration")),
+        };
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(Error::io(io::Error::last_os_error(), "integration"));
+        }
+        let control = DesktopControl {
+            event: Arc::new(DesktopEvent(Handle(event))),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        Ok(Some((
+            Self {
+                name,
+                sid,
+                pipe,
+                pending: None,
+                connected: false,
+            },
+            control,
+        )))
     }
 
     fn cancel_pending(&mut self) {
@@ -784,7 +943,37 @@ impl Listener {
             }
             return Ok(None);
         }
-        Ok(Some(Stream { pipe }))
+        Ok(Some(Stream {
+            pipe,
+            timeout_ms: IO_TIMEOUT_MS,
+        }))
+    }
+
+    #[cfg(feature = "integration")]
+    pub(super) fn accept_desktop(&mut self, control: &DesktopControl) -> Result<Option<Stream>> {
+        if let Some(stream) = self.accept()? {
+            return Ok(Some(Stream {
+                timeout_ms: DESKTOP_IO_TIMEOUT_MS,
+                ..stream
+            }));
+        }
+        let Some(pending) = self.pending.as_ref() else {
+            return Ok(None);
+        };
+        let handles = [control.event.0.0, pending.event.0];
+        let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) };
+        if result == WAIT_OBJECT_0 {
+            return Ok(None);
+        }
+        if result == WAIT_OBJECT_0 + 1 {
+            return self.accept().map(|stream| {
+                stream.map(|stream| Stream {
+                    timeout_ms: DESKTOP_IO_TIMEOUT_MS,
+                    ..stream
+                })
+            });
+        }
+        Err(Error::io(io::Error::last_os_error(), "integration"))
     }
 }
 
@@ -794,8 +983,21 @@ impl Drop for Listener {
     }
 }
 
+#[cfg(feature = "integration")]
+pub(super) fn desktop_connect(key: &str) -> Result<Stream> {
+    let sid = current_sid().map_err(|error| Error::io(error, "integration"))?;
+    let name = desktop_pipe_name(key, &sid)?;
+    let pipe = open_pipe(&name).map_err(|error| Error::io(error, "integration"))?;
+    check_process_sid(pipe.0, true, &sid).map_err(|error| Error::io(error, "integration"))?;
+    Ok(Stream {
+        pipe,
+        timeout_ms: DESKTOP_IO_TIMEOUT_MS,
+    })
+}
+
 pub(super) struct Stream {
     pipe: Handle,
+    timeout_ms: u32,
 }
 
 impl Stream {
@@ -840,7 +1042,7 @@ impl Stream {
         if error != ERROR_IO_PENDING {
             return Err(io::Error::from_raw_os_error(error as i32));
         }
-        match unsafe { WaitForSingleObject(event.0, IO_TIMEOUT_MS) } {
+        match unsafe { WaitForSingleObject(event.0, self.timeout_ms) } {
             WAIT_OBJECT_0 => {
                 if unsafe { GetOverlappedResult(self.pipe.0, &overlapped, &mut transferred, 0) }
                     == 0
@@ -916,7 +1118,10 @@ mod tests {
         open_pipe(&listener.name)
             .and_then(|pipe| {
                 check_process_sid(pipe.0, true, &listener.sid)?;
-                Ok(Stream { pipe })
+                Ok(Stream {
+                    pipe,
+                    timeout_ms: IO_TIMEOUT_MS,
+                })
             })
             .unwrap()
     }

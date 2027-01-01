@@ -43,13 +43,13 @@ pub(super) fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn open_private(path: &Path, append: bool) -> Result<File> {
+pub(crate) fn open_private(path: &Path, append: bool) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).append(append).create(append);
     open_checked(path, options)
 }
 
-pub(super) fn open_lock(path: &Path) -> Result<File> {
+pub(crate) fn open_lock(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     open_checked(path, options)

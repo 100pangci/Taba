@@ -15,6 +15,10 @@ pub(super) enum ReadKind {
     Help,
     Mapping,
     Batch,
+    #[cfg(feature = "integration")]
+    Integration,
+    #[cfg(feature = "integration")]
+    Launch,
 }
 
 type Work = Box<dyn FnOnce() + Send>;
