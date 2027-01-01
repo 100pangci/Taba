@@ -532,7 +532,7 @@ impl Ui {
                         &[Button::Ok, Button::Close],
                     );
                     d.lines.push(source.display().to_string());
-                    d.message(Message::text("task.test"));
+                    d.message(self.prefs.bindings.hint("task.test"));
                     d.fields = vec![Field::check("background", "form.bg", false)];
                     d.focus_button(Button::Ok);
                     d.binding.source = b.snapshot(false);
@@ -569,7 +569,7 @@ impl Ui {
                     self.events
                         .header(self.terminal, self.mouse, self.language()),
                 );
-                d.message(Message::new("help.appearance", []));
+                d.message(self.prefs.bindings.hint("help.appearance"));
                 d.message(Message::new("help.right", []));
                 let (tx, rx) = mpsc::channel();
                 d.backend_lookup = Some((d.lines.len(), rx));
@@ -579,15 +579,15 @@ impl Ui {
                     let _ = tx.send((path.is_file(), path));
                 });
                 for id in ["help.open", "help.keys", "help.extract", "tabs.help"] {
-                    d.message(Message::new(id, []));
+                    d.message(self.prefs.bindings.hint(id));
                 }
                 if cmd == Help && !self.terminal {
-                    d.message(Message::text("transfer.batch_hint"));
+                    d.message(self.prefs.bindings.hint("transfer.batch_hint"));
                 }
                 if cmd == Help {
                     #[cfg(any(target_os = "linux", windows))]
                     {
-                        d.message(Message::text("help.jobs"));
+                        d.message(self.prefs.bindings.hint("help.jobs"));
                         d.message(Message::text("help.job_actions"));
                     }
                     for &command in COMMANDS {

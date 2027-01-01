@@ -83,3 +83,41 @@ impl Ui {
         self.prefs.bindings.0.contains_key(cmd.id())
     }
 }
+
+impl Bindings {
+    pub(crate) fn hint(&self, id: &'static str) -> Message {
+        let key = |cmd: Cmd| {
+            let label = self
+                .0
+                .get(cmd.id())
+                .map_or_else(|| cmd.displayed_keys(false), |k| command::chord_label(k));
+            if label.is_empty() {
+                Argument::Text(cmd.message_id())
+            } else {
+                Argument::Raw(label)
+            }
+        };
+        match id {
+            "help.appearance" => Message::new(
+                id,
+                [
+                    ("theme", key(Cmd::CycleTheme)),
+                    ("language", key(Cmd::CycleLanguage)),
+                ],
+            ),
+            "theme.label" | "settings.theme_hint" => {
+                Message::new(id, [("theme", key(Cmd::CycleTheme))])
+            }
+            "language.label" | "settings.language_hint" => {
+                Message::new(id, [("language", key(Cmd::CycleLanguage))])
+            }
+            "help.extract" | "transfer.batch_hint" => {
+                Message::new(id, [("extract", key(Cmd::Extract))])
+            }
+            "queue.manager" | "nav.taskkey" | "form.bg" | "task.test" | "help.jobs" => {
+                Message::new(id, [("tasks", key(Cmd::Tasks))])
+            }
+            _ => Message::text(id),
+        }
+    }
+}

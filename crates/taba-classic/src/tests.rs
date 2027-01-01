@@ -5800,3 +5800,24 @@ fn privacy_opt_out_stops_late_recent_writes_and_keeps_editor_local() {
         .unwrap();
     assert!(!fs::read_to_string(export).unwrap().contains("local-editor"));
 }
+
+#[test]
+fn help_does_not_advertise_a_reassigned_extract_key() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    ui.prefs.bindings.change(Cmd::Extract, "Alt+J").unwrap();
+    ui.execute(Cmd::Help);
+    let d = ui.dialogs.last().unwrap();
+    for &lang in Language::ALL {
+        let rows = d
+            .messages
+            .iter()
+            .map(|(_, m)| m.render(lang))
+            .collect::<Vec<_>>();
+        assert!(!rows.iter().any(|s| s.contains("F6")));
+        assert!(
+            rows.iter()
+                .any(|s| s.contains("Alt+J") && s.contains(Cmd::Extract.localized(lang)))
+        );
+    }
+}

@@ -342,7 +342,11 @@ impl Ui {
         let b = &self.browser;
         let count = b.pos.marked.len();
         if count == 0 || b.view.location.filter.is_some() {
-            self.message = self.language().text("transfer.batch_hint").to_owned();
+            self.message = self
+                .prefs
+                .bindings
+                .hint("transfer.batch_hint")
+                .render(self.language());
             self.dirty = true;
             return;
         }
@@ -352,7 +356,7 @@ impl Ui {
             &[Button::Ok, Button::Close],
         );
         d.message(Message::pair("transfer.total", count));
-        d.message(Message::text("transfer.batch_hint"));
+        d.message(self.prefs.bindings.hint("transfer.batch_hint"));
         d.fields.push(Field::text("first", "transfer.first", "1"));
         d.fields.push(Field::text("last", "transfer.last", ""));
         self.push(d)
