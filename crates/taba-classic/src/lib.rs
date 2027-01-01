@@ -11,6 +11,8 @@ mod view_ui;
 pub use appearance::ThemeChoice;
 pub use palette::Palette;
 mod batch;
+mod bindings;
+pub use bindings::Bindings;
 mod command;
 mod edit_table_ui;
 mod edits;
@@ -65,6 +67,7 @@ pub enum Focus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub bindings: Bindings,
     pub theme: ThemeChoice,
     pub terminal_theme: ThemeChoice,
     pub language: Language,
@@ -92,6 +95,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            bindings: Bindings::default(),
             theme: ThemeChoice::System,
             terminal_theme: ThemeChoice::System,
             language: Language::System,
@@ -146,6 +150,7 @@ impl Preferences {
         if v.version == 1
             && v.navigation.valid()
             && v.valid_presets()
+            && v.bindings.valid()
             && v.widths.iter().all(|&n| (6..=128).contains(&n))
             && v.visible[0]
             && v.format.writable()

@@ -590,7 +590,7 @@ impl Ui {
                         d.message(Message::text("help.job_actions"));
                     }
                     for &command in COMMANDS {
-                        if command.displayed_keys(self.terminal).is_empty()
+                        if self.shortcut(command).is_empty()
                             || !self.terminal && command == Mouse
                             || self.terminal && command == DetachTab
                         {
@@ -598,8 +598,8 @@ impl Ui {
                         }
                         let key = if self.terminal && command == Cmd::Exit {
                             "F10 / q".to_owned()
-                        } else if command.hint().is_empty() {
-                            command.displayed_keys(self.terminal)
+                        } else if self.custom_key(command) || command.hint().is_empty() {
+                            self.shortcut(command)
                         } else {
                             command.hint().to_owned()
                         };
@@ -1518,7 +1518,7 @@ impl Ui {
         // Preserve that surface and its current selection in this case.
         if let Some(cmd) = [Cmd::CycleTheme, Cmd::CycleLanguage]
             .into_iter()
-            .find(|cmd| cmd.keys().contains(&k))
+            .find(|cmd| self.bound(*cmd, k))
         {
             if self.menu.is_some() || !self.dialogs.is_empty() {
                 self.cycle_appearance(cmd == Cmd::CycleTheme);
@@ -1691,7 +1691,7 @@ impl Ui {
         }
         if let Some(&cmd) = COMMANDS
             .iter()
-            .find(|cmd| cmd.menu() == 5 && cmd.keys().contains(&k))
+            .find(|cmd| cmd.menu() == 5 && self.bound(**cmd, k))
             && !(self.focus == Focus::Address
                 && matches!(k, "ctrl-shift-left" | "ctrl-shift-right"))
         {
@@ -1803,7 +1803,7 @@ impl Ui {
         // mouse capture, so Ctrl+G must not answer with an error either.
         if let Some(command) = COMMANDS.iter().find(|cmd| {
             !matches!(cmd, Cmd::CopyFiles | Cmd::PasteFiles)
-                && cmd.keys().contains(&k)
+                && self.bound(**cmd, k)
                 && !(**cmd == Cmd::Mouse && !self.terminal)
         }) {
             self.execute(*command);

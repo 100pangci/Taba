@@ -46,7 +46,7 @@ macro_rules! transferable {
 }
 
 transferable! {
-    language: Language, theme: ThemeChoice, terminal_theme: ThemeChoice,
+    bindings:Bindings, language: Language, theme: ThemeChoice, terminal_theme: ThemeChoice,
     format: Format, level: Level, conflict: Conflict, solid: bool,
     recovery_percent: Option<u8>, widths: [usize; 6], visible: [bool; 6],
     resized: [bool; 6], sort: Sort,
@@ -146,6 +146,7 @@ impl Preferences {
                     )+ };
                 }
                 merge!(
+                    bindings,
                     widths,
                     visible,
                     resized,
@@ -201,7 +202,8 @@ impl Preferences {
                 latest.navigation.clone_from(&self.navigation);
             }
         }
-        if !actions::levels(latest.format).contains(&latest.level)
+        if !latest.bindings.valid()
+            || !actions::levels(latest.format).contains(&latest.level)
             || !latest.format.writable()
             || latest
                 .recovery_percent

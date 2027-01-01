@@ -1644,5 +1644,14 @@
   "theme.custom": "Custom theme",
   "theme.preview_file": "Preview theme from file above",
   "theme.invalid": "Invalid theme or insufficient contrast",
-  "theme.confirm": "Theme preview. OK to save, Esc to discard."
+  "theme.confirm": "Theme preview. OK to save, Esc to discard.",
+  "key.command": "Shortcut command",
+  "key.input": "New key (e.g. Alt+J)",
+  "key.op": "Shortcut action",
+  "key.keep": "Keep bindings",
+  "key.assign": "Assign key",
+  "key.clear": "Clear this binding",
+  "key.restore": "Restore this binding",
+  "key.defaults": "Restore all shortcuts",
+  "key.conflict": "Key in use, reserved or invalid. Try a free Alt+letter or function key."
 }

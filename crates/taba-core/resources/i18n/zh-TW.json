@@ -1644,5 +1644,14 @@
   "theme.custom": "自訂佈景主題",
   "theme.preview_file": "從上方路徑預覽佈景主題",
   "theme.invalid": "佈景主題無效或對比度不足",
-  "theme.confirm": "已預覽佈景主題，確定儲存，Esc 放棄"
+  "theme.confirm": "已預覽佈景主題，確定儲存，Esc 放棄",
+  "key.command": "快速鍵命令",
+  "key.input": "新按鍵（例如 Alt+J）",
+  "key.op": "快速鍵操作",
+  "key.keep": "保留按鍵",
+  "key.assign": "指定新按鍵",
+  "key.clear": "清除此命令的快速鍵",
+  "key.restore": "還原此命令的快速鍵",
+  "key.defaults": "還原所有快速鍵",
+  "key.conflict": "按鍵已使用、保留或無效。請試用空閒的 Alt+字母或功能鍵。"
 }

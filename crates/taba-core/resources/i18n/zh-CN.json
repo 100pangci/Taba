@@ -1644,5 +1644,14 @@
   "theme.custom": "自定义主题",
   "theme.preview_file": "从上方路径预览主题",
   "theme.invalid": "主题文件无效或对比度不足",
-  "theme.confirm": "已预览主题，确定保存，Esc 放弃"
+  "theme.confirm": "已预览主题，确定保存，Esc 放弃",
+  "key.command": "快捷键命令",
+  "key.input": "新按键（如 Alt+J）",
+  "key.op": "快捷键操作",
+  "key.keep": "保留绑定",
+  "key.assign": "指定新按键",
+  "key.clear": "清除此命令的绑定",
+  "key.restore": "还原此命令的绑定",
+  "key.defaults": "还原所有快捷键",
+  "key.conflict": "按键已占用、保留或无效。请尝试空闲的 Alt+字母或功能键。"
 }

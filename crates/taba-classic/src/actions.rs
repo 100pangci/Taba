@@ -781,6 +781,28 @@ impl Ui {
                     Field::text("settings_query", "settings.search", ""),
                     Field::text("settings_file", "settings.file", ""),
                     Field::choice(
+                        "binding_cmd",
+                        "key.command",
+                        COMMANDS
+                            .iter()
+                            .filter(|c| c.configurable())
+                            .map(|c| c.message_id()),
+                        0,
+                    ),
+                    Field::text("binding_key", "key.input", ""),
+                    Field::choice(
+                        "binding_op",
+                        "key.op",
+                        [
+                            "key.keep",
+                            "key.assign",
+                            "key.clear",
+                            "key.restore",
+                            "key.defaults",
+                        ],
+                        0,
+                    ),
+                    Field::choice(
                         "settings_action",
                         "settings.operation",
                         [
@@ -1592,6 +1614,7 @@ impl Ui {
                         draft.sort = defaults.sort;
                     }
                     if operation == 6 {
+                        draft.bindings = Bindings::default();
                         draft.rar_engine = None;
                         draft.cache_dir = None;
                     }
@@ -1599,6 +1622,21 @@ impl Ui {
                     return Ok(true);
                 }
                 let mut prefs = base.clone();
+                let cmd = *COMMANDS
+                    .iter()
+                    .filter(|c| c.configurable())
+                    .nth(d.index("binding_cmd"))
+                    .ok_or_else(|| Error::option("key.conflict"))?;
+                match d.index("binding_op") {
+                    1 if d.get("binding_key").trim().is_empty() => {
+                        return Err(Error::option("key.conflict"));
+                    }
+                    1 => prefs.bindings.change(cmd, d.get("binding_key"))?,
+                    2 => prefs.bindings.change(cmd, "")?,
+                    3 => prefs.bindings.restore(cmd)?,
+                    4 => prefs.bindings = Bindings::default(),
+                    _ => {}
+                }
                 let selected_preset = d.index("preset");
                 prefs.default_preset = d
                     .index("default_preset")

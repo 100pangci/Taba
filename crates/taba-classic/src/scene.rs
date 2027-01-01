@@ -959,7 +959,11 @@ impl Scene {
             let count = FOOTER.len() as i32;
             for (i, cmd) in FOOTER.into_iter().enumerate() {
                 let disabled = ui.reason(cmd).is_some();
-                let label = cmd.footer(lang);
+                let label = if ui.custom_key(cmd) {
+                    format!("{} {}", ui.shortcut(cmd), cmd.localized(lang))
+                } else {
+                    cmd.footer(lang)
+                };
                 let start = i as i32 * w / count;
                 self.put(
                     start,
@@ -995,7 +999,7 @@ impl Scene {
             .map(|(i, cmd)| {
                 let right = ui.menu_reasons[i]
                     .clone()
-                    .unwrap_or_else(|| cmd.displayed_keys(self.terminal));
+                    .unwrap_or_else(|| ui.shortcut(*cmd));
                 ui.menu_label(menu, *cmd).width() + right.width() + 8
             })
             .max()
@@ -1023,7 +1027,7 @@ impl Scene {
             let hint = if menu == Menu::Context && *cmd == Cmd::Actions {
                 String::new()
             } else {
-                cmd.displayed_keys(self.terminal)
+                ui.shortcut(*cmd)
             };
             let label = format!(
                 "{} {}  {}",

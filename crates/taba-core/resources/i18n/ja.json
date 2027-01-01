@@ -1644,5 +1644,14 @@
   "theme.custom": "カスタムテーマ",
   "theme.preview_file": "上記ファイルのテーマをプレビュー",
   "theme.invalid": "テーマが無効か、コントラストが不足しています",
-  "theme.confirm": "テーマをプレビュー中。決定で保存、Esc で取り消し"
+  "theme.confirm": "テーマをプレビュー中。決定で保存、Esc で取り消し",
+  "key.command": "ショートカットの対象",
+  "key.input": "新しいキー（例 Alt+J）",
+  "key.op": "キーの操作",
+  "key.keep": "変更しない",
+  "key.assign": "割り当てる",
+  "key.clear": "割り当てを解除",
+  "key.restore": "このキーを初期化",
+  "key.defaults": "すべてのキーを初期化",
+  "key.conflict": "使用中、予約済み、または無効なキーです。空いている Alt+英字かファンクションキーを指定してください。"
 }

@@ -510,6 +510,9 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "language",
                             "settings_query",
                             "settings_file",
+                            "binding_cmd",
+                            "binding_key",
+                            "binding_op",
                             "settings_action",
                         ],
                     ),
@@ -5746,5 +5749,26 @@ fn custom_theme_preview_is_scoped_to_the_draft_and_carrier() {
             ThemeChoice::Custom(_)
         ));
         assert_eq!(ui.prefs.theme_for(!terminal), other);
+    }
+}
+
+#[test]
+fn remapped_keys_follow_command_context_and_clear_without_rebinding_text() {
+    for terminal in [false, true] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        assert!(ui.prefs.bindings.change(Cmd::Settings, "F6").is_err());
+        assert!(ui.prefs.bindings.change(Cmd::Settings, "Ctrl+C").is_err());
+        ui.prefs.bindings.change(Cmd::Extract, "").unwrap();
+        ui.prefs.bindings.change(Cmd::Settings, "F6").unwrap();
+        assert_eq!(ui.shortcut(Cmd::Settings), "F6");
+        assert_eq!(ui.shortcut(Cmd::Extract), "");
+        ui.key("f6", false);
+        assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Settings));
+        ui.key("escape", false);
+        assert!(ui.prefs.bindings.restore(Cmd::Extract).is_err());
+        ui.prefs.bindings.restore(Cmd::Settings).unwrap();
+        ui.prefs.bindings.restore(Cmd::Extract).unwrap();
+        assert_eq!(ui.shortcut(Cmd::Extract), "F6");
     }
 }

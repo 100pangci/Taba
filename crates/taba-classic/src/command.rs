@@ -118,7 +118,7 @@ impl Cmd {
 }
 
 /// Turn a stored chord into the label the user reads.
-fn chord_label(chord: &str) -> String {
+pub(crate) fn chord_label(chord: &str) -> String {
     let mut label = String::new();
     let mut key = chord;
     while let Some((modifier, rest)) = key.split_once('-') {
