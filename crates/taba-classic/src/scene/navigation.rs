@@ -215,13 +215,13 @@ impl Scene {
             );
         }
         self.put(
-            width - 1,
+            width - if self.terminal { 1 } else { 5 },
             start - height,
-            1,
+            if self.terminal { 1 } else { 5 },
             self.list.h + height,
             Role::Divider,
             "",
-            Target::Background,
+            Target::TreeDivider,
             false,
         );
     }

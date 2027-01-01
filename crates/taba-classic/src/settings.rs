@@ -154,6 +154,7 @@ impl Preferences {
                     status_position,
                     remember_directory,
                     start_tree,
+                    tree_width,
                     viewer_wrap,
                     task_order,
                     editor,
@@ -197,6 +198,7 @@ impl Preferences {
             SaveGroup::ImportPreset(_) => latest.add_preset(imported.unwrap())?,
             SaveGroup::ExportPreset(..) => unreachable!(),
             SaveGroup::Layout(_) | SaveGroup::Reset => {
+                latest.tree_width = self.tree_width;
                 latest.widths = self.widths;
                 latest.resized = self.resized;
                 latest.visible = self.visible;
@@ -482,6 +484,7 @@ impl Ui {
                             self.message = lang.text("settings.preset_saved").into();
                         }
                         SaveGroup::Reset | SaveGroup::Layout(_) => {
+                            self.prefs.tree_width = merged.tree_width;
                             self.prefs.widths = merged.widths;
                             self.prefs.resized = merged.resized;
                             self.prefs.visible = merged.visible;

@@ -527,7 +527,11 @@ impl Scene {
         );
         y += addr;
         let side = if ui.sidebar.visible {
-            (w / 4).min(32 * u)
+            if ui.prefs.tree_width == 0 {
+                (w / 4).min(32 * u)
+            } else {
+                (ui.prefs.tree_width.clamp(12, 64) as i32 * u).min(w / 3)
+            }
         } else {
             0
         };
