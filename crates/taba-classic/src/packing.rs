@@ -229,6 +229,19 @@ fn smart_dialog(
     Ok(d)
 }
 
+impl Dialog {
+    pub(super) fn can_apply_smart(&self) -> bool {
+        let Sheet::Packing(form) = &self.sheet else {
+            return true;
+        };
+        let Kind::Smart(_, _, _, plan) = &form.kind else {
+            return true;
+        };
+        form.preview.is_none()
+            && plan.collisions().is_empty()
+            && resolve_input(&self.directory, self.get("path")) == plan.target()
+    }
+}
 impl Ui {
     // Each edit owns a fresh receiver. Closing the sheet or typing A → B → A
     // drops the previous receiver even when the path happens to match again.
@@ -322,20 +335,12 @@ impl Ui {
         self.dirty = true;
     }
 
-    pub(super) fn inspect_packing(&mut self, mut op: Operation) -> Result<bool> {
+    pub(super) fn inspect_packing(&mut self, op: Operation) -> Result<bool> {
         let mut d = self.pop().ok_or_else(|| Error::option("task.stale"))?;
-        match &mut op {
-            Operation::Create(_, _, opts) if opts.format == Format::Rar => {
-                d.binding.engine = self.rar_identity.clone()
-            }
-            Operation::Extract(a, req, _) if req.dest == a.suggested => {
-                req.dest = a
-                    .path
-                    .parent()
-                    .ok_or_else(|| Error::option("create.target"))?
-                    .to_owned();
-            }
-            _ => (),
+        if let Operation::Create(_, _, opts) = &op
+            && opts.format == Format::Rar
+        {
+            d.binding.engine = self.rar_identity.clone();
         }
         let (c, pass) = d.continuation.take().unwrap_or_default();
         c.resume();

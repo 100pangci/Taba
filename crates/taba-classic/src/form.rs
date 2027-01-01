@@ -425,6 +425,7 @@ pub enum Sheet {
     Hashes,
     Tasks,
     History,
+    Destinations(Vec<PathBuf>),
     Settings,
     Layout,
     Add {
@@ -632,6 +633,9 @@ pub struct Dialog {
     pub browse_key: &'static str,
     pub continuation: Option<(Control, Option<Secret>)>,
     pub(crate) previewed: Option<usize>,
+    pub(crate) destination_read: Option<crate::picker::DestinationRead>,
+    pub(crate) delivery: Option<PathBuf>,
+    pub(crate) smart_parent: Option<PathBuf>,
     pub(crate) mapping_detail: Option<(Arc<Archive>, Arc<SmartPlan>)>,
     pub(crate) mapping_read: Option<crate::range::MappingRead>,
     pub(crate) pack_preview: Option<crate::range::PackRead>,
@@ -808,7 +812,7 @@ impl Dialog {
     }
     pub(crate) fn selectable_records(&self) -> bool {
         self.edit_table().is_some()
-            || matches!(self.sheet, Sheet::History)
+            || matches!(self.sheet, Sheet::History | Sheet::Destinations(_))
             || (matches!(self.sheet, Sheet::Tasks)
                 && self.buttons.contains(&Button::Details)
                 && self
@@ -875,6 +879,9 @@ impl Dialog {
             browse_key: "path",
             continuation: None,
             previewed: None,
+            destination_read: None,
+            delivery: None,
+            smart_parent: None,
             mapping_detail: None,
             mapping_read: None,
             pack_preview: None,

@@ -174,3 +174,60 @@ impl Ui {
         }
     }
 }
+
+pub(crate) struct DestinationRead {
+    control: Control,
+    reply: mpsc::Receiver<Result<Vec<String>>>,
+    base: PathBuf,
+}
+impl Drop for DestinationRead {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+impl Ui {
+    pub(super) fn complete_destination(
+        &mut self,
+        base: PathBuf,
+        input: String,
+        mut places: Dialog,
+    ) {
+        let (tx, reply) = mpsc::channel();
+        let control = Control::default();
+        places.destination_read = Some(DestinationRead {
+            control: control.clone(),
+            reply,
+            base: base.clone(),
+        });
+        self.push(places);
+        self.readers.latest(ReadKind::Completion, move || {
+            let _ = tx.send(complete_directories(&input, &base, &control));
+        });
+    }
+    pub(super) fn poll_destinations(&mut self) {
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        let Sheet::Destinations(paths) = &mut d.sheet else {
+            return;
+        };
+        let Some(read) = &d.destination_read else {
+            return;
+        };
+        let result = match read.reply.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Ok(Ok(names)) => names,
+            _ => Vec::new(),
+        };
+        // Append only, so a delayed read cannot move a clicked history item.
+        for name in result.into_iter().take(12) {
+            let path = read.base.join(name);
+            if !paths.contains(&path) {
+                d.lines.push(path.display().to_string());
+                paths.push(path);
+            }
+        }
+        d.destination_read = None;
+        self.dirty = true;
+    }
+}

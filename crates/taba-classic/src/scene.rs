@@ -1291,7 +1291,7 @@ impl Scene {
         let inner = w - inset * 2;
         let directory = matches!(d.sheet, Sheet::Directory { .. });
         let records = d.selectable_records();
-        let history = matches!(d.sheet, Sheet::History);
+        let history = matches!(d.sheet, Sheet::History | Sheet::Destinations(_));
         let inline = if t {
             0
         } else {
@@ -1378,6 +1378,9 @@ impl Scene {
                 .filter(|(i, _)| !packing || t || d.pack_page == 2 || d.space_row() != Some(*i))
                 .flat_map(|(i, line)| {
                     let translated = localized_line(lang, d, i, line);
+                    if packing && i == 0 && translated.width() > width {
+                        return vec![history_label(&translated, width)];
+                    }
                     if let Some(start) = paired_at
                         && (start..start + 4).contains(&i)
                     {
@@ -1656,7 +1659,9 @@ impl Scene {
                 line,
                 role,
                 label,
-                if directory
+                if packing && i == 0 {
+                    Target::PackHelp
+                } else if directory
                     || (records
                         && d.queue_range
                             .as_ref()
@@ -2100,10 +2105,17 @@ impl Scene {
                 bx = x + w - inset;
             }
             let enabled = (manager || (b.enabled(phase) && !(pause_blocked && b == Button::Pause)))
+                && (b != Button::Apply || d.can_apply_smart())
                 && (b != Button::Ok || d.range_ready())
                 && d.viewer.as_ref().is_none_or(|p| p.enabled(b));
             let is_focused = enabled && d.focus == d.fields.len() + i;
             let mut label = b.label_id();
+            if b == Button::OpenFolder && d.delivery.is_some() {
+                label = "extract.open";
+            }
+            if b == Button::Roots && matches!(d.sheet, Sheet::Extract { .. }) {
+                label = "extract.places";
+            }
             if b == Button::ViewHex
                 && let Some(panel) = d.viewer.as_ref()
             {
@@ -2209,7 +2221,10 @@ impl Scene {
                 Role::Active
             } else if matches!(b, Button::Overwrite | Button::Confirm | Button::Quit) {
                 Role::Warn
-            } else if b == Button::Ok && d.button().is_none() {
+            } else if (b == Button::Ok
+                || (b == Button::Apply && matches!(d.sheet, Sheet::Packing(_))))
+                && d.button().is_none()
+            {
                 Role::Primary
             } else {
                 Role::Button

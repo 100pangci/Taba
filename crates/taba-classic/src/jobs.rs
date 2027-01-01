@@ -935,6 +935,7 @@ impl Ui {
         if review {
             self.end_waits();
         }
+        let mut delivery = None;
         let mut lines = vec![j.op.object()];
         match res {
             Ok(Outcome::Management(event)) => {
@@ -1008,6 +1009,14 @@ impl Ui {
                 lines.extend(report_lines(&batch.report, batch.issues));
             }
             Ok(Outcome::Written(r)) => {
+                delivery = match j.op.as_ref() {
+                    Operation::Extract(_, req, _) if r.has_output() => Some(req.dest.clone()),
+                    Operation::Packing(action) => match action.as_ref() {
+                        packing::Action::Extract(_, _, _, plan) => Some(plan.target().to_owned()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 self.accept_publications(&r);
                 if let Operation::Management(action) = j.op.as_ref() {
                     self.management_written(action, !r.is_partial());
@@ -1193,6 +1202,10 @@ impl Ui {
                 &[Button::Ok, Button::Copy]
             };
             let mut d = Dialog::new(Sheet::Message, "", buttons);
+            if delivery.is_some() {
+                d.buttons.push(Button::OpenFolder);
+                d.delivery = delivery;
+            }
             d.title(title);
             d
         };
@@ -1254,6 +1267,7 @@ impl Ui {
             return std::mem::take(&mut self.dirty) || self.busy();
         }
         self.poll_picker();
+        self.poll_destinations();
         self.poll_mapping();
         self.poll_space();
         self.poll_smart_target();

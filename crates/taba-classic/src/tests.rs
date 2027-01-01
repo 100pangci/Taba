@@ -6084,3 +6084,50 @@ fn smart_rename_rejects_stale_apply_and_never_writes_during_preview() {
         }
     }
 }
+
+#[test]
+fn destination_choices_preserve_an_explicit_smart_parent_and_selection() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(&root.path().join("打印机驱动.zip"), terminal);
+        ui.execute(Cmd::Extract);
+        let initial = ui.dialogs[0].get("path").to_owned();
+        let parent = ui.dialogs[0].directory.clone();
+        ui.press(Button::Roots);
+        assert!(matches!(
+            ui.dialogs.last().unwrap().sheet,
+            Sheet::Destinations(_)
+        ));
+        ui.key("escape", false);
+        assert_eq!(ui.dialogs[0].get("path"), initial);
+        let toggle = |ui: &mut Ui| {
+            let d = &mut ui.dialogs[0];
+            d.focus = d.fields.iter().position(|f| f.id == "smart").unwrap();
+            ui.key("space", false);
+        };
+        toggle(&mut ui);
+        assert_eq!(Path::new(ui.dialogs[0].get("path")), parent);
+        toggle(&mut ui);
+        assert_eq!(ui.dialogs[0].get("path"), initial);
+        toggle(&mut ui);
+        ui.dialogs[0].set("path", initial.clone());
+        ui.changed();
+        let Review::Extract { request, .. } = ui.review().unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.dest, Path::new(&initial));
+        assert_eq!(request.conflict, Conflict::Fail);
+        ui.dialogs[0].set("path", "素");
+        ui.dialogs[0].focus = 0;
+        ui.key("alt-/", false);
+        let start = Instant::now();
+        while ui.dialogs.last().unwrap().destination_read.is_some() {
+            ui.poll();
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::yield_now();
+        }
+        ui.key("end", false);
+        ui.key("enter", false);
+        assert!(Path::new(ui.dialogs[0].get("path")).ends_with("素材"));
+    }
+}
