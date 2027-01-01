@@ -5,6 +5,20 @@ use std::sync::Mutex;
 
 pub struct Form {
     kind: Kind,
+    preview: Option<TargetRead>,
+}
+
+struct TargetRead {
+    input: String,
+    since: Instant,
+    control: Control,
+    reply: Option<mpsc::Receiver<Result<Dialog>>>,
+    failed: bool,
+}
+impl Drop for TargetRead {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
 }
 enum Kind {
     Remove(Box<CreationWithRemoval>),
@@ -87,6 +101,7 @@ impl Action {
                     let mut d = Dialog::named(
                         Sheet::Packing(Box::new(Form {
                             kind: Kind::Remove(Box::new(prepared)),
+                            preview: None,
                         })),
                         "form.delete_sources",
                         &[Button::Close, Button::Confirm],
@@ -145,24 +160,29 @@ fn smart_dialog(
     let target = plan.target().display().to_string();
     let required = plan.temp_required().map(size).unwrap_or_else(|| "–".into());
     let available = size(plan.temp_available());
-    let mut lines = vec![a.logical_name(), target.clone()];
-    for path in plan.collisions() {
-        lines.push(format!("⚠ {}", path.display()));
-    }
-    for skipped in plan.skipped() {
+    let mut lines = Vec::new();
+    let count = plan.mappings().len();
+    for skipped in plan.skipped().iter().take(3) {
         lines.push(format!("− {skipped}"));
     }
     for m in plan.mappings() {
+        if lines.len() >= 3 {
+            break;
+        }
         c.check()?;
-        lines.push(format!(
-            "{} → {}",
-            a.entries[m.index as usize].path, m.output
-        ));
+        let source = &a.entries[m.index as usize].path;
+        if source != &m.output {
+            lines.push(format!("{source} → {}", m.output));
+        }
     }
+    let skipped = plan.skipped().len();
     let collisions = !plan.collisions().is_empty();
     let kind = Kind::Smart(a.clone(), req.clone(), policy, Arc::new(plan));
     let mut d = Dialog::named(
-        Sheet::Packing(Box::new(Form { kind })),
+        Sheet::Packing(Box::new(Form {
+            kind,
+            preview: None,
+        })),
         "form.smart",
         &[Button::Close, Button::Refresh, Button::Apply],
     );
@@ -176,6 +196,13 @@ fn smart_dialog(
     if collisions {
         d.message(Message::text("extract.smart_occupied"));
     }
+    d.message(Message::new(
+        "extract.smart_count",
+        [
+            ("count", Argument::Raw(count.to_string())),
+            ("skip", Argument::Raw(skipped.to_string())),
+        ],
+    ));
     d.lines.extend(lines);
     d.fields.push(Field::text("path", "form.dest", target));
     if cfg!(any(windows, target_os = "linux"))
@@ -190,6 +217,98 @@ fn smart_dialog(
 }
 
 impl Ui {
+    // Each edit owns a fresh receiver. Closing the sheet or typing A → B → A
+    // drops the previous receiver even when the path happens to match again.
+    pub(super) fn poll_smart_target(&mut self) {
+        let lang = self.language();
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        if !matches!(d.sheet, Sheet::Packing(_)) {
+            return;
+        }
+        let input = d.get("path");
+        let Sheet::Packing(form) = &d.sheet else {
+            return;
+        };
+        let Kind::Smart(_, _, _, plan) = &form.kind else {
+            return;
+        };
+        if form.preview.is_none() && resolve_input(&d.directory, input) == plan.target() {
+            return;
+        }
+        if form.preview.as_ref().is_none_or(|r| r.input != input) {
+            let input = input.to_owned();
+            let Sheet::Packing(form) = &mut d.sheet else {
+                return;
+            };
+            form.preview = Some(TargetRead {
+                input,
+                since: Instant::now(),
+                control: Control::default(),
+                reply: None,
+                failed: false,
+            });
+            d.lines.clear();
+            d.messages.clear();
+            d.clear_problem();
+            d.message(Message::text("hint.check"));
+            self.dirty = true;
+            return;
+        }
+        let Sheet::Packing(form) = &mut d.sheet else {
+            return;
+        };
+        let read = form.preview.as_mut().unwrap();
+        if read.failed || read.since.elapsed().as_millis() < 220 {
+            return;
+        }
+        let Some(rx) = &read.reply else {
+            let Kind::Smart(a, req, policy, plan) = &form.kind else {
+                return;
+            };
+            let (a, req, policy, plan) = (a.clone(), req.clone(), *policy, plan.clone());
+            let target = resolve_input(&d.directory, &read.input);
+            let empty = read.input.trim().is_empty();
+            let control = read.control.clone();
+            let (tx, rx) = mpsc::channel();
+            read.reply = Some(rx);
+            self.readers.latest(ReadKind::SmartTarget, move || {
+                let result = (|| {
+                    control.check()?;
+                    if empty {
+                        return Err(Error::option("batch.goal"));
+                    }
+                    let mut next = (*plan).clone();
+                    next.set_target(target, &control)?;
+                    smart_dialog(&a, &req, policy, next, false, &control)
+                })();
+                let _ = tx.send(result);
+            });
+            return;
+        };
+        match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Ok(Ok(next)) => {
+                d.sheet = next.sheet;
+                d.lines = next.lines;
+                d.messages = next.messages;
+                d.clear_problem();
+            }
+            other => {
+                read.failed = true;
+                let error = match other {
+                    Ok(Err(e)) => e,
+                    _ => Error::msg(Code::Internal, "task.worker_error"),
+                };
+                d.lines.clear();
+                d.messages.clear();
+                d.set_problem(lang, Message::error(error));
+            }
+        }
+        self.dirty = true;
+    }
+
     pub(super) fn inspect_packing(&mut self, mut op: Operation) -> Result<bool> {
         let mut d = self.pop().ok_or_else(|| Error::option("task.stale"))?;
         match &mut op {
@@ -238,7 +357,10 @@ impl Ui {
                     return Err(Error::option("batch.goal"));
                 }
                 let target = normal(&resolve_input(&d.directory, d.get("path")))?;
-                if button == Button::Refresh || target != plan.target() {
+                if button == Button::Apply && (target != plan.target() || form.preview.is_some()) {
+                    return Err(Error::option("hint.check"));
+                }
+                if button == Button::Refresh {
                     Some(target)
                 } else if !plan.collisions().is_empty() {
                     return Err(Error::option("extract.smart_occupied"));

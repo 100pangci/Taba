@@ -6037,3 +6037,38 @@ fn pack_pages_keep_focus_and_cancel_password_edits() {
         assert_eq!(ui.dialogs.len(), 1);
     }
 }
+
+#[test]
+fn smart_rename_rejects_stale_apply_and_never_writes_during_preview() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(&root.path().join("打印机驱动.zip"), terminal);
+        ui.execute(Cmd::Extract);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.fields.iter_mut().find(|f| f.id == "smart").unwrap().value = Value::Check(true);
+        ui.changed();
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        let d = ui.dialogs.last_mut().unwrap();
+        assert!(matches!(d.sheet, Sheet::Packing(_)), "{}", d.title);
+        let target = PathBuf::from(d.get("path")).with_file_name("latest");
+        for name in ["first", "second", "latest"] {
+            ui.dialogs
+                .last_mut()
+                .unwrap()
+                .set("path", target.with_file_name(name).display().to_string());
+            ui.changed();
+            ui.poll();
+            assert!(ui.packing_button(Button::Apply).is_err());
+        }
+        let start = Instant::now();
+        while !ui.dialogs.last().unwrap().lines.join("").contains("写入") {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            ui.poll();
+        }
+        assert!(!target.exists());
+        ui.key("escape", false);
+        assert!(!target.exists());
+    }
+}

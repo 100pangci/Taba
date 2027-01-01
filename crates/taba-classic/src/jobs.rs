@@ -1236,6 +1236,7 @@ impl Ui {
         self.poll_picker();
         self.poll_mapping();
         self.poll_space();
+        self.poll_smart_target();
         self.poll_pack_preview();
         self.poll_batch();
         self.poll_queue();

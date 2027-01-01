@@ -1,5 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct SmartPlan {
@@ -7,8 +8,8 @@ pub struct SmartPlan {
     policy: Option<MemberPolicy>,
     target_parent: PathBuf,
     target: PathBuf,
-    mappings: Vec<Mapping>,
-    skipped: Vec<String>,
+    mappings: Arc<Vec<Mapping>>,
+    skipped: Arc<Vec<String>>,
     reserved: Vec<PathBuf>,
     collisions: Vec<PathBuf>,
     archive_binding: [u8; 32],
@@ -22,7 +23,7 @@ impl SmartPlan {
     }
 
     pub(crate) fn into_mappings(self) -> Vec<Mapping> {
-        self.mappings
+        Arc::unwrap_or_clone(self.mappings)
     }
 
     /// Build a preview bound to this archive snapshot and extraction request.
@@ -90,8 +91,8 @@ impl SmartPlan {
             policy,
             target_parent: parent,
             target,
-            mappings,
-            skipped,
+            mappings: Arc::new(mappings),
+            skipped: Arc::new(skipped),
             reserved,
             collisions,
             archive_binding: archive_binding(archive, control)?,
@@ -190,7 +191,7 @@ impl SmartPlan {
         adjusted.dest.clone_from(&self.target);
         let report = Report {
             warnings: archive.warnings,
-            skipped: self.skipped.clone(),
+            skipped: self.skipped.as_ref().clone(),
             ..Default::default()
         };
         extract_mapped(
