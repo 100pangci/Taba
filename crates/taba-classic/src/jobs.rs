@@ -401,6 +401,7 @@ fn result_phase(res: &Result<Outcome>) -> Phase {
     }
 }
 pub(super) struct Job {
+    last_frame: Option<(Phase, Instant)>,
     origin: (u64, u64),
     binding: Binding,
     pub control: Control,
@@ -831,6 +832,7 @@ impl Ui {
             let _ = tx.send(result);
         });
         self.job = Some(Job {
+            last_frame: None,
             origin: (self.tab_id(), self.browser.generation),
             binding,
             control,
@@ -933,6 +935,7 @@ impl Ui {
         if review {
             self.end_waits();
         }
+        let mut delivery = None;
         let mut lines = vec![j.op.object()];
         match res {
             Ok(Outcome::Management(event)) => {
@@ -1006,6 +1009,14 @@ impl Ui {
                 lines.extend(report_lines(&batch.report, batch.issues));
             }
             Ok(Outcome::Written(r)) => {
+                delivery = match j.op.as_ref() {
+                    Operation::Extract(_, req, _) if r.has_output() => Some(req.dest.clone()),
+                    Operation::Packing(action) => match action.as_ref() {
+                        packing::Action::Extract(_, _, _, plan) => Some(plan.target().to_owned()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 self.accept_publications(&r);
                 if let Operation::Management(action) = j.op.as_ref() {
                     self.management_written(action, !r.is_partial());
@@ -1142,10 +1153,23 @@ impl Ui {
                         lines.insert(0, Message::pair("task.parts", part.to_string_lossy()));
                     }
                 }
+                let pending = std::mem::take(&mut e.unprocessed);
                 let partial = e.partial.take();
                 lines.insert(0, Message::error(e));
-                if let Some(r) = partial {
-                    lines.extend(report_lines(&r, Vec::new()));
+                let mut issues = Vec::new();
+                if !pending.is_empty() {
+                    issues.push(Message::pair("task.unprocessed", pending.len()));
+                    issues.extend(
+                        pending
+                            .into_vec()
+                            .into_iter()
+                            .map(|path| Message::raw(format!("…  {path}"))),
+                    );
+                }
+                if partial.is_some() || !issues.is_empty() {
+                    let mut report = report_lines(&partial.unwrap_or_default(), Vec::new());
+                    report.splice(1..1, issues);
+                    lines.extend(report);
                 }
             }
         }
@@ -1172,7 +1196,16 @@ impl Ui {
             d.message(Message::text("task.partial_output"));
             d
         } else {
-            let mut d = Dialog::new(Sheet::Message, "", &[Button::Ok]);
+            let buttons: &[Button] = if phase == Phase::Completed {
+                &[Button::Ok]
+            } else {
+                &[Button::Ok, Button::Copy]
+            };
+            let mut d = Dialog::new(Sheet::Message, "", buttons);
+            if delivery.is_some() {
+                d.buttons.push(Button::OpenFolder);
+                d.delivery = delivery;
+            }
             d.title(title);
             d
         };
@@ -1234,8 +1267,11 @@ impl Ui {
             return std::mem::take(&mut self.dirty) || self.busy();
         }
         self.poll_picker();
+        self.poll_destinations();
         self.poll_mapping();
         self.poll_space();
+        self.poll_smart_target();
+        self.poll_rename();
         self.poll_pack_preview();
         self.poll_batch();
         self.poll_queue();
@@ -1394,6 +1430,7 @@ impl Ui {
                     ]
                 };
                 let mut d = Dialog::named(Sheet::Conflict, "form.collision", &buttons);
+                d.allow_manual_name(&c.path);
                 d.message(Message::new(
                     "task.existing",
                     [("path", Argument::Raw(c.path))],
@@ -1425,7 +1462,17 @@ impl Ui {
                     _ => (),
                 }
             }
-            self.dirty = true;
+            // Receive every result immediately. Only coalesce unchanged-phase redraws.
+            if let Some(j) = &mut self.job {
+                if j.last_frame.is_none_or(|(phase, last)| {
+                    phase != p.phase || last.elapsed().as_millis() >= 80
+                }) {
+                    j.last_frame = Some((p.phase, Instant::now()));
+                    self.dirty = true;
+                }
+            } else {
+                self.dirty = true;
+            }
         }
         if let Some(d) = self.dialogs.last_mut()
             && d.reveal_until.is_some_and(|t| Instant::now() >= t)
@@ -1456,7 +1503,11 @@ impl Ui {
             return vec![];
         };
         let time = p.elapsed.as_secs_f64();
-        let pause_reason = p.pause_reason();
+        let pause_reason = match p.phase {
+            Phase::Cancelling => Some("task.stopping"),
+            Phase::Commit => Some("queue.pause_blocked"),
+            _ => p.pause_reason(),
+        };
         let rate = p
             .rate
             .map(|r| format!("{}/s", size(r)))
@@ -1494,7 +1545,6 @@ impl Ui {
                 p.localized_stage(lang),
                 lang.text(p.phase.label_id())
             ),
-            object,
             p.item,
             bar,
             lang.format(
@@ -1508,6 +1558,10 @@ impl Ui {
                 ],
             ),
         ];
+        if let Some(reason) = pause_reason {
+            lines.push(lang.text(reason).into());
+        }
+        lines.push(object);
         if let Some(done) = p.item_bytes {
             let progress = match p.item_total.filter(|total| *total >= done && *total > 0) {
                 Some(total) => lang.format(
@@ -1520,9 +1574,6 @@ impl Ui {
         }
         if let Some(ratio) = p.compression_ratio {
             lines.push(lang.format("queue.ratio", &[("ratio", &format!("{ratio:.1}%"))]));
-        }
-        if let Some(reason) = pause_reason {
-            lines.push(lang.text(reason).into());
         }
         lines
     }

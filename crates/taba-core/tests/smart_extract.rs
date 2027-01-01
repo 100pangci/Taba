@@ -525,3 +525,28 @@ fn preview_binding_rejects_a_different_request_or_source_before_enqueue() {
     }
     assert!(!req.dest.exists());
 }
+
+#[test]
+fn interactive_suggestion_respects_case_and_reservations_without_creating_anything() {
+    let temp = tempfile::tempdir().unwrap();
+    let c = control();
+    let archive = make_root_archive(temp.path(), "bundle.zip", "bundle", &c);
+    let root = temp.path().join("out");
+    fs::create_dir_all(root.join("BUNDLE")).unwrap();
+    fs::create_dir(root.join("bundle (2)")).unwrap();
+    let req = request(&root, Conflict::Ask);
+    let mut plan = SmartPlan::new(&archive, &req, None, &[root.join("bundle (3)")], &c).unwrap();
+    assert!(plan.suggest_sibling(&c).unwrap());
+    assert_eq!(plan.target(), root.join("bundle (4)"));
+    assert!(!plan.suggest_sibling(&c).unwrap());
+    assert!(!plan.target().exists());
+    fs::write(plan.target(), b"late").unwrap();
+    assert_eq!(
+        plan.execute(&archive, &req, None, None, &c)
+            .unwrap_err()
+            .code,
+        Code::Conflict
+    );
+    assert_eq!(fs::read(root.join("bundle (4)")).unwrap(), b"late");
+    assert!(!root.join("bundle (5)").exists());
+}

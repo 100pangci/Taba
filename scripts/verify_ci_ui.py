@@ -134,13 +134,12 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     app.key('space')
     control('Ok')
     app.frame('Refresh@', 'Apply@', kind='layout')
-    # Mask source and destination roots in both the summary and editable path.
-    # The crop excludes the address bar and any labels from the parent window.
-    assert button("Apply")[1] == 457, button("Apply")
-    frame = app.capture('smart', '704x341+148+159', private=True)
-    app.run('magick' if shutil.which('magick') else 'convert', frame, '-strip',
-            '-fill', '#323943', '-draw', 'rectangle 19,96 679,143 rectangle 133,234 626,261',
-            app.out / '09-smart.png')
+    # The entire window contains only the synthetic archive and private home.
+    layout = app.frame('modal=', 'Apply@', kind='layout')
+    x, y, width, height = map(int, layout.split('modal=')[1].split()[0].split(','))
+    assert 0 <= x < x + width <= 1000 and 0 <= y < y + height <= 660
+    assert y <= button("Apply")[1] < y + height
+    app.capture('09-smart', f'{width}x{height}+{x}+{y}')
     app.key('Escape')
     app.frame('depth=0')
     app.key('F3')

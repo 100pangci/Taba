@@ -197,20 +197,24 @@ fn last_disk_separator(text: &str) -> Option<usize> {
     }
 }
 
-fn complete_disk(text: &str, catalog: &Catalog, c: &Control) -> Result<Vec<String>> {
+/// Complete a physical destination without offering archives as folders.
+pub fn complete_directories(text: &str, base: &Path, c: &Control) -> Result<Vec<String>> {
+    complete_disk(text, base, true, c)
+}
+fn complete_disk(text: &str, disk: &Path, folders_only: bool, c: &Control) -> Result<Vec<String>> {
     c.check()?;
     let separator = last_disk_separator(text);
     let (parent_text, leaf) =
         separator.map_or(("", text), |index| (&text[..=index], &text[index + 1..]));
     let needle = leaf.to_lowercase();
     let typed = if parent_text.is_empty() {
-        catalog.disk_dir().to_path_buf()
+        disk.to_path_buf()
     } else {
         let parent = Path::new(parent_text);
         if parent.is_absolute() {
             parent.to_path_buf()
         } else {
-            catalog.disk_dir().join(parent)
+            disk.join(parent)
         }
     };
     let base = normal(&typed)?;
@@ -247,7 +251,7 @@ fn complete_disk(text: &str, catalog: &Catalog, c: &Control) -> Result<Vec<Strin
             continue;
         }
         let dir = metadata.is_dir();
-        if !dir && !(metadata.is_file() && archive_hint(&path)) {
+        if !dir && (folders_only || !metadata.is_file() || !archive_hint(&path)) {
             continue;
         }
         let output = format!("{parent_text}{name}");
@@ -392,7 +396,7 @@ pub fn complete_address(text: &str, catalog: &Catalog, c: &Control) -> Result<Ve
     if text.contains(" » \\") || text.contains(" » /") {
         complete_archive(text, catalog, c)
     } else {
-        complete_disk(text, catalog, c)
+        complete_disk(text, catalog.disk_dir(), false, c)
     }
 }
 

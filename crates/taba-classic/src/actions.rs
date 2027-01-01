@@ -1091,14 +1091,19 @@ impl Ui {
                     d.message(Message::text("transfer.parents"));
                 }
                 match &target {
-                    Ok(p) => d.lines.push(format!("{}{}", p.display(), split_suffix)),
+                    Ok(p)
+                        if split
+                            || validation.is_some()
+                            || p.file_name() != Path::new(d.get("name")).file_name() =>
+                    {
+                        d.lines.push(format!("{}{}", p.display(), split_suffix))
+                    }
+                    Ok(_) => (),
                     Err(_) => d.message(Message::text("hint.invalid")),
                 }
-                d.message(
-                    opts.as_ref()
-                        .map(options_message)
-                        .unwrap_or_else(|e| Message::error(e.clone())),
-                );
+                if split && let Ok(options) = &opts {
+                    d.message(options_message(options));
+                }
                 d.rar_pending = false;
                 if let Some(note) = rar_note {
                     d.rar_pending = self.rar_pending.is_some();
@@ -1196,6 +1201,21 @@ impl Ui {
                     Field::text("name", "settings.preset_title", ""),
                     Field::check("include_path", "settings.preset_path", false),
                 ];
+                if d.fields
+                    .iter()
+                    .any(|f| f.id == "set_password" && f.disabled.is_none())
+                {
+                    let required = d.advanced.iter().any(|f| {
+                        matches!(f.id, "encrypted" | "headers") && f.index() == 1
+                            || f.id == "pass"
+                                && matches!(&f.value,Value::Edit(ed) if !ed.text.is_empty())
+                    });
+                    dialog.fields.push(Field::check(
+                        "encrypted",
+                        "form.password_required",
+                        required,
+                    ));
+                }
                 self.push(dialog)
             }
             (Sheet::SavePreset, Button::Ok) => {
@@ -1218,6 +1238,7 @@ impl Ui {
                 prefs.add_preset(Preset {
                     directory,
                     background: parent.index("background") == 1,
+                    encrypted: d.index("encrypted") == 1 || options.encrypt_names,
                     cache_dir: options.cache_dir.clone(),
                     ..Preset::from_options(name, &options)
                 })?;
@@ -1246,10 +1267,8 @@ impl Ui {
                 writer_controls(&mut adv.fields, format, level, self.rar_probe.as_ref());
                 if password {
                     adv.fields.retain(|field| {
-                        matches!(
-                            field.id,
-                            "pass" | "again" | "show" | "headers" | "encrypted"
-                        )
+                        matches!(field.id, "pass" | "again" | "show")
+                            || field.id == "headers" && field.disabled.is_none()
                     });
                 }
                 if adv.fields[0].disabled.is_some() {
@@ -1352,7 +1371,11 @@ impl Ui {
                     Button::Newer => "newer",
                     _ => "overwrite",
                 };
-                let answer = if d.index("all") == 1 {
+                let answer = if b == Button::Rename
+                    && let Some(name) = d.manual_name()?
+                {
+                    format!("rename:{name}")
+                } else if d.index("all") == 1 {
                     format!("{answer}-all")
                 } else {
                     answer.to_owned()

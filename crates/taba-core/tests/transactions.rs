@@ -717,6 +717,7 @@ fn skipped_before_a_later_cancel_is_visible_without_publishing_anything() {
     c.cancel();
     let error = job.join().unwrap().unwrap_err();
     assert_eq!(error.exit_code(), 130);
+    assert_eq!(&*error.unprocessed, &["打印机.inf"]);
     let report = error.partial.expect("The first file was already skipped");
     assert_eq!(report.skipped, ["打印机.cat"]);
     assert!(report.failed.is_empty() && report.completed.is_empty());
@@ -1899,4 +1900,38 @@ fn sibling_edits_at_different_depths_keep_each_checkout_encoding() {
         .text,
         "save-1"
     );
+}
+
+#[test]
+fn manual_conflict_name_is_one_component_and_one_file_only() {
+    for (name, valid) in [
+        ("copy.cat", true),
+        ("打印机.inf", false),
+        ("TAKEN.cat", false),
+    ] {
+        let dir = sandbox();
+        let root = dir.path();
+        fs::write(root.join("打印机.cat"), b"keep").unwrap();
+        fs::write(root.join("taken.cat"), b"reserved").unwrap();
+        let c = Control::default();
+        let a = driver(&c);
+        let req = request(root);
+        let w = c.clone();
+        let worker = thread::spawn(move || extract(&a, &req, None, &w));
+        wait(&c, |p| p.phase == Phase::Waiting);
+        assert!(c.rename_once("../escape").is_err());
+        c.rename_once(name).unwrap();
+        let result = worker.join().unwrap();
+        if valid {
+            let report = result.unwrap();
+            assert_eq!(report.renamed.len(), 1);
+            assert_eq!(fs::metadata(root.join(name)).unwrap().len(), 31);
+            assert_eq!(fs::metadata(root.join("打印机.inf")).unwrap().len(), 27);
+        } else {
+            assert_eq!(result.unwrap_err().code, Code::Conflict);
+            assert!(!root.join("打印机.inf").exists());
+        }
+        assert_eq!(fs::read(root.join("打印机.cat")).unwrap(), b"keep");
+        assert_eq!(fs::read(root.join("taken.cat")).unwrap(), b"reserved");
+    }
 }

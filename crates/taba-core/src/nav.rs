@@ -3,7 +3,8 @@ use crate::*;
 mod completion;
 mod query;
 pub use completion::{
-    ADDRESS_COMPLETION_LIMIT, TREE_CHILDREN_LIMIT, complete_address, tree_children,
+    ADDRESS_COMPLETION_LIMIT, TREE_CHILDREN_LIMIT, complete_address, complete_directories,
+    tree_children,
 };
 pub use query::NameFilter;
 use query::{QueryMatcher, prefix_upper_bound, range_min, sort_index};
@@ -1010,6 +1011,13 @@ impl Browser {
     }
     /// Last 32 distinct addresses in this session. Exclude search queries and
     /// the current address. Moving back does not discard later suggestions.
+    /// Only physical directories can be used as extraction destinations.
+    pub fn directory_history(&self) -> impl Iterator<Item = &Path> {
+        self.recent
+            .iter()
+            .filter(|(place, archive)| !*archive && !place.source.as_os_str().is_empty())
+            .map(|(place, _)| place.source.as_path())
+    }
     pub fn address_history(&self) -> Vec<String> {
         self.recent
             .iter()

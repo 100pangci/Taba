@@ -797,7 +797,7 @@ impl Ui {
                         scopes,
                     },
                     "cmd.Extract",
-                    &[Button::Ok, Button::Close],
+                    &[Button::Ok, Button::Close, Button::Roots],
                 );
                 d.fields = vec![
                     Field::text("path", "form.dest", arc.suggested.display().to_string()),
@@ -843,6 +843,37 @@ impl Ui {
             d.sync_table(lang);
             self.dirty = true;
             return;
+        }
+        if let Some(d) = self.dialogs.last_mut()
+            && let Sheet::Extract { arc, .. } = &d.sheet
+        {
+            let smart = d.index("smart") == 1;
+            let path = Path::new(d.get("path"));
+            let suggested = arc.suggested.clone();
+            let replacement = if smart && d.smart_parent.is_none() && path == suggested {
+                arc.path.parent().map(Path::to_owned)
+            } else if !smart && d.smart_parent.as_deref() == Some(path) {
+                Some(suggested)
+            } else {
+                None
+            };
+            if !smart {
+                d.smart_parent = None;
+            }
+            if let Some(target) = replacement {
+                if smart {
+                    d.smart_parent = Some(target.clone());
+                }
+                d.set("path", target.display().to_string());
+            }
+            for f in &mut d.fields {
+                if f.id == "path" {
+                    f.label = if smart { "extract.parent" } else { "form.dest" }.into();
+                }
+                if f.id == "conflict" {
+                    f.disabled = smart.then_some("extract.new_only");
+                }
+            }
         }
         self.refresh_mapping();
         self.refresh_form();
@@ -1100,6 +1131,47 @@ impl Ui {
                 let path = resolve_input(&dir, d.get(d.browse_key));
                 self.picker(path, false);
             }
+            OpenFolder if d.delivery.is_some() => {
+                let path = d.delivery.take().unwrap();
+                self.pop();
+                self.travel(Place::disk(path).into(), None);
+            }
+            Roots if matches!(d.sheet, Sheet::Extract { .. }) => {
+                let Sheet::Extract { arc, .. } = &d.sheet else {
+                    unreachable!()
+                };
+                let mut choices = Vec::new();
+                for path in std::iter::once(d.directory.as_path())
+                    .chain((d.index("smart") == 0).then_some(arc.suggested.as_path()))
+                    .chain(self.browser.directory_history())
+                {
+                    if path.is_absolute() && !choices.iter().any(|p| p == path) {
+                        choices.push(path.to_owned());
+                    }
+                }
+                let lines = choices.iter().map(|p| p.display().to_string()).collect();
+                let mut places = Dialog::named(
+                    Sheet::Destinations(choices),
+                    "extract.locations",
+                    &[Button::Close, Button::Ok, Button::Go],
+                );
+                places.lines = lines;
+                places.focus = 1;
+                let base = d.directory.clone();
+                let input = expand_path_text(d.get("path"));
+                self.complete_destination(base, input, places);
+            }
+            Go if matches!(d.sheet, Sheet::Destinations(_)) => {
+                let Sheet::Destinations(paths) = &d.sheet else {
+                    unreachable!()
+                };
+                let path = paths
+                    .get(d.chosen)
+                    .ok_or_else(|| Error::option("nav.history_pick"))?
+                    .clone();
+                self.pop();
+                self.picker(path, false);
+            }
             Go | Up | Roots | New | OpenFolder => {
                 if let Sheet::Directory { dir: folder, paths } = &d.sheet {
                     match b {
@@ -1138,6 +1210,13 @@ impl Ui {
                 }
             }
             Ok => match &d.sheet {
+                Sheet::Destinations(paths) => {
+                    let path = paths
+                        .get(d.chosen)
+                        .ok_or_else(|| Error::option("nav.history_pick"))?
+                        .clone();
+                    self.select_folder(path);
+                }
                 Sheet::History => {
                     let address = d
                         .lines
@@ -1260,7 +1339,15 @@ impl Ui {
             },
             Rename | Skip | Overwrite | Newer => {
                 let all = d.index("all") == 1;
-                if let Some(j) = &self.job {
+                if b == Rename
+                    && let Some(name) = d.manual_name()?
+                {
+                    self.job
+                        .as_ref()
+                        .ok_or_else(|| Error::option("task.stale"))?
+                        .control
+                        .rename_once(name)?;
+                } else if let Some(j) = &self.job {
                     j.control.answer(
                         match b {
                             Rename => Conflict::Rename,
@@ -1380,6 +1467,16 @@ impl Ui {
         ] {
             help.message(Message::text(id));
         }
+        if let Some(d) = self.dialogs.last()
+            && let Sheet::Add { sources } = &d.sheet
+        {
+            if let Some(input) = &d.binding.external {
+                help.lines.extend(input.names().iter().cloned());
+            } else {
+                help.lines
+                    .extend(sources.iter().map(|p| p.display().to_string()));
+            }
+        }
         self.push(help);
     }
     fn pack_page(&mut self, page: usize) {
@@ -1407,7 +1504,7 @@ impl Ui {
                 .position(|f| {
                     d.visible_field(f)
                         && f.disabled.is_none()
-                        && !matches!(f.id, "name" | "path" | "browse" | "preset")
+                        && !matches!(f.id, "name" | "path" | "browse" | "preset" | "advanced")
                 })
                 .unwrap_or(0);
         }
@@ -1437,6 +1534,13 @@ impl Ui {
         let d = self.dialogs.last_mut().unwrap();
         if k == "escape" {
             self.close_dialog();
+            return;
+        }
+        if matches!(d.sheet, Sheet::Extract { .. })
+            && d.focus == 0
+            && matches!(k, "ctrl-space" | "alt-/")
+        {
+            self.press(Button::Roots);
             return;
         }
         if let Some(i) = d.options {
@@ -1490,6 +1594,12 @@ impl Ui {
         // A batch destination is previewed live, so every edit has to rebuild
         // the plan list.
         let batch = matches!(d.sheet, Sheet::Batch { .. });
+        if k == "enter" && d.fields.get(d.focus).is_some_and(|f| f.id == "rename_to") {
+            if !d.get("rename_to").is_empty() {
+                self.press(Button::Rename);
+            }
+            return;
+        }
         if let Some(ed) = d.edit() {
             if k == "enter" {
                 self.press(if directory { Button::Go } else { Button::Ok });
@@ -2433,7 +2543,7 @@ impl Ui {
                 } else if let Some(d) = self.dialogs.last_mut() {
                     d.chosen = i;
                     d.focus = 1;
-                    if matches!(d.sheet, Sheet::History) {
+                    if matches!(d.sheet, Sheet::History | Sheet::Destinations(_)) {
                         self.press(Button::Ok)
                     } else if matches!(d.sheet, Sheet::Tasks) {
                         self.press(Button::Details)

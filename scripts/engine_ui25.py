@@ -869,7 +869,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             if mouse:a.click_mark('data.bin');a.click_button('添加')
             else:a.key('space','f2')
             a.wait_for('添加到压缩包')
-            if mouse:a.click_field('压缩格式',dx=45);a.click_text('RAR',last=True);a.click_text('字典、分卷与密码')
+            if mouse:a.click_field('压缩格式',dx=45);a.click_text('RAR',last=True);a.click_text('更多选项')
             else:a.key('tab','tab','tab','right','right','tab','tab','enter')
             a.wait_for('分卷大小');a.capture('advanced')
             if mouse:
@@ -915,7 +915,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                 a.click_field('压缩格式',dx=45);a.capture('choices');a.click_text('RAR',last=True)
             else:a.key('tab','tab','tab','right','right')
             if advanced_rar:
-                if mouse:a.click_text('字典、分卷与密码')
+                if mouse:a.click_text('更多选项')
                 else:a.key('tab','tab','enter')
                 a.wait_for('固实压缩');a.capture('advanced')
                 if mouse:a.click_field('固实压缩');a.click_field('恢复记录')

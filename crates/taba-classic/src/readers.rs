@@ -10,6 +10,8 @@ pub(super) enum ReadKind {
     Size,
     Space,
     PackPreview,
+    SmartTarget,
+    Rename,
     Picker,
     Engine,
     Recovery,

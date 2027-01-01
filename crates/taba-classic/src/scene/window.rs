@@ -24,8 +24,14 @@ impl Dialog {
         }
     }
 
+    fn extra_rows(&self) -> usize {
+        self.mapping_detail.as_ref().map_or_else(
+            || self.targets().len(),
+            |(_, plan)| plan.mappings().len() + plan.skipped().len(),
+        )
+    }
     pub(crate) fn windowed(&self) -> bool {
-        !self.targets().is_empty()
+        self.extra_rows() != 0
             || (self.lines.len() >= 512
                 && !self.selectable_records()
                 && !matches!(
@@ -43,7 +49,7 @@ impl Dialog {
     }
     pub(crate) fn edge(&mut self, end: bool) {
         self.top = if end {
-            (self.lines.len() + self.targets().len()).saturating_sub(1)
+            (self.lines.len() + self.extra_rows()).saturating_sub(1)
         } else {
             0
         };
@@ -56,6 +62,14 @@ impl Dialog {
     fn row(&self, i: usize, lang: Language) -> String {
         if let Some(line) = self.lines.get(i) {
             return localized_line(lang, self, i, line);
+        }
+        if let Some((archive, plan)) = &self.mapping_detail {
+            let index = i - self.lines.len();
+            return if let Some(m) = plan.mappings().get(index) {
+                format!("{} → {}", archive.entries[m.index as usize].path, m.output)
+            } else {
+                format!("− {}", plan.skipped()[index - plan.mappings().len()])
+            };
         }
         let item = &self.targets()[i - self.lines.len()];
         let action = if item.replace_index.is_some() {
@@ -70,7 +84,7 @@ impl Dialog {
     }
 
     pub(super) fn page(&mut self, lang: Language, width: usize, height: usize) -> Page {
-        let rows = self.lines.len() + self.targets().len();
+        let rows = self.lines.len() + self.extra_rows();
         let top = self.top.min(rows - 1);
         // Bound bursts of wheel events. A single visible path can itself
         // span several screens, so don't equate row count with line count.

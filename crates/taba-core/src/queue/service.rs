@@ -996,19 +996,24 @@ fn handle(mut r: Request, pass: Option<Secret>, store: &mut Store, dir: &Path) -
                     i.error = None
                 }
                 ("conflict", "resolve") => {
-                    let all = r.answer.strip_suffix("-all");
-                    let policy = match all.unwrap_or(&r.answer) {
-                        "rename" => Conflict::Rename,
-                        "skip" => Conflict::Skip,
-                        "newer" => Conflict::Newer,
-                        "overwrite" => Conflict::Overwrite,
-                        _ => return Err(Error::option("service.conflict")),
-                    };
-                    i.active
+                    let control = &i
+                        .active
                         .as_ref()
                         .ok_or_else(|| Error::option("service.interrupted"))?
-                        .0
-                        .answer(policy, all.is_some());
+                        .0;
+                    if let Some(name) = r.answer.strip_prefix("rename:") {
+                        control.rename_once(name)?;
+                    } else {
+                        let all = r.answer.strip_suffix("-all");
+                        let policy = match all.unwrap_or(&r.answer) {
+                            "rename" => Conflict::Rename,
+                            "skip" => Conflict::Skip,
+                            "newer" => Conflict::Newer,
+                            "overwrite" => Conflict::Overwrite,
+                            _ => return Err(Error::option("service.conflict")),
+                        };
+                        control.answer(policy, all.is_some());
+                    }
                     i.status = "running".into()
                 }
                 _ => return Err(Error::option("service.reply")),

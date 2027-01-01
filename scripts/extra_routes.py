@@ -383,7 +383,7 @@ def zip_aes(c):
     sentinel = d / "同名.zip"
     sentinel.write_bytes(b"keep this")
     c.set_field("文件名", sentinel.name)
-    c.button("字典、分卷与密码", (TAB, TAB, TAB, TAB, TAB, ENTER))
+    c.button("更多选项", (TAB, TAB, TAB, TAB, TAB, ENTER))
     c.wait("设置密码")
     if c.mouse:
         c.label("设置密码", last=True)

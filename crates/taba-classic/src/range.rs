@@ -274,6 +274,10 @@ impl Ui {
         };
         let Some(rx) = &state.reply else { return };
         let message = match rx.try_recv() {
+            Ok(Ok((target, _))) if state.cache.is_none() => Message::new(
+                "display.shared_space",
+                [("target", Argument::Raw(size(target)))],
+            ),
             Ok(Ok((target, staging))) => Message::new(
                 "display.free_space",
                 [
@@ -368,5 +372,104 @@ impl Ui {
             Err(_) => Err(Error::option("task.stale")),
         });
         self.dirty = true;
+    }
+}
+
+pub(crate) struct RenameCheck {
+    original: PathBuf,
+    name: String,
+    after: Instant,
+    control: Control,
+    reply: Option<mpsc::Receiver<Result<PathBuf>>>,
+    result: Option<Result<PathBuf>>,
+}
+impl Drop for RenameCheck {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+impl Dialog {
+    pub(super) fn allow_manual_name(&mut self, path: &str) {
+        self.fields
+            .push(Field::text("rename_to", "extract.rename_to", ""));
+        self.rename_check = Some(RenameCheck {
+            original: path.into(),
+            name: String::new(),
+            after: Instant::now(),
+            control: Control::default(),
+            reply: None,
+            result: None,
+        });
+    }
+    pub(super) fn manual_name(&self) -> Result<Option<&str>> {
+        let name = self.get("rename_to");
+        if name.is_empty() {
+            return Ok(None);
+        }
+        if self.index("all") == 1 {
+            return Err(Error::option("extract.single_name"));
+        }
+        let check = self
+            .rename_check
+            .as_ref()
+            .filter(|v| v.name == name)
+            .and_then(|v| v.result.as_ref())
+            .ok_or_else(|| Error::option("hint.check"))?;
+        check.as_ref().map_err(Clone::clone)?;
+        Ok(Some(name))
+    }
+    pub(super) fn name_hint(&self, lang: Language) -> Option<String> {
+        let read = self.rename_check.as_ref()?;
+        if read.name.is_empty() {
+            return None;
+        }
+        if self.index("all") == 1 {
+            return Some(lang.text("extract.single_name").into());
+        }
+        Some(match &read.result {
+            Some(Ok(path)) => path.display().to_string(),
+            Some(Err(e)) => Message::error(e.clone()).render(lang),
+            None => lang.text("hint.check").into(),
+        })
+    }
+}
+impl Ui {
+    pub(super) fn poll_rename(&mut self) {
+        let Some(d) = self.dialogs.last_mut().filter(|d| d.rename_check.is_some()) else {
+            return;
+        };
+        let name = d.get("rename_to").to_owned();
+        let read = d.rename_check.as_mut().unwrap();
+        if read.name != name {
+            read.control.cancel();
+            read.name = name;
+            read.control = Control::default();
+            read.after = Instant::now() + std::time::Duration::from_millis(180);
+            read.reply = None;
+            read.result = None;
+            self.dirty = true;
+        }
+        if read.name.is_empty() || read.result.is_some() || Instant::now() < read.after {
+            return;
+        }
+        if let Some(rx) = &read.reply {
+            read.result = Some(match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(r) => r,
+                _ => Err(Error::option("task.worker_error")),
+            });
+            read.reply = None;
+            d.clear_problem();
+            self.dirty = true;
+        } else {
+            let (tx, rx) = mpsc::channel();
+            read.reply = Some(rx);
+            let original = read.original.clone();
+            let control = read.control.clone();
+            let name = read.name.clone();
+            self.readers.latest(ReadKind::Rename, move || {
+                let _ = tx.send(rename_destination(&original, &name, &control));
+            });
+        }
     }
 }

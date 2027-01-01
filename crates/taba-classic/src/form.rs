@@ -425,6 +425,7 @@ pub enum Sheet {
     Hashes,
     Tasks,
     History,
+    Destinations(Vec<PathBuf>),
     Settings,
     Layout,
     Add {
@@ -632,6 +633,11 @@ pub struct Dialog {
     pub browse_key: &'static str,
     pub continuation: Option<(Control, Option<Secret>)>,
     pub(crate) previewed: Option<usize>,
+    pub(crate) destination_read: Option<crate::picker::DestinationRead>,
+    pub(crate) rename_check: Option<crate::range::RenameCheck>,
+    pub(crate) delivery: Option<PathBuf>,
+    pub(crate) smart_parent: Option<PathBuf>,
+    pub(crate) mapping_detail: Option<(Arc<Archive>, Arc<SmartPlan>)>,
     pub(crate) mapping_read: Option<crate::range::MappingRead>,
     pub(crate) pack_preview: Option<crate::range::PackRead>,
     pub(crate) space: Option<crate::range::SpaceRead>,
@@ -754,10 +760,18 @@ impl Dialog {
             self.lines.push(base);
         }
     }
+    pub(crate) fn space_row(&self) -> Option<usize> {
+        self.messages.last().and_then(|(row, msg)| {
+            matches!(msg.key, "display.free_space" | "display.shared_space").then_some(*row)
+        })
+    }
     pub(super) fn clear_space_line(&mut self) {
         if let Some((row, msg)) = self.messages.last()
             && *row + 1 == self.lines.len()
-            && matches!(msg.key, "display.free_space" | "display.no_space_info")
+            && matches!(
+                msg.key,
+                "display.free_space" | "display.shared_space" | "display.no_space_info"
+            )
         {
             self.lines.pop();
             self.messages.pop();
@@ -773,6 +787,24 @@ impl Dialog {
             Err(i) => self.messages.insert(i, (row, message)),
         }
     }
+    pub(crate) fn conflict_start(&self) -> Option<usize> {
+        if !matches!(self.sheet, Sheet::Conflict | Sheet::QueueResolve { .. }) {
+            return None;
+        }
+        self.messages.windows(4).find_map(|rows| {
+            let labels = [
+                "task.existing",
+                "task.file_info",
+                "task.incoming",
+                "task.file_info",
+            ];
+            rows.iter()
+                .zip(labels)
+                .enumerate()
+                .all(|(offset, ((i, msg), key))| *i == rows[0].0 + offset && msg.key == key)
+                .then_some(rows[0].0)
+        })
+    }
     pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
         self.messages
             .binary_search_by_key(&row, |(i, _)| *i)
@@ -781,7 +813,7 @@ impl Dialog {
     }
     pub(crate) fn selectable_records(&self) -> bool {
         self.edit_table().is_some()
-            || matches!(self.sheet, Sheet::History)
+            || matches!(self.sheet, Sheet::History | Sheet::Destinations(_))
             || (matches!(self.sheet, Sheet::Tasks)
                 && self.buttons.contains(&Button::Details)
                 && self
@@ -848,6 +880,11 @@ impl Dialog {
             browse_key: "path",
             continuation: None,
             previewed: None,
+            destination_read: None,
+            rename_check: None,
+            delivery: None,
+            smart_parent: None,
+            mapping_detail: None,
             mapping_read: None,
             pack_preview: None,
             space: None,
@@ -949,17 +986,18 @@ impl Dialog {
             return true;
         }
         match f.id {
-            "name" | "path" | "browse" | "preset" => true,
+            "name" | "path" | "browse" | "preset" => self.pack_page == 0,
+            "advanced" => self.pack_page <= 1,
             "delete_sources" | "test_after" => self.pack_page == 3,
             "include" | "exclude" | "import_preset" | "export_preset" => self.pack_page == 2,
             "volume" | "unit" => self.pack_page == 0 && f.disabled.is_none(),
             "dict" | "algorithm" | "threads" | "solid" | "recovery" | "rev" | "cache" | "sfx" => {
-                self.pack_page == 1
+                self.pack_page == 1 && f.disabled.is_none()
             }
             _ => self.pack_page == 0,
         }
     }
-    pub(crate) fn layout_fields(&mut self, terminal: bool, visible: usize) {
+    pub(crate) fn layout_fields(&mut self, terminal: bool, visible: usize, paired: bool) {
         self.field_rows.clear();
         self.visible_field_rows = visible;
         let mut count = 0usize;
@@ -969,10 +1007,11 @@ impl Dialog {
                 continue;
             }
             if terminal
-                || !matches!(
-                    field.value,
-                    Value::Link(Button::Browse | Button::ChooseFile)
-                )
+                || !(paired && matches!(field.id, "level" | "advanced" | "unit"))
+                    && !matches!(
+                        field.value,
+                        Value::Link(Button::Browse | Button::ChooseFile)
+                    )
             {
                 count += 1;
             }

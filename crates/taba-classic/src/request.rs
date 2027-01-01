@@ -108,7 +108,11 @@ impl Ui {
                     _ => None,
                 };
                 let selection = choice.selection.as_ref().clone();
-                let conflict = POLICIES[d.index("conflict")];
+                let conflict = if d.index("smart") == 1 {
+                    Conflict::Fail
+                } else {
+                    POLICIES[d.index("conflict")]
+                };
                 Ok(Operation::Extract(
                     arc.clone(),
                     ExtractRequest {

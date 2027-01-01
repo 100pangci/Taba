@@ -66,6 +66,9 @@ pub struct Error {
     pub path: Option<String>,
     #[serde(skip)]
     pub partial: Option<Box<Report>>,
+    /// Remaining extraction paths for the interactive cancellation report.
+    #[serde(skip)]
+    pub unprocessed: Box<[String]>,
     #[serde(skip)]
     pub(crate) diagnostic: Option<Box<Diagnostic>>,
 }
@@ -81,6 +84,7 @@ impl Error {
             path: None,
             partial: None,
             diagnostic: None,
+            unprocessed: Box::default(),
         }
     }
     pub fn msg(code: Code, id: &'static str) -> Self {

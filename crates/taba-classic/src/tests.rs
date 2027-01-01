@@ -6037,3 +6037,109 @@ fn pack_pages_keep_focus_and_cancel_password_edits() {
         assert_eq!(ui.dialogs.len(), 1);
     }
 }
+
+#[test]
+fn smart_rename_rejects_stale_apply_and_never_writes_during_preview() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(&root.path().join("打印机驱动.zip"), terminal);
+        ui.execute(Cmd::Extract);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.fields.iter_mut().find(|f| f.id == "smart").unwrap().value = Value::Check(true);
+        ui.changed();
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        let d = ui.dialogs.last_mut().unwrap();
+        assert!(matches!(d.sheet, Sheet::Packing(_)), "{}", d.title);
+        let target = PathBuf::from(d.get("path")).with_file_name("latest");
+        for name in ["first", "second", "latest"] {
+            ui.dialogs
+                .last_mut()
+                .unwrap()
+                .set("path", target.with_file_name(name).display().to_string());
+            ui.changed();
+            ui.poll();
+            assert!(ui.packing_button(Button::Apply).is_err());
+        }
+        let start = Instant::now();
+        while !ui.dialogs.last().unwrap().lines.join("").contains("写入") {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            ui.poll();
+        }
+        assert!(!target.exists());
+        ui.press(Button::Details);
+        assert!(ui.dialogs.last().unwrap().windowed());
+        ui.key("end", false);
+        frame(&mut ui);
+        ui.key("escape", false);
+        if terminal {
+            ui.key("enter", false);
+            ui.key("enter", false);
+            settle(&mut ui);
+            assert!(target.is_dir());
+        } else {
+            ui.key("escape", false);
+            assert!(!target.exists());
+        }
+    }
+}
+
+#[test]
+fn destination_choices_preserve_an_explicit_smart_parent_and_selection() {
+    let root = sandbox();
+    for terminal in [true, false] {
+        let mut ui = run(&root.path().join("打印机驱动.zip"), terminal);
+        ui.execute(Cmd::Extract);
+        let initial = ui.dialogs[0].get("path").to_owned();
+        let parent = ui.dialogs[0].directory.clone();
+        ui.press(Button::Roots);
+        assert!(matches!(
+            ui.dialogs.last().unwrap().sheet,
+            Sheet::Destinations(_)
+        ));
+        ui.press(Button::Go);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.picker_job.is_some() {
+            ui.poll_picker();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.get("path"), parent.to_string_lossy());
+        if !terminal {
+            assert!(d.lines[d.chosen].starts_with("[-]"));
+        }
+        ui.key("escape", false);
+        assert_eq!(ui.dialogs[0].get("path"), initial);
+        let toggle = |ui: &mut Ui| {
+            let d = &mut ui.dialogs[0];
+            d.focus = d.fields.iter().position(|f| f.id == "smart").unwrap();
+            ui.key("space", false);
+        };
+        toggle(&mut ui);
+        assert_eq!(Path::new(ui.dialogs[0].get("path")), parent);
+        toggle(&mut ui);
+        assert_eq!(ui.dialogs[0].get("path"), initial);
+        toggle(&mut ui);
+        ui.dialogs[0].set("path", initial.clone());
+        ui.changed();
+        let Review::Extract { request, .. } = ui.review().unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.dest, Path::new(&initial));
+        assert_eq!(request.conflict, Conflict::Fail);
+        ui.dialogs[0].set("path", "素");
+        ui.dialogs[0].focus = 0;
+        ui.key("alt-/", false);
+        let start = Instant::now();
+        while ui.dialogs.last().unwrap().destination_read.is_some() {
+            ui.poll();
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::yield_now();
+        }
+        ui.key("end", false);
+        ui.key("enter", false);
+        assert!(Path::new(ui.dialogs[0].get("path")).ends_with("素材"));
+    }
+}

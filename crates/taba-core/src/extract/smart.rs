@@ -1,5 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct SmartPlan {
@@ -7,8 +8,8 @@ pub struct SmartPlan {
     policy: Option<MemberPolicy>,
     target_parent: PathBuf,
     target: PathBuf,
-    mappings: Vec<Mapping>,
-    skipped: Vec<String>,
+    mappings: Arc<Vec<Mapping>>,
+    skipped: Arc<Vec<String>>,
     reserved: Vec<PathBuf>,
     collisions: Vec<PathBuf>,
     archive_binding: [u8; 32],
@@ -22,7 +23,7 @@ impl SmartPlan {
     }
 
     pub(crate) fn into_mappings(self) -> Vec<Mapping> {
-        self.mappings
+        Arc::unwrap_or_clone(self.mappings)
     }
 
     /// Build a preview bound to this archive snapshot and extraction request.
@@ -90,8 +91,8 @@ impl SmartPlan {
             policy,
             target_parent: parent,
             target,
-            mappings,
-            skipped,
+            mappings: Arc::new(mappings),
+            skipped: Arc::new(skipped),
             reserved,
             collisions,
             archive_binding: archive_binding(archive, control)?,
@@ -129,6 +130,44 @@ impl SmartPlan {
     /// Return members omitted by an explicit member policy.
     pub fn skipped(&self) -> &[String] {
         &self.skipped
+    }
+
+    /// Suggest an unused sibling on initial interactive preview only. Never
+    /// change the target during execution or when checking an explicit name.
+    pub fn suggest_sibling(&mut self, control: &Control) -> Result<bool> {
+        if self.collisions.is_empty() {
+            return Ok(false);
+        }
+        let parent = &self.target_parent;
+        let mut names = HashSet::new();
+        if existing(parent)?.is_some() {
+            for entry in fs::read_dir(parent).map_err(|e| Error::io(e, parent))? {
+                control.check()?;
+                names.insert(key(&entry
+                    .map_err(|e| Error::io(e, parent))?
+                    .file_name()
+                    .to_string_lossy()));
+            }
+        }
+        let base = self
+            .target
+            .file_name()
+            .ok_or_else(|| Error::option("extract.smart_name"))?
+            .to_string_lossy();
+        for n in 2..=100_000 {
+            control.check()?;
+            let name = format!("{base} ({n})");
+            if names.contains(&key(&name)) {
+                continue;
+            }
+            let candidate = parent.join(name);
+            if self.reserved.iter().any(|p| overlaps(p, &candidate)) {
+                continue;
+            }
+            self.set_target(candidate, control)?;
+            return Ok(self.collisions.is_empty());
+        }
+        Err(Error::msg(Code::Limit, "plan.limit"))
     }
 
     /// Explicitly change the output directory and refresh its collision and
@@ -190,7 +229,7 @@ impl SmartPlan {
         adjusted.dest.clone_from(&self.target);
         let report = Report {
             warnings: archive.warnings,
-            skipped: self.skipped.clone(),
+            skipped: self.skipped.as_ref().clone(),
             ..Default::default()
         };
         extract_mapped(

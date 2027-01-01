@@ -1669,7 +1669,7 @@ impl Ui {
                     })
                     .and_then(|i| i.collision.as_ref());
                 let mut buttons = vec![Button::Close, Button::Skip, Button::Rename];
-                if collision.is_none_or(|v| v["type_mismatch"] != true) {
+                if collision.is_some_and(|v| v["type_mismatch"] == false) {
                     buttons.extend([Button::Overwrite, Button::Newer]);
                 }
                 let mut d = Dialog::new(
@@ -1702,6 +1702,9 @@ impl Ui {
                     )],
                 ));
                 if let Some(details) = collision {
+                    if let Some(path) = details["path"].as_str() {
+                        d.allow_manual_name(path);
+                    }
                     for (key, label) in [("path", "task.existing"), ("source", "task.incoming")] {
                         if let Some(path) = details[key].as_str() {
                             d.message(Message::new(label, [("path", Argument::Raw(path.into()))]));

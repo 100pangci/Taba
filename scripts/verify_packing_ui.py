@@ -230,12 +230,11 @@ def run_tui(exe, out, evidence):
             if "[x]" not in smart_line:
                 raise AssertionError(f"smart extraction was not enabled: {smart_line}")
             click("确定")
-            visible("将写入新的目标目录", "smart extraction preview")
+            visible("新建目录", "smart extraction preview")
             terminal.key("ctrl-a")
             terminal.paste("smart-output")
             visible("smart-output", "edited smart extraction target")
-            click("刷新")
-            visible("smart-output", "refreshed smart extraction preview")
+            visible("新建目录", "automatic destination preview")
             click("应用")
             target = work / "smart-output"
             wait_for(lambda: target.is_dir() and len(list(target.rglob("*"))) >= 3,
@@ -248,9 +247,9 @@ def run_tui(exe, out, evidence):
             if digest(source_archive.read_bytes()) != source_hash:
                 raise AssertionError("source ZIP changed during smart extraction")
             evidence.step("smart_extract_preview_edit_apply", {
-                "summary": "F6 → 勾选智能解压 → 修改目标 → 刷新并应用",
+                "summary": "F6 → 勾选智能解压 → 修改目标 → 自动预览后应用",
                 "keys": ["F6", "Tab×5", "Space", "Enter", "Ctrl+A", "text",
-                         "Refresh(mouse)", "Apply(mouse)"],
+                         "Apply(mouse)"],
                 "output_relative_path": "work/smart-output",
                 "files": extracted,
                 "source_unchanged": True,
@@ -529,9 +528,7 @@ def run_gui(exe, out, backend, evidence):
         wait_frame(app, lambda value: value["field"] == "path"
                    and value["depth"] == "1", "smart extraction preview", timeout=20)
         set_field(app, "path", "smart-output")
-        click_button(app, "Refresh")
-        wait_frame(app, lambda value: value["field"] == "path"
-                   and value["depth"] == "1", "refreshed smart extraction preview")
+        wait_layout(app, lambda value: "Apply" in value["buttons_map"], "automatic destination preview")
         click_button(app, "Apply")
         target = work / "smart-output"
         wait_for(lambda: target.is_dir() and len(list(target.rglob("*"))) >= 3,
@@ -545,9 +542,9 @@ def run_gui(exe, out, backend, evidence):
         if archive_path.read_bytes() == b"":
             raise AssertionError("synthetic source ZIP became empty")
         evidence.step("smart_extract_preview_edit_apply", {
-            "summary": "F6 → 勾选智能解压 → 修改目标 → 鼠标刷新并应用",
+            "summary": "F6 → 勾选智能解压 → 修改目标 → 自动预览后应用",
             "keys": ["F6", "Tab(to smart)", "Space", "Ok(mouse)", "Ctrl+A",
-                     "Refresh(mouse)", "Apply(mouse)"],
+                     "Apply(mouse)"],
             "mouse_y_offset": mouse_offset,
             "output_relative_path": "work/smart-output",
             "files": extracted,

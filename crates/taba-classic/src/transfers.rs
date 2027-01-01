@@ -485,7 +485,7 @@ impl Ui {
                 }],
             },
             "cmd.Extract",
-            &[Button::Ok, Button::Close],
+            &[Button::Ok, Button::Close, Button::Roots],
         );
         d.fields = vec![
             Field::text(

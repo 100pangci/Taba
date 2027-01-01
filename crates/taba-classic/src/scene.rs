@@ -1261,7 +1261,13 @@ impl Scene {
             d.message(Message::text("task.commit"));
         }
         let (t, u) = (self.terminal, self.unit);
-        let default_row = if t { 1 } else { 31 };
+        let default_row = if t {
+            1
+        } else if matches!(d.sheet, Sheet::Add { .. } | Sheet::SetPassword) {
+            37
+        } else {
+            31
+        };
         let line = if t { 1 } else { 23 };
         let top = if t { 1 } else { 36 };
         let inset = if t { 2 } else { 18 };
@@ -1285,7 +1291,7 @@ impl Scene {
         let inner = w - inset * 2;
         let directory = matches!(d.sheet, Sheet::Directory { .. });
         let records = d.selectable_records();
-        let history = matches!(d.sheet, Sheet::History);
+        let history = matches!(d.sheet, Sheet::History | Sheet::Destinations(_));
         let inline = if t {
             0
         } else {
@@ -1295,7 +1301,23 @@ impl Scene {
                 .count() as i32
         };
         let packing = matches!(d.sheet, Sheet::Add { .. });
-        let nf = d.fields.iter().filter(|f| d.visible_field(f)).count() as i32 - inline;
+        let paired = packing && !t && inner >= 630 && d.pack_page == 0;
+        let inline = if packing && d.pack_page != 0 {
+            0
+        } else {
+            inline
+        };
+        let nf = d.fields.iter().filter(|f| d.visible_field(f)).count() as i32
+            - inline
+            - if paired {
+                2 + i32::from(
+                    d.fields
+                        .iter()
+                        .any(|f| f.id == "unit" && d.visible_field(f)),
+                )
+            } else {
+                0
+            };
         // Preserve the logical Tab order even when action labels require a
         // second line. Chinese task actions fit the normal single-row layout.
         let min_button = match (t, lang != Language::Chinese) {
@@ -1318,8 +1340,12 @@ impl Scene {
         };
         // Never put confirmation, cancellation or errors below the viewport.
         // Scroll the field rows separately from the preview and help text.
-        let chrome = if packing { r } else { 0 }
-            + top
+        let section_gap = if !t && packing && height >= 500 { 8 } else { 0 };
+        let chrome = if packing {
+            r + section_gap * if d.pack_page == 0 { 3 } else { 1 }
+        } else {
+            0
+        } + top
             + gap * 2
             + line
             + r * button_rows
@@ -1327,7 +1353,7 @@ impl Scene {
         let capacity = ((height - 2 * gap - chrome - 2 * line) / r).max(1);
         let all_rows = nf;
         let nf = all_rows.min(capacity);
-        d.layout_fields(t, nf as usize);
+        d.layout_fields(t, nf as usize, paired);
         let fixed = chrome + nf * r;
         let max_lines = ((height - 2 * gap - fixed) / line).max(1) as usize;
         // Translate complete semantic lines before wrapping. Otherwise a long
@@ -1340,23 +1366,61 @@ impl Scene {
         }
         .max(1) as usize;
         let window = d.windowed().then(|| d.page(lang, width, max_lines));
+        let mut comparison = None;
+        let mut progress_row = None;
         let rendered;
         let lines = if let Some(page) = &window {
             &page.lines
         } else if directory || records || matches!(d.sheet, Sheet::Preview | Sheet::Delete { .. }) {
             &d.lines
         } else {
+            let paired_at = d.conflict_start().filter(|_| !t && inner >= 580);
+            let mut row = 0;
             rendered = d
                 .lines
                 .iter()
                 .enumerate()
+                .filter(|(i, _)| !packing || t || d.pack_page == 2 || d.space_row() != Some(*i))
                 .flat_map(|(i, line)| {
                     let translated = localized_line(lang, d, i, line);
-                    if translated.width() > width {
+                    if matches!(d.sheet, Sheet::Progress) && i == 2 {
+                        progress_row = Some(row);
+                    }
+                    if (packing && i == 0 || matches!(d.sheet, Sheet::Progress) && i == 1)
+                        && translated.width() > width
+                    {
+                        return vec![history_label(&translated, width)];
+                    }
+                    if let Some(start) = paired_at
+                        && (start..start + 4).contains(&i)
+                    {
+                        if i != start {
+                            return Vec::new();
+                        }
+                        let cell_width = ((inner - 40) / 18).max(1) as usize;
+                        let mut pairs = Vec::new();
+                        for offset in 0..2 {
+                            let column = |idx| {
+                                wrap_label(&localized_line(lang, d, idx, &d.lines[idx]), cell_width)
+                            };
+                            let mut a = column(start + offset);
+                            let mut b = column(start + 2 + offset);
+                            let n = a.len().max(b.len());
+                            a.resize(n, String::new());
+                            b.resize(n, String::new());
+                            pairs.extend(a.into_iter().zip(b));
+                        }
+                        let blank = vec![String::new(); pairs.len()];
+                        comparison = Some((row, pairs));
+                        return blank;
+                    }
+                    let parts = if translated.width() > width {
                         wrap_label(&translated, width)
                     } else {
                         vec![translated]
-                    }
+                    };
+                    row += parts.len();
+                    parts
                 })
                 .collect::<Vec<_>>();
             &rendered
@@ -1531,6 +1595,25 @@ impl Scene {
             .skip(skip)
             .take(if picture { 0 } else { count })
         {
+            if let Some((start, pairs)) = &comparison
+                && let Some((a, b)) = i.checked_sub(*start).and_then(|idx| pairs.get(idx))
+            {
+                let w = (inner - 12 - if scroll { 3 * u } else { 0 }) / 2;
+                for (x, label) in [(left, a), (left + w + 12, b)] {
+                    self.put(
+                        x,
+                        py,
+                        w,
+                        line,
+                        Role::Text,
+                        label.clone(),
+                        Target::Popup,
+                        false,
+                    );
+                }
+                py += line;
+                continue;
+            }
             if table
                 && self.edit_row(
                     d,
@@ -1550,7 +1633,7 @@ impl Scene {
             let selected = (directory || records) && d.chosen == i;
             let role = if selected {
                 Role::Active
-            } else if matches!(d.sheet, Sheet::Progress) && i == 3 {
+            } else if progress_row == Some(i) {
                 Role::Progress
             } else {
                 Role::Text
@@ -1586,7 +1669,9 @@ impl Scene {
                 line,
                 role,
                 label,
-                if directory
+                if packing && i == 0 {
+                    Target::PackHelp
+                } else if directory
                     || (records
                         && d.queue_range
                             .as_ref()
@@ -1627,7 +1712,7 @@ impl Scene {
             let width = inner / 6;
             for (i, key) in pages.iter().enumerate() {
                 let role = if i == d.pack_page {
-                    Role::Active
+                    if t { Role::Active } else { Role::Head }
                 } else if i >= 4 {
                     Role::Off
                 } else {
@@ -1639,17 +1724,36 @@ impl Scene {
                     width,
                     r,
                     role,
-                    lang.text(key),
+                    if !t && i == d.pack_page {
+                        format!("• {}", lang.text(key))
+                    } else {
+                        lang.text(key).to_owned()
+                    },
                     Target::PackPage(i),
                     true,
                 );
             }
-            field_y += r;
+            field_y += r + section_gap;
         }
+        let inline_save = paired && all_rows == nf;
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
             if !(d.first_field_row..d.first_field_row + nf as usize).contains(&d.field_rows[i]) {
                 continue;
+            }
+            if packing && d.pack_page == 0 && matches!(f.id, "format" | "set_password") {
+                field_y += section_gap;
+            }
+            let second = paired && matches!(f.id, "level" | "advanced" | "unit");
+            let half = paired
+                && matches!(
+                    f.id,
+                    "format" | "level" | "advanced" | "method" | "volume" | "unit"
+                );
+            let inner = if half { (inner - 12) / 2 } else { inner };
+            let left = if second { left + inner + 12 } else { left };
+            if second {
+                field_y -= r;
             }
             let mut value = f.render(d.show);
             let visible_label;
@@ -1685,10 +1789,34 @@ impl Scene {
                     Value::Check(v) => {
                         value = format!("[{}] {field_label}", if *v { "x" } else { " " })
                     }
-                    Value::Line(s) if f.id == "method" => value = lang.text(s).to_owned(),
+                    Value::Line(s) if f.id == "method" => {
+                        value = if paired && s == "form.deflate" {
+                            "Deflate".to_owned()
+                        } else {
+                            lang.text(s).to_owned()
+                        }
+                    }
                     Value::Link(b) => value = lang.text(b.label_id()).into(),
                     _ => (),
                 }
+            }
+            if packing && f.id == "advanced" {
+                value = lang
+                    .text(if d.pack_page == 1 {
+                        "pack.unavailable_options"
+                    } else {
+                        "pack.more"
+                    })
+                    .into();
+            }
+            if packing
+                && f.id == "set_password"
+                && d.advanced.iter().any(|field| {
+                    field.id == "pass"
+                        && matches!(&field.value,Value::Edit(ed) if !ed.text.is_empty())
+                })
+            {
+                value.push_str(" ✓");
             }
             let hot = d.focus == i;
             let target = Target::Field(i);
@@ -1698,7 +1826,7 @@ impl Scene {
                     left + inner - tail * 88,
                     field_y - r + 1,
                     86,
-                    r - 2,
+                    if packing { r - 7 } else { r - 2 },
                     if hot { Role::Active } else { Role::Button },
                     value,
                     target,
@@ -1707,7 +1835,13 @@ impl Scene {
                 continue;
             }
             let right = if f.id == d.browse_key { inline * 88 } else { 0 };
-            let fh = if t { 1 } else { r - 2 };
+            let fh = if t {
+                1
+            } else if packing || matches!(d.sheet, Sheet::SetPassword) {
+                r - 7
+            } else {
+                r - 2
+            };
             let fy = if t { field_y } else { field_y + 1 };
             if let Some(why) = f.disabled {
                 let repeated = d.fields[..i]
@@ -1740,7 +1874,8 @@ impl Scene {
                 Value::Edit(_) => (field_width, if hot { Role::Editing } else { Role::Input }),
                 Value::Option(opts, _) => {
                     if d.options == Some(i) {
-                        dropdown = Some((field_y + r, opts, d.option_cursor, field_width))
+                        dropdown =
+                            Some((field_y + r, opts, d.option_cursor, field_width, left, inner))
                     }
                     (field_width, if hot { Role::Active } else { Role::Button })
                 }
@@ -1784,7 +1919,16 @@ impl Scene {
                     false,
                 );
             }
-            let action = if matches!(f.value, Value::Edit(_)) && (!packing || f.id == "name") {
+            let action = if inline_save && f.id == "preset" {
+                let label = lang.text(Button::SavePreset.label_id());
+                Some((
+                    (label.width() as i32 * u + 32).min(inner / 3),
+                    Target::Button(Button::SavePreset),
+                    label,
+                ))
+            } else if matches!(f.value, Value::Edit(ref ed) if !ed.text.is_empty())
+                && (!packing || f.id == "name")
+            {
                 Some((
                     if t { 6 } else { 7 } * u,
                     Target::ClearField(i),
@@ -1799,7 +1943,7 @@ impl Scene {
                 None
             };
             let aw = action.as_ref().map_or(0, |a| a.0);
-            let indent = if !t && matches!(f.value, Value::Link(Button::Advanced)) {
+            let indent = if !t && !paired && matches!(f.value, Value::Link(Button::Advanced)) {
                 field_width
             } else {
                 label_width
@@ -1808,7 +1952,11 @@ impl Scene {
             self.put(
                 left + indent,
                 fy,
-                inner - indent - aw - right - ctrl_gap,
+                if packing && !t && matches!(f.value, Value::Link(_)) {
+                    (inner - indent).min((value.width() as i32 * u + 36).max(140))
+                } else {
+                    inner - indent - aw - right - ctrl_gap
+                },
                 fh,
                 role,
                 value,
@@ -1822,7 +1970,11 @@ impl Scene {
                     fy,
                     aw - if t { 0 } else { 2 },
                     fh,
-                    Role::Button,
+                    if inline_save && f.id == "preset" && d.button() == Some(Button::SavePreset) {
+                        Role::Active
+                    } else {
+                        Role::Button
+                    },
                     label,
                     target,
                     true,
@@ -1833,6 +1985,8 @@ impl Scene {
         let btn_y = bottom - r * button_rows - gap;
         let status = if !d.error.is_empty() {
             d.error.clone()
+        } else if let Some(hint) = d.name_hint(lang) {
+            history_label(&hint, (inner / u - 3).max(1) as usize)
         } else if packing {
             let format = actions::writer_name(actions::format_and_level(d).0);
             let detail = match d
@@ -1854,7 +2008,15 @@ impl Scene {
                 Some(Err(e)) => Message::error(e.clone()).render(lang),
                 None => lang.text("task.wait_scope").to_string(),
             };
-            format!("{format}  ·  {detail}")
+            let mut status = format!("{format}  ·  {detail}");
+            if !t
+                && d.pack_page != 2
+                && let Some(space) = d.space_row().and_then(|i| d.translated(i, lang))
+            {
+                status.push_str("    ");
+                status.push_str(&space);
+            }
+            status
         } else if let Some(panel) = &d.viewer {
             panel.status(lang)
         } else if history {
@@ -1951,6 +2113,7 @@ impl Scene {
             false,
         );
         if t && d.error.is_empty()
+            && d.get("rename_to").is_empty()
             && !scroll
             && !directory
             && let Some(Field {
@@ -1976,14 +2139,30 @@ impl Scene {
         let mut bx = x + w - inset;
         let manager = matches!(d.sheet, Sheet::Tasks | Sheet::QueueActions { .. });
         for (i, &b) in d.buttons.iter().enumerate().rev() {
+            if inline_save && b == Button::SavePreset {
+                continue;
+            }
             if (i + 1).is_multiple_of(per_row) {
                 bx = x + w - inset;
             }
             let enabled = (manager || (b.enabled(phase) && !(pause_blocked && b == Button::Pause)))
+                && (b != Button::Apply || d.can_apply_smart())
                 && (b != Button::Ok || d.range_ready())
                 && d.viewer.as_ref().is_none_or(|p| p.enabled(b));
             let is_focused = enabled && d.focus == d.fields.len() + i;
             let mut label = b.label_id();
+            if b == Button::Rename && !d.get("rename_to").is_empty() {
+                label = "cmd.Rename";
+            }
+            if b == Button::OpenFolder && d.delivery.is_some() {
+                label = "extract.open";
+            }
+            if b == Button::Go && matches!(d.sheet, Sheet::Destinations(_)) {
+                label = "cmd.Tree";
+            }
+            if b == Button::Roots && matches!(d.sheet, Sheet::Extract { .. }) {
+                label = "extract.places";
+            }
             if b == Button::ViewHex
                 && let Some(panel) = d.viewer.as_ref()
             {
@@ -2089,7 +2268,10 @@ impl Scene {
                 Role::Active
             } else if matches!(b, Button::Overwrite | Button::Confirm | Button::Quit) {
                 Role::Warn
-            } else if b == Button::Ok && d.button().is_none() {
+            } else if (b == Button::Ok
+                || (b == Button::Apply && matches!(d.sheet, Sheet::Packing(_))))
+                && d.button().is_none()
+            {
                 Role::Primary
             } else {
                 Role::Button
@@ -2134,7 +2316,7 @@ impl Scene {
                 true,
             );
         }
-        if let Some((y, options, selected, indent)) = dropdown {
+        if let Some((y, options, selected, indent, left, inner)) = dropdown {
             self.tiles.iter_mut().for_each(|v| v.target = Target::Popup);
             let rows = options.len().min((self.h / r).max(1) as usize);
             let first = (selected + 1).saturating_sub(rows);
