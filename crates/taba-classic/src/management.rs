@@ -611,6 +611,9 @@ impl Ui {
                     let (archive, selection) = self
                         .copied_management_selection()
                         .ok_or_else(|| Error::option("transfer.empty"))?;
+                    if std::env::var_os("TABA_UI_PROBE").is_some() {
+                        eprintln!("TABA_UI files archive-selection resolved");
+                    }
                     (
                         Arc::new(Source {
                             location: manage::Location::Archive(archive, selection.base.clone()),

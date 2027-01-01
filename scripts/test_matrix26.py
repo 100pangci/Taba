@@ -213,11 +213,12 @@ class Audit(unittest.TestCase):
                 source = SOURCE
             folder = self.root/'full'/name
             shutil.copytree(source/'full'/name, folder)
-            for changed in (False, True):
+            for changed in ((False, True, 'selection') if flow == 301 else (False, True)):
                 if changed:
                     if flow == 301:
                         events = folder/'events.txt'
-                        events.write_text(events.read_text().replace('TABA_UI command CopyFiles',''))
+                        missing = 'TABA_UI files archive-selection resolved' if changed == 'selection' else 'TABA_UI command CopyFiles'
+                        events.write_text((source/'full'/name/'events.txt').read_text().replace(missing, ''))
                     else:
                         proof = folder/'checked.json'
                         data = json.loads(proof.read_text())

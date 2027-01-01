@@ -16,7 +16,10 @@ def digest(path):
 
 exe = Path(sys.argv[1]).resolve(strict=True)
 with tempfile.TemporaryDirectory(prefix='taba-repair-') as tmp:
-    root = Path(tmp)
+    # Keep the user runtime (including targets.lock) outside the directory
+    # whose contents must match the repair deliveries exactly.
+    root = Path(tmp) / 'archives'
+    root.mkdir(mode=0o700)
     env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_STATE_HOME=tmp,
                XDG_RUNTIME_DIR=tmp, USERPROFILE=tmp)
 
