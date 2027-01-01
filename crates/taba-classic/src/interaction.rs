@@ -22,6 +22,7 @@ pub enum Target {
     All,
     Header(usize),
     Divider(usize),
+    TreeDivider,
     Scroll,
     ScrollBy(isize),
     Horizontal(isize),
@@ -619,6 +620,8 @@ impl Ui {
             }
             Reset => {
                 let mut p = self.prefs.clone();
+                p.column_order = default_columns();
+                p.tree_width = 0;
                 p.widths = Preferences::default().widths;
                 p.resized = [false; 6];
                 p.visible = [true; 6];
@@ -1788,11 +1791,19 @@ impl Ui {
                 _ => 1,
             };
             if k == "left" || k == "right" {
-                for _ in 0..n {
-                    self.active = (self.active + if k == "left" { n - 1 } else { 1 }) % n;
-                    if self.focus != Focus::Header || self.prefs.visible[self.active] {
-                        break;
+                if self.focus == Focus::Header {
+                    let order = self.prefs.column_order;
+                    let mut pos = order.iter().position(|&i| i == self.active).unwrap_or(0);
+                    for _ in 0..order.len() {
+                        pos = (pos + if k == "left" { order.len() - 1 } else { 1 }) % order.len();
+                        let col = order[pos];
+                        if col < n && self.prefs.visible[col] {
+                            self.active = col;
+                            break;
+                        }
                     }
+                } else {
+                    self.active = (self.active + if k == "left" { n - 1 } else { 1 }) % n;
                 }
             } else {
                 match self.focus {
@@ -1969,6 +1980,10 @@ impl Ui {
                             self.dirty = true;
                         }
                     }
+                    Target::TreeDivider => {
+                        self.prefs.tree_width = (x / scene.unit).clamp(12, 64) as usize;
+                        self.dirty = true;
+                    }
                     Target::Divider(i) => {
                         self.prefs.resized[i] = true;
                         self.prefs.widths[i] =
@@ -2066,6 +2081,23 @@ impl Ui {
                 }
             }
             match (&c.target, &hit) {
+                (Target::Header(from), Target::Header(to))
+                    if *from != 0 && *to != 0 && from != to =>
+                {
+                    let order = &mut self.prefs.column_order;
+                    if let (Some(a), Some(b)) = (
+                        order.iter().position(|i| i == from),
+                        order.iter().position(|i| i == to),
+                    ) {
+                        if a < b {
+                            order[a..=b].rotate_left(1);
+                        } else {
+                            order[b..=a].rotate_right(1);
+                        }
+                        self.dirty = true;
+                    }
+                    return;
+                }
                 (Target::Tab(id), Target::Tab(dest) | Target::CloseTab(dest)) => {
                     self.reorder_tab(*id, *dest);
                     return;
@@ -2243,6 +2275,33 @@ impl Ui {
                 } else {
                     self.execute(Cmd::All)
                 }
+            }
+            Target::TreeDivider if double => self.toggle_tree(),
+            Target::Divider(i) if double => {
+                use unicode_width::UnicodeWidthStr;
+                let view = &self.browser.view;
+                let lang = self.language();
+                let col = COLUMNS[i];
+                let mut width = lang.text(col.label_id()).width() + 4;
+                let top = self
+                    .browser
+                    .pos
+                    .top
+                    .min((self.browser.count() + 1).saturating_sub(self.page));
+                for row in (top..=self.browser.count())
+                    .take(self.page)
+                    .filter_map(|n| view.at(n))
+                {
+                    let cells = match i {
+                        0 if view.location.filter.is_some() => view.partial(&row.id).width() + 5,
+                        0 => row.name().width() + 5,
+                        2 => row.kind_in(lang).width() + 3,
+                        _ => row.value(col).width() + 3,
+                    };
+                    width = width.max(cells);
+                }
+                self.prefs.widths[i] = width.clamp(6, 128);
+                self.prefs.resized[i] = true;
             }
             Target::Header(i) => self.sort_by(i),
             Target::Scroll => {

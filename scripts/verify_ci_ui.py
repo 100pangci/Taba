@@ -142,12 +142,12 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     # component in the private display's home. Keep only the synthetic files.
     app.run('magick' if shutil.which('magick') else 'convert', frame, '-strip',
             '-fill', '#e6edf5', '-draw',
-            'rectangle 98,126 799,159 rectangle 0,186 249,260',
+            'rectangle 94,114 799,145 rectangle 0,172 249,246',
             app.out / '07-tabs.png')
     app.key('Escape', 'Control_L+w')
     app.frame('tabs=1 active_tab=1 tree=false', 'rows=2 ', kind='layout')
     app.frame('marked=2', 'depth=0')
-    app.click(265,194,button=3)
+    app.click(265,180,button=3)
     app.frame('Extract@',kind='layout')
     shoot('01-selection')
     app.key('Up', 'Right')

@@ -90,6 +90,17 @@ impl Desktop {
             .text_color(rgb(fg))
             .bg(rgb(bg))
             .whitespace_nowrap();
+        if matches!(role, Cursor | Selected) && matches!(t.target, Target::Row(_) | Target::Mark(_))
+        {
+            node = node
+                .border_t_1()
+                .border_b_1()
+                .border_color(rgb(if role == Selected {
+                    p.on_accent
+                } else {
+                    p.accent
+                }));
+        }
         if role == Shade {
             let shade = node.bg(rgba(p.shade));
             if self.ui.prefs.reduce_motion {
@@ -276,18 +287,12 @@ impl Desktop {
                 here,
                 anchor,
             } => {
-                let flag = if here {
-                    "›"
-                } else if anchor {
-                    "•"
-                } else {
-                    ""
-                };
+                let flag = if anchor && !here { "•" } else { "" };
                 return node
                     .cursor_pointer()
                     .child(
                         div()
-                            .w(px(12.))
+                            .w(px(9.))
                             .flex()
                             .justify_center()
                             .text_size(px(16.))
@@ -297,6 +302,22 @@ impl Desktop {
                     .into_any_element();
             }
             Decoration::File(glyph) => {
+                let name = t.text.clone();
+                let mut label = div().flex().min_w_0();
+                if !matches!(glyph, taba_classic::Glyph::Up | taba_classic::Glyph::Folder)
+                    && let Some((stem, ext)) = name.rsplit_once('.')
+                    && !stem.is_empty()
+                    && !stem.ends_with(['/', '\\'])
+                    && !ext.contains(['/', '\\'])
+                    && (1..=10).contains(&ext.len())
+                    && a.w >= 64 + ext.len() as i32 * 9
+                {
+                    label = label
+                        .child(div().min_w_0().truncate().child(stem.to_owned()))
+                        .child(div().flex_none().child(format!(".{ext}")));
+                } else {
+                    label = label.child(div().min_w_0().truncate().child(name.clone()));
+                }
                 return node
                     .px(px(5.))
                     .gap(px(6.))
@@ -309,7 +330,13 @@ impl Desktop {
                         .flex_none()
                         .size(px(16.)),
                     )
-                    .child(div().min_w_0().truncate().child(t.text.clone()))
+                    .child(label)
+                    .id(("file-name", a.y as usize))
+                    .when(show_tip, |node| {
+                        node.tooltip(move |w, c| {
+                            gpui_component::tooltip::Tooltip::new(name.clone()).build(w, c)
+                        })
+                    })
                     .into_any_element();
             }
             Decoration::Check(checked) => {
@@ -452,7 +479,7 @@ impl Desktop {
                 })
                 .child(
                     img(self.icons.tools[&i].clone())
-                        .size(px(32.))
+                        .size(px(28.))
                         .opacity(if disabled { 0.47 } else { 1. }),
                 )
                 .child(div().min_w_0().truncate().child(t.text.clone()))
@@ -470,6 +497,16 @@ impl Desktop {
                 .justify_center()
                 .px_0()
                 .child(div().w(px(1.)).h(px(17.)).bg(rgb(p.border)));
+        }
+        if show_tip && matches!(role, Hint | Status) && !t.text.is_empty() {
+            let text = t.text.clone();
+            return node
+                .child(div().min_w_0().truncate().child(text.clone()))
+                .id(("status", a.x as usize))
+                .tooltip(move |w, c| {
+                    gpui_component::tooltip::Tooltip::new(text.clone()).build(w, c)
+                })
+                .into_any_element();
         }
         node.child(div().min_w_0().truncate().child(t.text.clone()))
             .into_any_element()

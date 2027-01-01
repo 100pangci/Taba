@@ -8,6 +8,8 @@ const MAX_CLOSED: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Layout {
+    #[serde(default = "default_columns")]
+    column_order: [usize; 6],
     widths: [usize; 6],
     resized: [bool; 6],
     visible: [bool; 6],
@@ -18,6 +20,7 @@ struct Layout {
 impl Layout {
     fn capture(ui: &Ui) -> Self {
         Self {
+            column_order: ui.prefs.column_order,
             widths: ui.prefs.widths,
             resized: ui.prefs.resized,
             visible: ui.prefs.visible,
@@ -27,6 +30,7 @@ impl Layout {
     }
 
     fn restore(self, ui: &mut Ui) {
+        ui.prefs.column_order = self.column_order;
         ui.prefs.widths = self.widths;
         ui.prefs.resized = self.resized;
         ui.prefs.visible = self.visible;
@@ -255,6 +259,30 @@ impl Ui {
             _ => return None,
         };
         Some(safe_text(&tip))
+    }
+
+    pub(super) fn tab_components(&self, id: u64) -> Vec<String> {
+        let Some(browser) = self.page_browser(id) else {
+            return Vec::new();
+        };
+        let place = browser.place();
+        let mut parts = place
+            .source
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        for layer in place.chain.iter().chain(std::iter::once(&place.base)) {
+            parts.extend(
+                layer
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        if parts.is_empty() {
+            parts.push(self.tab_title(id));
+        }
+        parts
     }
 
     pub(super) fn tab_title(&self, id: u64) -> String {
@@ -538,6 +566,7 @@ impl NavigationSettings {
                 let loc = &p.location.place;
                 loc.source.is_absolute()
                     && loc.chain.len() < MAX_LAYERS
+                    && valid_columns(p.layout.column_order)
                     && p.layout.visible[0]
                     && p.layout.widths.iter().all(|n| (6..=128).contains(n))
                     && p.layout.horizontal <= 768

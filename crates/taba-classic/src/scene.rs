@@ -6,6 +6,31 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 pub(crate) use window::Flow;
 
+fn terminal_name(name: &str, width: usize) -> String {
+    if name.width() > width
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.ends_with(['/', '\\'])
+        && !stem.is_empty()
+        && !ext.contains(['/', '\\'])
+        && (1..=10).contains(&ext.width())
+        && width >= ext.width() + 5
+    {
+        let mut left = width - ext.width() - 2;
+        let prefix = stem
+            .graphemes(true)
+            .take_while(|g| {
+                if g.width() > left {
+                    return false;
+                }
+                left -= g.width();
+                true
+            })
+            .collect::<String>();
+        return format!("{prefix}….{ext}");
+    }
+    name.to_owned()
+}
+
 // A history row is one hit target. Preserve the tail of long paths for
 // disambiguation. Selection always reads the original, unabridged address.
 fn history_label(s: &str, max: usize) -> String {
@@ -265,11 +290,11 @@ impl Scene {
         let tool = if t {
             1
         } else if ui.prefs.show_toolbar {
-            70
+            58
         } else {
             0
         };
-        let addr = if t { 1 } else { 34 };
+        let addr = if t { 1 } else { 32 };
         self.put(0, 0, w, h, Base, "", Target::Background, false);
         if t {
             // The path is clipped from the left by the terminal. Keep the
@@ -305,12 +330,22 @@ impl Scene {
         }
         self.put(0, y, w, bar, Bar, "", Target::Background, false);
         let mut x = if t { 0 } else { 4 };
+        let action_w = if t && w < 80 { 9 } else { 10 * u };
+        let menu_cells = MENUS
+            .iter()
+            .map(|id| lang.text(id).width() as i32)
+            .sum::<i32>();
+        let padding = (w - 2 * action_w - menu_cells) / MENUS.len() as i32;
         for (i, label) in MENUS.iter().enumerate() {
             let hot = ui.menu == Some(crate::Menu::Main(i))
                 || (ui.focus == Focus::Menu && ui.menu.is_none() && ui.active == i);
             let title = lang.text(label);
             let width = if t && w < 80 {
-                (w - 16) / MENUS.len() as i32
+                if menu_cells <= w - 2 * action_w {
+                    title.width() as i32 + padding.min(2)
+                } else {
+                    (w - 2 * action_w) / MENUS.len() as i32
+                }
             } else {
                 (title.width() as i32 + 2).max(7) * u
             };
@@ -326,7 +361,6 @@ impl Scene {
             );
             x += width;
         }
-        let action_w = if t && w < 80 { 8 } else { 10 * u };
         self.put(
             w - 2 * action_w,
             y,
@@ -419,7 +453,7 @@ impl Scene {
             y += bar;
         }
         self.put(0, y, w, addr, Bar, "", Target::Background, false);
-        let seg = if t { 4 } else { 34 };
+        let seg = if t { 4 } else { 32 };
         for (i, (label, cmd)) in [("←", Cmd::Back), ("→", Cmd::Next), ("↑", Cmd::Up)]
             .into_iter()
             .enumerate()
@@ -527,11 +561,15 @@ impl Scene {
         );
         y += addr;
         let side = if ui.sidebar.visible {
-            (w / 4).min(32 * u)
+            if ui.prefs.tree_width == 0 {
+                (w / 4).min(32 * u)
+            } else {
+                (ui.prefs.tree_width.clamp(12, 64) as i32 * u).min(w / 3)
+            }
         } else {
             0
         };
-        let mark = if t { 5 } else { 40 };
+        let mark = if t { 5 } else { 32 };
         let sb = if t { 1 } else { 16 };
         let header = if t { 1 } else { 26 };
         let mut columns = vec![];
@@ -581,7 +619,13 @@ impl Scene {
         let max_offset = (width + side + mark + sb - w).max(0);
         if ui.focus == Focus::Header && ui.active < limit {
             let space = (w - side - mark - sb - widths[0]).max(0);
-            let before = (1..ui.active)
+            let before = ui
+                .prefs
+                .column_order
+                .into_iter()
+                .skip(1)
+                .take_while(|&i| i != ui.active)
+                .filter(|&i| i < limit)
                 .filter(|&i| ui.prefs.visible[i])
                 .map(|i| widths[i])
                 .sum::<i32>();
@@ -621,6 +665,8 @@ impl Scene {
             Head,
             if b.count() > 0 && b.count() == b.pos.marked.len() {
                 "[x]"
+            } else if !b.pos.marked.is_empty() {
+                "[-]"
             } else {
                 "[ ]"
             },
@@ -633,7 +679,7 @@ impl Scene {
             here: false,
             anchor: false,
         });
-        for i in 0..limit {
+        for i in ui.prefs.column_order.into_iter().filter(|&i| i < limit) {
             if !ui.prefs.visible[i] {
                 continue;
             }
@@ -692,13 +738,8 @@ impl Scene {
             && ui.nav.is_none()
             && ui.message.is_empty()
             && b.view.location.filter.is_none();
-        let footer = if t {
-            3
-        } else if compact {
-            27
-        } else {
-            54
-        };
+        let sh = if t { 1 } else { 24 };
+        let footer = if t { 3 } else { sh };
         let available = (h - y - footer).max(1);
         ui.page = (available / r).max(1) as usize;
         self.list = Rect {
@@ -725,7 +766,9 @@ impl Scene {
             };
             let py = y + n as i32 * r;
             self.put(side, py, w - sb - side, r, bg, "", Target::Row(pos), false);
-            let prefix = if current {
+            let prefix = if !t {
+                ""
+            } else if current {
                 ">"
             } else if is_anchor {
                 "•"
@@ -777,7 +820,16 @@ impl Scene {
                     } else {
                         " "
                     };
-                    if t { format!("{symbol} {name}") } else { name }
+                    if t && !folder {
+                        format!(
+                            "{symbol} {}",
+                            terminal_name(&name, (cw - 2).max(0) as usize)
+                        )
+                    } else if t {
+                        format!("{symbol} {name}")
+                    } else {
+                        name
+                    }
                 } else {
                     row.map(|v| {
                         let value = if i == 2 {
@@ -817,6 +869,23 @@ impl Scene {
                     self.decorate(Decoration::File(glyph));
                 }
             }
+        }
+        if b.count() == 0 && ui.page > 1 && ui.nav.is_none() && ui.message.is_empty() {
+            let id = if b.view.location.filter.is_some() {
+                "nav.no_results"
+            } else {
+                "error.empty"
+            };
+            self.put(
+                side + mark,
+                y + r,
+                w - side - mark - sb,
+                r,
+                Muted,
+                lang.text(id),
+                Target::Background,
+                false,
+            );
         }
         let (track, thumb, offset) = self.scroll_bar(b.count() + 1, ui.page, top);
         self.put(
@@ -901,9 +970,27 @@ impl Scene {
             }
             status = details.join("   ");
         }
-        let sh = if t { 1 } else { 27 };
-        self.put(0, y, w, sh, Status, status, Target::Background, false);
-        y += sh;
+        if t && status.width() > w as usize {
+            status = status.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        let stats_width = if t || compact {
+            w
+        } else {
+            ((status.width() as i32 + 2) * u).min(w / 2)
+        };
+        self.put(
+            0,
+            y,
+            stats_width,
+            sh,
+            Status,
+            status,
+            Target::Background,
+            false,
+        );
+        if t {
+            y += sh;
+        }
         if compact {
             return;
         }
@@ -971,10 +1058,11 @@ impl Scene {
         } else {
             String::new()
         };
+        let hint_x = if t { 0 } else { stats_width };
         self.put(
-            0,
+            hint_x,
             y,
-            w,
+            w - hint_x,
             sh,
             Hint,
             format!(" {message}"),
