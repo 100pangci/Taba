@@ -1204,6 +1204,8 @@ impl Ui {
             self.dirty = true;
         }
         self.poll_rar();
+        #[cfg(feature = "integration")]
+        self.poll_integration();
         self.poll_preflight();
         if let Some(d) = self.dialogs.last_mut()
             && let Some(pending) = &d.suggestion
@@ -1236,6 +1238,8 @@ impl Ui {
         self.poll_space();
         self.poll_batch();
         self.poll_queue();
+        #[cfg(feature = "integration")]
+        self.poll_shell();
         let receive_error = || Error::msg(Code::Internal, "task.worker_error");
         if let Some(n) = &mut self.nav
             && n.control.snapshot().phase != Phase::Password

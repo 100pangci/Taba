@@ -286,8 +286,20 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                 }
                 let old_id = ui.tab_id();
                 let before = ui.tab_index();
+                #[cfg(not(feature = "integration"))]
+                if cmd == Integration {
+                    assert!(ui.commands(Menu::Main(cmd.menu())).contains(&cmd));
+                    assert_eq!(
+                        ui.reason(cmd).as_deref(),
+                        Some(ui.language().text("integration.full"))
+                    );
+                    ui.execute(cmd);
+                    assert!(ui.dialogs.is_empty());
+                    continue;
+                }
                 menu(&mut ui, cmd, mouse);
                 match cmd {
+                    Integration => assert_eq!(ui.dialogs[0].title, "系统集成"),
                     NewTab | DuplicateTab | ReopenTab | RestoreSession => {
                         settle(&mut ui);
                         assert_eq!(ui.tab_count(), 2);

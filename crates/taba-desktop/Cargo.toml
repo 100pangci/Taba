@@ -6,7 +6,8 @@ publish.workspace = true
 
 [dependencies]
 taba-core.workspace = true
-taba-classic = { workspace = true, features = ["viewer-images"] }
+taba-classic = { workspace = true, features = ["viewer-images", "integration"] }
+async-channel = "2.5"
 image = { version = "0.25", default-features = false }
 gpui = "=0.3.0"
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }

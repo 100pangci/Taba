@@ -7358,6 +7358,7 @@ dependencies = [
 name = "taba-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui",
  "gpui-component",
  "gpui-kit",

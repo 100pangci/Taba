@@ -135,24 +135,43 @@ pub fn route(args: &[OsString], signals: Signals) -> Route {
 pub fn desktop(path: Option<PathBuf>, _signals: Signals) -> ExitCode {
     #[cfg(feature = "gui")]
     {
-        #[cfg(windows)]
-        if _signals.desktop_launch {
-            unsafe {
-                windows_sys::Win32::System::Console::FreeConsole();
-            }
-        }
-        #[cfg(target_os = "linux")]
-        if !has_display() {
-            eprintln!("{}", taba_core::Language::cli().text("cli.nodisplay"));
-            return ExitCode::FAILURE;
-        }
-        taba_desktop::run(path);
-        ExitCode::SUCCESS
+        use taba_core::integration::{Action, Launch};
+        let paths = match path.as_deref().map(std::path::absolute).transpose() {
+            Ok(path) => path.into_iter().collect(),
+            Err(error) => return crate::cli::output("help", false, Err(error.into())),
+        };
+        desktop_request(
+            Launch {
+                paths,
+                action: Action::Open,
+                new_window: false,
+            },
+            _signals,
+        )
     }
     #[cfg(not(feature = "gui"))]
     {
         let _ = path;
         unreachable!()
+    }
+}
+
+#[cfg(feature = "gui")]
+pub fn desktop_request(request: taba_core::integration::Launch, _signals: Signals) -> ExitCode {
+    #[cfg(windows)]
+    if _signals.desktop_launch {
+        unsafe {
+            windows_sys::Win32::System::Console::FreeConsole();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if !has_display() {
+        eprintln!("{}", taba_core::Language::cli().text("cli.nodisplay"));
+        return ExitCode::FAILURE;
+    }
+    match taba_desktop::run(request) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => crate::cli::output("help", false, Err(error)),
     }
 }
 

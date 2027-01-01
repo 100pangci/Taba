@@ -10,6 +10,7 @@ dest = ROOT / "docs/parity.md"
 # Menu, labels, shortcut strings and order are sourced from Rust. Extra descriptions
 # describe evidence boundaries, not dispatch. Keep this list aligned with manual.md.
 notes = {
+    "Integration": ("选项菜单", "完整包管理当前用户的打开方式候选和右键菜单，独立终端说明限制", "系统集成"),
     "NewTab": ("标签菜单", "打开所在磁盘目录", "多标签"),
     "DuplicateTab": ("标签菜单", "独立复制当前视图、位置和历史", "多标签"),
     "CloseTab": ("标签菜单", "关闭当前页，保留窗口任务和编辑副本", "多标签"),

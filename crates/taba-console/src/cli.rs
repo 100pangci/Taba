@@ -48,7 +48,7 @@ fn help_template(top: bool) -> String {
 
 fn start_help() -> String {
     let keys: &[&str] = match (cfg!(feature = "gui"), cfg!(feature = "tui")) {
-        (true, true) => &["cli.full", "cli.also", "cli.script"],
+        (true, true) => &["cli.full", "cli.also", "cli.desktop_actions", "cli.script"],
         (true, false) => &["cli.gui", "cli.script"],
         (false, true) => &["cli.terminal", "cli.script"],
         (false, false) => &["cli.slim"],
@@ -81,6 +81,18 @@ pub struct App {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    #[cfg(feature = "gui")]
+    #[command(about=help_text("cli.integration"), help_template=help_template(false), after_help=help_text("cli.integration_example"))]
+    Integration {
+        #[arg(value_parser=["status","install","repair","uninstall"], help=help_text("cli.integration_op"))]
+        operation: String,
+        #[arg(long, help=help_text("cli.integration_ext"))]
+        extensions: Option<String>,
+        #[arg(long, help=help_text("cli.integration_menu"))]
+        menus: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     #[cfg(any(windows, target_os = "linux"))]
     #[command(about=help_text("cli.repair"), help_template=help_template(false))]
     Repair {
@@ -345,6 +357,8 @@ fn read_with_names(
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Payload {
+    #[cfg(feature = "gui")]
+    Integration(Box<integration::Status>),
     View(Box<view::Output>),
     Extra(serde_json::Value),
     Help {
@@ -459,6 +473,50 @@ impl Document<'_> {
             writeln!(w, "{}", safe_text(&lang.diagnostic(e)))?;
         }
         match &self.data {
+            #[cfg(feature = "gui")]
+            Some(Payload::Integration(info)) => {
+                writeln!(w, "{}", info.description(lang))?;
+                if let Some(exe) = &info.exe {
+                    writeln!(w, "{}", safe_text(&exe.to_string_lossy()))?;
+                }
+                writeln!(
+                    w,
+                    "{}  {}",
+                    lang.text("integration.extensions"),
+                    info.selection
+                        .extensions
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )?;
+                writeln!(
+                    w,
+                    "{}  {}",
+                    lang.text("integration.menus"),
+                    info.selection
+                        .actions
+                        .iter()
+                        .map(|action| lang.text(action.label()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )?;
+                writeln!(
+                    w,
+                    "{}",
+                    lang.format(
+                        "integration.summary",
+                        &[
+                            ("changed", &info.changed.to_string()),
+                            ("missing", &info.missing.len().to_string()),
+                            ("foreign", &info.foreign.len().to_string())
+                        ]
+                    )
+                )?;
+                for id in info.missing.iter().chain(&info.foreign) {
+                    writeln!(w, "  {}", safe_text(id))?;
+                }
+            }
             Some(Payload::View(v)) => v.print(w, lang)?,
             Some(Payload::Extra(v)) => writeln!(w, "{v:#}")?,
             Some(Payload::Help { text }) => writeln!(w, "{text}")?,
@@ -641,6 +699,28 @@ fn perform(cmd: Command, c: &Control) -> Result<Response> {
     .then(|| queue::foreground(c))
     .transpose()?;
     match cmd {
+        #[cfg(feature = "gui")]
+        Command::Integration {
+            operation,
+            extensions,
+            menus,
+            ..
+        } => {
+            use integration::{Choices, Operation};
+            let op = match operation.as_str() {
+                "status" => Operation::Status,
+                "install" => Operation::Install,
+                "repair" => Operation::Repair,
+                "uninstall" => Operation::Uninstall,
+                _ => return Err(Error::option("integration.selection")),
+            };
+            let choices = Choices::parse(extensions.as_deref(), menus.as_deref())?;
+            let info = integration::manage(op, choices, c)?;
+            Ok(Response {
+                partial: op != Operation::Status && info.partial(),
+                data: Payload::Integration(Box::new(info)),
+            })
+        }
         #[cfg(feature = "tui")]
         Command::Tui { .. } => unreachable!(),
         #[cfg(any(windows, target_os = "linux"))]

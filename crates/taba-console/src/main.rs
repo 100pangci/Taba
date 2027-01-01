@@ -1,5 +1,7 @@
 mod cli;
 mod close;
+#[cfg(feature = "gui")]
+mod desktop_args;
 mod launch;
 #[cfg(feature = "tui")]
 mod tui;
@@ -49,6 +51,18 @@ fn main() -> ExitCode {
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
     let signals = launch::Signals::collect(args.len() == 1);
+    #[cfg(feature = "gui")]
+    if desktop_args::extended(&args[1..]) {
+        // Reject an incomplete shell selection in the sending process.
+        // Ordinary single-path startup retains the asynchronous navigator.
+        return match desktop_args::parse(&args[2..]).and_then(|request| {
+            request.verify()?;
+            Ok(request)
+        }) {
+            Ok(request) => launch::desktop_request(request, signals),
+            Err(error) => cli::output("help", json, Err(error)),
+        };
+    }
     match launch::route(&args[1..], signals) {
         launch::Route::Gui(path) => return launch::desktop(path, signals),
         launch::Route::Error(message) => {

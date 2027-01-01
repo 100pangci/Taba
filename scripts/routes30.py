@@ -241,7 +241,7 @@ Tree Favorite Favorites SaveSession RestoreSession Rename CutFiles CopyToTab Mov
 def audit_registry(shared, documented):
     assert len(BASELINE) == 36 and len(REQUIRED) == 43
     assert len(NAVIGATION) == 18 and not REQUIRED.intersection(NAVIGATION)
-    expected = REQUIRED | NAVIGATION
+    expected = REQUIRED | NAVIGATION | {'Integration'}
     for source, commands in [('Rust', shared), ('parity.md', documented)]:
         if len(commands) != len(expected) or set(commands) != expected:
             raise ValueError(f'{source} 命令定义重复或不同 {sorted(set(commands) ^ expected)}')

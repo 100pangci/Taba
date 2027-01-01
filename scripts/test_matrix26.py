@@ -16,9 +16,9 @@ class CommandRegistry(unittest.TestCase):
     def test_original_commands_and_navigation_are_independently_required(self):
         routes = runpy.run_path(str(SCRIPT.with_name('routes30.py')))
         audit = routes['audit_registry']
-        shared = sorted(routes['REQUIRED'] | routes['NAVIGATION'])
+        shared = sorted(routes['REQUIRED'] | routes['NAVIGATION'] | {'Integration'})
         self.assertEqual(audit(shared, shared), sorted(routes['REQUIRED']))
-        for name in ('Preview', 'Edits', 'Salvage', 'MoveToTab', 'DuplicateTab'):
+        for name in ('Preview', 'Edits', 'Salvage', 'MoveToTab', 'DuplicateTab', 'Integration'):
             missing = [cmd for cmd in shared if cmd != name]
             for invalid in (missing, missing + ['NewTab'], missing + ['Unregistered']):
                 with self.subTest(name=name, length=len(invalid)):

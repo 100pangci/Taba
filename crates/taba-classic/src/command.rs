@@ -65,6 +65,7 @@ commands! {
     Mouse,3,"Ctrl+G",["ctrl-g"];
     CycleTheme,3,"F11",["f11"];
     CycleLanguage,3,"F12",["f12"];
+    Integration,3,"",[];
     Help,4,"F1",["f1"];
     About,4,"",[];
     NewTab,5,"Ctrl+T",["ctrl-t"];
@@ -440,6 +441,7 @@ impl Ui {
             Delete if !marked => Some("error.mark"),
             Delete => b.view.catalog.delete_block,
             Mouse if !self.terminal => Some("usage.mouse"),
+            Integration if !cfg!(feature = "integration") => Some("integration.full"),
             Locate if b.view.location.filter.is_none() || empty => Some("error.result"),
             Unfilter if b.view.location.filter.is_none() => Some("error.filter"),
             Select | Anchor if empty => Some("error.row"),

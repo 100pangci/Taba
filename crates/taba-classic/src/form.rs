@@ -117,6 +117,12 @@ impl Editor {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    #[cfg(feature = "integration")]
+    Install,
+    #[cfg(feature = "integration")]
+    RepairIntegration,
+    #[cfg(feature = "integration")]
+    Uninstall,
     ViewPrev,
     ViewNext,
     ViewFind,
@@ -190,6 +196,12 @@ impl Button {
     }
     pub fn label_id(self) -> &'static str {
         match self {
+            #[cfg(feature = "integration")]
+            Self::Install => "integration.install",
+            #[cfg(feature = "integration")]
+            Self::RepairIntegration => "integration.repair",
+            #[cfg(feature = "integration")]
+            Self::Uninstall => "integration.uninstall",
             Self::ViewPrev => "viewer.previous",
             Self::ViewNext => "viewer.next",
             Self::ViewFind => "cmd.Find",
@@ -370,6 +382,8 @@ impl Field {
     }
 }
 pub enum Sheet {
+    #[cfg(feature = "integration")]
+    Integration(Box<crate::system_integration::Panel>),
     Management(Arc<management::DialogState>),
     CopyRange(u64, u64),
     CopyConfirm(u64, u64, Arc<std::collections::HashSet<String>>),

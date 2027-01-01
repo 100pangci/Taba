@@ -151,6 +151,50 @@ impl Ui {
         self.tabs.position()
     }
 
+    #[cfg(feature = "integration")]
+    pub(super) fn check_launch_tabs(&self, additional: usize) -> Result<()> {
+        if self
+            .tab_count()
+            .checked_add(additional)
+            .is_none_or(|count| count > MAX_TABS)
+        {
+            return Err(Error::msg(Code::Limit, "tabs.limit"));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "integration")]
+    pub(super) fn open_launch_tabs(
+        &mut self,
+        paths: &[PathBuf],
+        activate_first: bool,
+    ) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.check_launch_tabs(paths.len())?;
+        let at = self.tab_index() + 1;
+        let mut first = None;
+        for (offset, path) in paths.iter().enumerate() {
+            let page = Page {
+                browser: Browser::default(),
+                address: Editor::default(),
+                focus: Focus::List,
+                active: 0,
+                layout: Layout::capture(self),
+                tree: self.sidebar.visible,
+                resume: Some((Place::disk(path.clone()).into(), Travel::Visit, None)),
+                restore_top: None,
+            };
+            let id = self.tabs.add(at + offset, page);
+            first.get_or_insert(id);
+        }
+        if activate_first && let Some(id) = first {
+            self.activate_tab(id);
+        }
+        Ok(())
+    }
+
     fn page_browser(&self, id: u64) -> Option<&Browser> {
         if self.tab_id() == id {
             Some(&self.browser)
