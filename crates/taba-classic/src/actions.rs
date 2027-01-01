@@ -1371,7 +1371,11 @@ impl Ui {
                     Button::Newer => "newer",
                     _ => "overwrite",
                 };
-                let answer = if d.index("all") == 1 {
+                let answer = if b == Button::Rename
+                    && let Some(name) = d.manual_name()?
+                {
+                    format!("rename:{name}")
+                } else if d.index("all") == 1 {
                     format!("{answer}-all")
                 } else {
                     answer.to_owned()

@@ -211,6 +211,20 @@ def check(executable, root):
                     child.kill()
                     child.wait(timeout=5)
         print("foreground writer waited for the background conflict and then delivered")
+        race = submit("first", "out", "ask")
+        prompt = runner.wait(race, "conflict", codes=(4,))["children"][0]["request_id"]
+
+        def respond(_):
+            return subprocess.run(
+                [executable, "jobs", "resolve", race, "--request", prompt,
+                 "--action", "skip", "--json"], cwd=root, env=runner.env,
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+            ).returncode
+
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(respond, range(2))).count(0) == 1
+        runner.wait(race, "partial", codes=(4,))
+        assert old.read_bytes() == b"other"
     finally:
         runner.stop_worker_safely()
 

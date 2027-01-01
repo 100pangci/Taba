@@ -1271,6 +1271,7 @@ impl Ui {
         self.poll_mapping();
         self.poll_space();
         self.poll_smart_target();
+        self.poll_rename();
         self.poll_pack_preview();
         self.poll_batch();
         self.poll_queue();
@@ -1429,6 +1430,7 @@ impl Ui {
                     ]
                 };
                 let mut d = Dialog::named(Sheet::Conflict, "form.collision", &buttons);
+                d.allow_manual_name(&c.path);
                 d.message(Message::new(
                     "task.existing",
                     [("path", Argument::Raw(c.path))],

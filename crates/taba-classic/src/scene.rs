@@ -1979,6 +1979,8 @@ impl Scene {
         let btn_y = bottom - r * button_rows - gap;
         let status = if !d.error.is_empty() {
             d.error.clone()
+        } else if let Some(hint) = d.name_hint(lang) {
+            history_label(&hint, (inner / u - 3).max(1) as usize)
         } else if packing {
             let format = actions::writer_name(actions::format_and_level(d).0);
             let detail = match d
@@ -2105,6 +2107,7 @@ impl Scene {
             false,
         );
         if t && d.error.is_empty()
+            && d.get("rename_to").is_empty()
             && !scroll
             && !directory
             && let Some(Field {
@@ -2142,6 +2145,9 @@ impl Scene {
                 && d.viewer.as_ref().is_none_or(|p| p.enabled(b));
             let is_focused = enabled && d.focus == d.fields.len() + i;
             let mut label = b.label_id();
+            if b == Button::Rename && !d.get("rename_to").is_empty() {
+                label = "cmd.Rename";
+            }
             if b == Button::OpenFolder && d.delivery.is_some() {
                 label = "extract.open";
             }

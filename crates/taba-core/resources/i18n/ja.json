@@ -1432,6 +1432,8 @@
   "extract.locations": "展開先と履歴",
   "extract.open": "フォルダーを開く",
   "extract.places": "場所…",
+  "extract.rename_to": "新しい名前",
+  "extract.single_name": "名前の指定はこの項目だけに有効です。一括適用を解除してください。",
   "extract.smart_count": "書き込み {count} 件 · スキップ {skip} 件",
   "extract.smart_occupied": "使用中の名前です。名前を変更するか、戻って別の場所を選んでください。",
   "model.gzip_threads": "TAR.GZ の GZip ライターは、シングルスレッドのみ対応しています。",

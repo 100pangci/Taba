@@ -1432,6 +1432,8 @@
   "extract.locations": "解壓縮位置與歷史",
   "extract.open": "開啟資料夾",
   "extract.places": "位置…",
+  "extract.rename_to": "指定新名稱",
+  "extract.single_name": "指定名稱僅用於本項，請取消批次套用。",
   "extract.smart_count": "寫入 {count} 項 · 略過 {skip} 項",
   "extract.smart_occupied": "目標已佔用，請改名或返回選取其他位置。",
   "model.gzip_threads": "TAR.GZ 的 GZip 寫入器只支援單執行緒",

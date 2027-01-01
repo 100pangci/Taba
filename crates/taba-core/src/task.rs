@@ -141,7 +141,7 @@ struct State {
     baseline: (Duration, u64, u64),
     paused: Duration,
     stop: Option<Instant>,
-    answer: Option<(Conflict, bool)>,
+    answer: Option<(Conflict, bool, Option<String>)>,
     pause_at: Option<(&'static str, u64)>,
     cancel_flag: Option<&'static AtomicBool>,
     stop_after_commit: bool,
@@ -450,6 +450,13 @@ impl Control {
         self.check()
     }
     pub fn ask(&self, collision: Collision) -> Result<(Conflict, bool)> {
+        self.ask_file(collision)
+            .map(|(policy, all, _)| (policy, all))
+    }
+    pub(crate) fn ask_file(
+        &self,
+        collision: Collision,
+    ) -> Result<(Conflict, bool, Option<String>)> {
         let mut s = self.checkpoint()?;
         s.p.collision = Some(collision);
         s.change(Phase::Waiting);
@@ -467,13 +474,26 @@ impl Control {
         s.answer.take().ok_or_else(Error::cancelled)
     }
     pub fn answer(&self, answer: Conflict, all: bool) {
+        self.reply(answer, all, None);
+    }
+    pub fn rename_once(&self, name: &str) -> Result<()> {
+        crate::validate_component(name)?;
+        if self.reply(Conflict::Rename, false, Some(name.to_owned())) {
+            Ok(())
+        } else {
+            Err(Error::option("task.stale"))
+        }
+    }
+    fn reply(&self, answer: Conflict, all: bool, name: Option<String>) -> bool {
         let mut s = self.lock();
-        if s.p.phase == Phase::Waiting {
+        if s.p.phase == Phase::Waiting && s.p.collision.is_some() {
             s.p.collision = None;
-            s.answer = Some((answer, all));
+            s.answer = Some((answer, all, name));
             s.change(Phase::Running);
             self.0.1.notify_all();
+            return true;
         }
+        false
     }
 }
 

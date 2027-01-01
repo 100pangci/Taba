@@ -1328,7 +1328,15 @@ impl Ui {
             },
             Rename | Skip | Overwrite | Newer => {
                 let all = d.index("all") == 1;
-                if let Some(j) = &self.job {
+                if b == Rename
+                    && let Some(name) = d.manual_name()?
+                {
+                    self.job
+                        .as_ref()
+                        .ok_or_else(|| Error::option("task.stale"))?
+                        .control
+                        .rename_once(name)?;
+                } else if let Some(j) = &self.job {
                     j.control.answer(
                         match b {
                             Rename => Conflict::Rename,
@@ -1575,6 +1583,12 @@ impl Ui {
         // A batch destination is previewed live, so every edit has to rebuild
         // the plan list.
         let batch = matches!(d.sheet, Sheet::Batch { .. });
+        if k == "enter" && d.fields.get(d.focus).is_some_and(|f| f.id == "rename_to") {
+            if !d.get("rename_to").is_empty() {
+                self.press(Button::Rename);
+            }
+            return;
+        }
         if let Some(ed) = d.edit() {
             if k == "enter" {
                 self.press(if directory { Button::Go } else { Button::Ok });

@@ -1432,6 +1432,8 @@
   "extract.locations": "Destinations and history",
   "extract.open": "Open folder",
   "extract.places": "Locations…",
+  "extract.rename_to": "Custom name",
+  "extract.single_name": "A custom name applies only to this item. Clear Apply to all.",
   "extract.smart_count": "To write {count} · Skipped {skip}",
   "extract.smart_occupied": "Destination occupied. Rename it or go back to choose another location.",
   "model.gzip_threads": "The GZip writer used by TAR.GZ supports one thread only.",

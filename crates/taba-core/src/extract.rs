@@ -513,6 +513,16 @@ fn conflict_detail(
         type_mismatch: dir != m.is_dir(),
     }
 }
+/// A manual rename is always relative to the conflicting file's directory.
+pub fn rename_destination(path: &Path, name: &str, c: &Control) -> Result<PathBuf> {
+    validate_component(name)?;
+    let target = path.with_file_name(name);
+    c.check()?;
+    if existing(&target)?.is_some() || casefold_sibling(&target, c)?.is_some() {
+        return Err(Error::conflict(target));
+    }
+    Ok(target)
+}
 fn unique(path: &Path, used: &HashSet<String>, c: &Control) -> Result<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path
@@ -524,7 +534,10 @@ fn unique(path: &Path, used: &HashSet<String>, c: &Control) -> Result<PathBuf> {
             c.check()?;
         }
         let p = path.with_file_name(format!("{stem} ({n}){ext}"));
-        if !used.contains(&key(&p.to_string_lossy())) && existing(&p)?.is_none() {
+        if !used.contains(&key(&p.to_string_lossy()))
+            && existing(&p)?.is_none()
+            && casefold_sibling(&p, c)?.is_none()
+        {
             return Ok(p);
         }
     }
@@ -626,9 +639,12 @@ fn resolve(
                 (current, Some(identity))
             };
             let mut action = policies[group];
+            let mut manual = None;
             if action == Conflict::Ask {
-                let (p, all) = c.ask(conflict_detail(&out, archive, &rel, e, &m, dir))?;
+                let (p, all, name) =
+                    c.ask_file(conflict_detail(&out, archive, &rel, e, &m, dir))?;
                 action = p;
+                manual = name;
                 if all {
                     policies[group] = p;
                 }
@@ -650,7 +666,15 @@ fn resolve(
                     continue;
                 }
                 Conflict::Rename => {
-                    out = unique(&out, &used, c)?;
+                    out = if let Some(name) = manual {
+                        let target = rename_destination(&out, &name, c)?;
+                        if used.contains(&key(&target.to_string_lossy())) {
+                            return Err(Error::conflict(target));
+                        }
+                        target
+                    } else {
+                        unique(&out, &used, c)?
+                    };
                 }
                 Conflict::Overwrite if !mixed => {
                     let s = observed.ok_or_else(|| Error::conflict(&out))?;
@@ -856,7 +880,6 @@ pub fn extract_with_policy(
     )
 }
 
-#[cfg(target_os = "linux")]
 fn casefold_sibling(root: &Path, c: &Control) -> Result<Option<PathBuf>> {
     let parent = root.parent().ok_or_else(|| Error::option("paths.parent"))?;
     let name = root
