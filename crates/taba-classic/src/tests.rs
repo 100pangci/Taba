@@ -3684,6 +3684,12 @@ fn inline_validation_marks_only_the_invalid_field_in_both_languages() {
         let mut ui = run(dir.path(), terminal);
         focus(&mut ui, "打印机驱动.zip");
         ui.execute(Cmd::Add);
+        assert_eq!(ui.dialogs[0].get("name"), "打印机驱动.zip.zip");
+        assert!(!frame(&mut ui).tiles.iter().any(|t| t.role == Role::Error));
+        // The safe suggestion no longer collides. Enter the source name to
+        // exercise the same overwrite guard as a user editing the field.
+        ui.dialogs[0].set("name", "打印机驱动.zip");
+        ui.changed();
         for (language, name) in [
             (Language::Chinese, "文件名"),
             (Language::English, "File name"),

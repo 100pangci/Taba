@@ -22,7 +22,10 @@ pub fn suggested_name(sources: &[PathBuf], single_directory: bool, format: Forma
     let source = sources.first();
     let stem = match source {
         Some(p) if sources.len() == 1 => {
-            if single_directory {
+            if single_directory
+                || p.extension()
+                    .is_some_and(|suffix| suffix.eq_ignore_ascii_case(format.output_extension()))
+            {
                 p.file_name()
             } else {
                 p.file_stem()
@@ -35,6 +38,18 @@ pub fn suggested_name(sources: &[PathBuf], single_directory: bool, format: Forma
     .filter(|s| !s.is_empty())
     .unwrap_or("压缩包");
     format!("{stem}.{}", format.output_extension())
+}
+
+#[cfg(test)]
+#[test]
+fn suggestions_never_put_a_single_archive_on_top_of_itself() {
+    for (source, format, expected) in [
+        ("printer.INF", Format::Zip, "printer.zip"),
+        ("printer.ZIP", Format::Zip, "printer.ZIP.zip"),
+        ("printer.7z", Format::Seven, "printer.7z.7z"),
+    ] {
+        assert_eq!(suggested_name(&[source.into()], false, format), expected);
+    }
 }
 pub(crate) fn gather(paths: &[PathBuf], output: &Path, c: &Control) -> Result<Vec<FileItem>> {
     gather_named(paths, None, output, c)
