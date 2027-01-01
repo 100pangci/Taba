@@ -6,6 +6,31 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 pub(crate) use window::Flow;
 
+fn terminal_name(name: &str, width: usize) -> String {
+    if name.width() > width
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.ends_with(['/', '\\'])
+        && !stem.is_empty()
+        && !ext.contains(['/', '\\'])
+        && (1..=10).contains(&ext.width())
+        && width >= ext.width() + 5
+    {
+        let mut left = width - ext.width() - 2;
+        let prefix = stem
+            .graphemes(true)
+            .take_while(|g| {
+                if g.width() > left {
+                    return false;
+                }
+                left -= g.width();
+                true
+            })
+            .collect::<String>();
+        return format!("{prefix}….{ext}");
+    }
+    name.to_owned()
+}
+
 // A history row is one hit target. Preserve the tail of long paths for
 // disambiguation. Selection always reads the original, unabridged address.
 fn history_label(s: &str, max: usize) -> String {
@@ -795,7 +820,16 @@ impl Scene {
                     } else {
                         " "
                     };
-                    if t { format!("{symbol} {name}") } else { name }
+                    if t && !folder {
+                        format!(
+                            "{symbol} {}",
+                            terminal_name(&name, (cw - 2).max(0) as usize)
+                        )
+                    } else if t {
+                        format!("{symbol} {name}")
+                    } else {
+                        name
+                    }
                 } else {
                     row.map(|v| {
                         let value = if i == 2 {
@@ -835,6 +869,23 @@ impl Scene {
                     self.decorate(Decoration::File(glyph));
                 }
             }
+        }
+        if b.count() == 0 && ui.page > 1 && ui.nav.is_none() && ui.message.is_empty() {
+            let id = if b.view.location.filter.is_some() {
+                "nav.no_results"
+            } else {
+                "error.empty"
+            };
+            self.put(
+                side + mark,
+                y + r,
+                w - side - mark - sb,
+                r,
+                Muted,
+                lang.text(id),
+                Target::Background,
+                false,
+            );
         }
         let (track, thumb, offset) = self.scroll_bar(b.count() + 1, ui.page, top);
         self.put(

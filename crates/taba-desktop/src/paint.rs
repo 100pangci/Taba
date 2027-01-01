@@ -303,6 +303,21 @@ impl Desktop {
             }
             Decoration::File(glyph) => {
                 let name = t.text.clone();
+                let mut label = div().flex().min_w_0();
+                if !matches!(glyph, taba_classic::Glyph::Up | taba_classic::Glyph::Folder)
+                    && let Some((stem, ext)) = name.rsplit_once('.')
+                    && !stem.is_empty()
+                    && !stem.ends_with(['/', '\\'])
+                    && !ext.contains(['/', '\\'])
+                    && (1..=10).contains(&ext.len())
+                    && a.w >= 64 + ext.len() as i32 * 9
+                {
+                    label = label
+                        .child(div().min_w_0().truncate().child(stem.to_owned()))
+                        .child(div().flex_none().child(format!(".{ext}")));
+                } else {
+                    label = label.child(div().min_w_0().truncate().child(name.clone()));
+                }
                 return node
                     .px(px(5.))
                     .gap(px(6.))
@@ -315,7 +330,7 @@ impl Desktop {
                         .flex_none()
                         .size(px(16.)),
                     )
-                    .child(div().min_w_0().truncate().child(t.text.clone()))
+                    .child(label)
                     .id(("file-name", a.y as usize))
                     .when(show_tip, |node| {
                         node.tooltip(move |w, c| {
