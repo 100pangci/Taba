@@ -186,7 +186,6 @@ jobs:
   packages:
     name: Linux 独立构建与解包复验
     needs: quality
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -315,9 +314,7 @@ jobs:
         run: |
           printf '|检查|结果|\n|---|---|\n|格式和完整性|%s|\n|双平台测试|%s|\n|打包|%s|\n' "$QUALITY" "$TESTS" "$PACKAGES" >> "$GITHUB_STEP_SUMMARY"
           [[ "$QUALITY" == success && "$TESTS" == success ]]
-          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_EVENT_NAME" != merge_group ]]; then
-            [[ "$PACKAGES" == success ]]
-          fi
+          [[ "$PACKAGES" == success ]]
   distribution:
     name: 双平台发行包复验
     needs: status
