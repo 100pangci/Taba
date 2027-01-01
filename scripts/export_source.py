@@ -23,6 +23,8 @@ fixtures.py gpui_data.py interactive.py list_probe.py manual.ps1 manual.py
 measurements.py notices.py package.ps1 parity.py pe_audit.py pty_test.py
 range_bench.py replay.html replay.js replay.py requirements.txt route1.py
 task_routes.py terminal_edges.py test-replay.cjs test_manual.py verify.ps1
+association.py verify_integration.py verify_integration_windows.py verify_integration_gui.py
+desktop_linux.py isolated-kde.sh verify_explorer.py fixtures/explorer_receiver.rs
 """
 OTHER = """
 .gitattributes .gitignore
@@ -72,6 +74,7 @@ def local_file(name):
             "docs",
             "engine",
             "evidence",
+            "packaging",
             "scripts",
             "third-party",
             "tests",
@@ -103,7 +106,7 @@ def source_files():
     build = load(EVIDENCE / "build/manifest.json")
     wanted = dict(build["source"])
     for name, sha in run["zip_files"].items():
-        if name not in ("taba.exe",):
+        if name not in ("taba.exe", "taba_explorer.dll"):
             wanted[name] = sha
     for group in (build, run):
         for name, sha in group["evidence"].items():

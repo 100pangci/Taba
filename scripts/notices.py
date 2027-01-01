@@ -44,7 +44,10 @@ def collect():
     )
     deps = {}
     # 统一入口由 taba-console 的 gui 特性引入 taba-desktop。
-    for pkg in ("taba-console", "taba-desktop"):
+    shipped = ["taba-console", "taba-desktop"]
+    if not LINUX:
+        shipped.append("taba-explorer")
+    for pkg in shipped:
         for row in cargo(
             "tree",
             "--locked",

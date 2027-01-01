@@ -17,9 +17,11 @@ try {
   $temp=Join-Path $TabaRoot ".work\package-$token.zip"
   $inputs=[ordered]@{
     'taba.exe'='target/release/taba.exe'
+    'taba_explorer.dll'='target/release/taba_explorer.dll'
     'README.md'='README.md'
     'docs/architecture.md'='docs/architecture.md'
     'docs/appearance.md'='docs/appearance.md'
+    'docs/integration.md'='docs/integration.md'
     'docs/parity.md'='docs/parity.md'
     'docs/manual.md'='docs/manual.md'
     'docs/linux.md'='docs/linux.md'
@@ -30,6 +32,9 @@ try {
     'docs/assets/phase3d/after-light-zh-100.png'='docs/assets/phase3d/after-light-zh-100.png'
     'docs/assets/phase3d/baseline-dark-en-150.png'='docs/assets/phase3d/baseline-dark-en-150.png'
     'docs/assets/phase3d/baseline-light-zh-100.png'='docs/assets/phase3d/baseline-light-zh-100.png'
+  }
+  foreach($part in 'README.md','action-open.xml','action-extract-here.xml','action-extract-named.xml','action-extract.xml','action-add.xml','action-quick-add.xml'){
+    $inputs["packaging/windows/$part"]="packaging/windows/$part"
   }
   foreach($part in '7z.dll','7z2606-src.tar.xz','License.txt','COPYING.txt','unRarLicense.txt','README.md'){
     $inputs["engine/$part"]="engine/$part"

@@ -17,6 +17,7 @@ def test_artifacts(exe):
         app = root / APP
         (app / "engine").mkdir(parents=True)
         shutil.copyfile(exe, app / "taba.exe")
+        shutil.copyfile(exe.parent / "taba_explorer.dll", app / "taba_explorer.dll")
         shutil.copyfile(exe.parent / "engine/7z.dll", app / "engine/7z.dll")
         d = root / "自测"
         before = root / "打印机驱动.zip"

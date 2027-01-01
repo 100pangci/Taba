@@ -31,7 +31,7 @@ def inspect(p, graphics_allowed):
     assert data[:2] == b"MZ"
     (origin,) = get("I", 60)
     assert data[origin : origin + 4] == b"PE\0\0"
-    machine, number, _, _, _, extent, _ = get("HHIIIHH", origin + 4)
+    machine, number, _, _, _, extent, characteristics = get("HHIIIHH", origin + 4)
     opt = origin + 24
     (magic,) = get("H", opt)
     assert machine == 0x8664 and magic == 0x20B, "Windows x64 required"
@@ -61,6 +61,25 @@ def inspect(p, graphics_allowed):
     assert not any(
         s.startswith(("msvcp1", "vcruntime", "concrt1")) for s in libraries
     ), libraries
+    assert bool(characteristics & 0x2000) == (p.suffix.lower() == ".dll"), p
+    exports = []
+    if p.name == "taba_explorer.dll":
+        assert not set(libraries).intersection(GRAPHICS | {"7z.dll", "taba.exe"}), libraries
+        start, size = get("II", opt + 112)
+        assert start and size >= 40
+        address = file_offset(start)
+        functions, names, table, strings, ordinals = get("IIIII", address + 20)
+        assert functions == names == 2, "unexpected COM entry points"
+        for i in range(names):
+            ordinal, = get("H", file_offset(ordinals) + 2 * i)
+            assert ordinal < functions
+            entry, = get("I", file_offset(table) + 4 * ordinal)
+            assert entry and not (start <= entry < start + size), "forwarded entry point"
+            file_offset(entry)
+            name_rva, = get("I", file_offset(strings) + 4 * i)
+            pos = file_offset(name_rva)
+            exports.append(data[pos:data.index(0, pos)].decode("ascii"))
+        assert sorted(exports) == ["DllCanUnloadNow", "DllGetClassObject"], exports
     if p.name == "taba.exe":
         assert subsystem == CONSOLE_SUBSYSTEM, subsystem
         if not graphics_allowed:
@@ -73,13 +92,14 @@ def inspect(p, graphics_allowed):
         subsystem=subsystem,
         graphics=sorted(set(libraries).intersection(GRAPHICS)),
         imports=sorted(set(libraries)),
+        exports=sorted(exports),
     )
 
 
 def audit(root, variant="full"):
     assert variant in VARIANTS, variant
     graphics_allowed = variant == "full"
-    names = ["taba.exe", "engine/7z.dll"]
+    names = ["taba.exe", "taba_explorer.dll", "engine/7z.dll"]
     results = [inspect(root / name, graphics_allowed) for name in names]
     assert (
         results[-1]["sha256"]
