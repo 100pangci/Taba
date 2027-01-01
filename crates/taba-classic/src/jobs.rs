@@ -401,6 +401,7 @@ fn result_phase(res: &Result<Outcome>) -> Phase {
     }
 }
 pub(super) struct Job {
+    last_frame: Option<(Phase, Instant)>,
     origin: (u64, u64),
     binding: Binding,
     pub control: Control,
@@ -831,6 +832,7 @@ impl Ui {
             let _ = tx.send(result);
         });
         self.job = Some(Job {
+            last_frame: None,
             origin: (self.tab_id(), self.browser.generation),
             binding,
             control,
@@ -1185,7 +1187,12 @@ impl Ui {
             d.message(Message::text("task.partial_output"));
             d
         } else {
-            let mut d = Dialog::new(Sheet::Message, "", &[Button::Ok]);
+            let buttons: &[Button] = if phase == Phase::Completed {
+                &[Button::Ok]
+            } else {
+                &[Button::Ok, Button::Copy]
+            };
+            let mut d = Dialog::new(Sheet::Message, "", buttons);
             d.title(title);
             d
         };
@@ -1439,7 +1446,17 @@ impl Ui {
                     _ => (),
                 }
             }
-            self.dirty = true;
+            // Receive every result immediately. Only coalesce unchanged-phase redraws.
+            if let Some(j) = &mut self.job {
+                if j.last_frame.is_none_or(|(phase, last)| {
+                    phase != p.phase || last.elapsed().as_millis() >= 80
+                }) {
+                    j.last_frame = Some((p.phase, Instant::now()));
+                    self.dirty = true;
+                }
+            } else {
+                self.dirty = true;
+            }
         }
         if let Some(d) = self.dialogs.last_mut()
             && d.reveal_until.is_some_and(|t| Instant::now() >= t)
@@ -1470,7 +1487,11 @@ impl Ui {
             return vec![];
         };
         let time = p.elapsed.as_secs_f64();
-        let pause_reason = p.pause_reason();
+        let pause_reason = match p.phase {
+            Phase::Cancelling => Some("task.stopping"),
+            Phase::Commit => Some("queue.pause_blocked"),
+            _ => p.pause_reason(),
+        };
         let rate = p
             .rate
             .map(|r| format!("{}/s", size(r)))
@@ -1508,7 +1529,6 @@ impl Ui {
                 p.localized_stage(lang),
                 lang.text(p.phase.label_id())
             ),
-            object,
             p.item,
             bar,
             lang.format(
@@ -1522,6 +1542,10 @@ impl Ui {
                 ],
             ),
         ];
+        if let Some(reason) = pause_reason {
+            lines.push(lang.text(reason).into());
+        }
+        lines.push(object);
         if let Some(done) = p.item_bytes {
             let progress = match p.item_total.filter(|total| *total >= done && *total > 0) {
                 Some(total) => lang.format(
@@ -1534,9 +1558,6 @@ impl Ui {
         }
         if let Some(ratio) = p.compression_ratio {
             lines.push(lang.format("queue.ratio", &[("ratio", &format!("{ratio:.1}%"))]));
-        }
-        if let Some(reason) = pause_reason {
-            lines.push(lang.text(reason).into());
         }
         lines
     }

@@ -75,7 +75,10 @@ impl Action {
                 _ => String::new(),
             },
             Self::Publish(_, path) => path.display().to_string(),
-            Self::Adjust(a, ..) | Self::Extract(a, ..) => a.logical_name(),
+            Self::Adjust(a, ..) => a.logical_name(),
+            Self::Extract(a, _, _, plan) => {
+                format!("{} → {}", a.logical_name(), plan.target().display())
+            }
         }
     }
 

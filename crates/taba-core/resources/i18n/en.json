@@ -429,6 +429,7 @@
   "code.Limit": "Limit exceeded",
   "code.ReadOnly": "Read-only location",
   "code.Internal": "Internal error",
+  "task.stopping": "Cancellation requested. Waiting for a safe stop. Delivered files will remain.",
   "task.progress": "Task progress",
   "task.input": "Enter password",
   "task.retry": "Try another password",

@@ -429,6 +429,7 @@
   "code.Limit": "上限を超えました",
   "code.ReadOnly": "読み取り専用",
   "code.Internal": "内部エラー",
+  "task.stopping": "キャンセル要求済み。安全に停止できるまで待機しています。出力済みのファイルは残ります。",
   "task.progress": "タスクの進行状況",
   "task.input": "パスワードを入力してください",
   "task.retry": "パスワードを再入力してください",

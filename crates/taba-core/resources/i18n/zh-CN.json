@@ -429,6 +429,7 @@
   "code.Limit": "超出限制",
   "code.ReadOnly": "只读",
   "code.Internal": "内部错误",
+  "task.stopping": "已请求取消，等待当前操作安全停止。已交付的文件会保留。",
   "task.progress": "任务进度",
   "task.input": "请输入密码",
   "task.retry": "请重试密码",

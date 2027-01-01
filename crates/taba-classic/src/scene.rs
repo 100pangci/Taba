@@ -1612,7 +1612,7 @@ impl Scene {
             let selected = (directory || records) && d.chosen == i;
             let role = if selected {
                 Role::Active
-            } else if matches!(d.sheet, Sheet::Progress) && i == 3 {
+            } else if matches!(d.sheet, Sheet::Progress) && i == 2 {
                 Role::Progress
             } else {
                 Role::Text
