@@ -31,6 +31,7 @@ with lab.Desktop(*sys.argv[1:4]) as t:
     tmp.mkdir()
     t.env['TMPDIR'] = str(tmp)
     t.launch()
+    original = (t.work/'sample.zip').read_bytes()
     proc = Path('/proc')/str(t.app.pid)
     start = time.monotonic()
     count = 0
@@ -40,6 +41,12 @@ with lab.Desktop(*sys.argv[1:4]) as t:
         t.key('Home', 'Down', 'Return')
         t.frame('rows=128 ', kind='layout', offset=boundary)
         opened = time.monotonic() - now
+        if count % 4 == 0:
+            boundary = t.trace.stat().st_size
+            t.key('Home', 'Down', 'F4')
+            t.frame('ViewFind@', kind='layout', offset=boundary)
+            t.key('Escape')
+            t.frame('depth=0', 'busy=false', offset=boundary)
         if count % 6 == 0:
             t.key('Alt_L+Return')
             t.frame('Decode@', kind='layout', offset=boundary)
@@ -73,5 +80,13 @@ with lab.Desktop(*sys.argv[1:4]) as t:
                               tmp=sum(p.stat().st_size for p in tmp.rglob('*') if p.is_file()))), flush=True)
         time.sleep(3)
     t.quit()
+    assert (t.work/'sample.zip').read_bytes() == original
+    assert not proc.exists()
+    # F4 creates a private per-user reader root, shared across live processes.
+    # rmdir refuses any surviving reader, note, lock or payload.
+    root = tmp / f'taba-layers-{os.geteuid()}'
+    assert root.is_dir() and not root.is_symlink()
+    assert root.stat().st_uid == os.geteuid() and root.stat().st_mode & 0o077 == 0
+    root.rmdir()
     assert not list(tmp.iterdir())
     print('clean exit', count, time.monotonic()-start, flush=True)

@@ -338,6 +338,28 @@ def interrupted_publish(position):
     state = call('edit', 'check', state['id'])
     args = ['edit', 'apply', state['id'], '--sha256', state['sha256']]
     name = 'updated-0.zip' if position == 1 else 'restore.archive'
+    if position == 0:
+        # Stop before the first exchange. strace must suppress the syscall,
+        # not send the signal after a successful replacement.
+        trace = folder / 'before'
+        killed = sp.run(['strace', '-qq', '--kill-on-exit', '-o', trace,
+                         '-e', 'trace=renameat2', '-e', 'inject=renameat2:error=EINTR:signal=SIGKILL:when=1',
+                         exe, *args, '--json'], env=env, cwd=root, input=b'',
+                        capture_output=True, timeout=20)
+        assert killed.returncode == -signal.SIGKILL and 'RENAME_EXCHANGE' in trace.read_text()
+        for _ in range(2):
+            assert archive.stat().st_ino == inode and archive.read_bytes() == original
+            assert document.read_bytes() == b'edited'
+            assert state['id'] in [item['id'] for item in call('edit', 'list')['copies']]
+            assert call('edit', 'check', state['id'])['sha256'] == state['sha256']
+        assert not call(*args)['changed']
+        with zipfile.ZipFile(archive) as z:
+            assert z.testzip() is None and z.read('untouched.zip') == body
+            with zipfile.ZipFile(io.BytesIO(z.read('inside.zip'))) as child:
+                assert child.testzip() is None and child.read('a/doc.txt') == b'edited'
+                assert child.read('b/doc.txt') == b'do not change'
+        print('SIGKILL before outer exchange, two restarts and retry verified')
+        return
     with sp.Popen(['strace', '-qq', '--kill-on-exit', '-T', '-o', folder / 'publish',
                    '-e', 'trace=renameat2', '-e', f'inject=renameat2:delay_exit=3000ms:when={position}',
                    exe, *args, '--json'], start_new_session=True, env=env, cwd=root,
@@ -444,7 +466,7 @@ with tempfile.TemporaryDirectory(prefix='taba-editor-') as work:
     if options.faults:
         for delay in ('unlinkat', 'renameat2'):
             discard_race(plain, delay)
-        for position in (1, 2):
+        for position in (0, 1, 2):
             interrupted_publish(position)
         interrupted_discard(plain)
         failed_checkout(plain)

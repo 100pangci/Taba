@@ -343,7 +343,7 @@ taba edit save ID --output new-file.txt
 taba edit discard ID --sha256 HASH
 ```
 
-ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换刚完成、旧件已改名两个时间点分别中断合成任务。加 --concurrent 75 可对 ZIP 和非固实 7z 各执行 75 轮四进程同步写回，需系统 7z。每轮仅允许一份副本提交，独立读回后另存并核对其余三份。
+ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换前、交换刚完成、旧件已改名三个时间点分别中断合成任务。交换前要求原件的内容和 inode 均未变，重启两次后可以安全重试。交换后保留原件备份，旧副本只能另存，不能凭过期记录再提交。加 --concurrent 75 可对 ZIP 和非固实 7z 各执行 75 轮四进程同步写回，需系统 7z。每轮仅允许一份副本提交，独立读回后另存并核对其余三份。
 
 若进程在外包交换后中断，新件可能已在正式路径，旧件可能位于同级私有暂存区内的 updated-0.zip、updated-0.7z 或 restore.archive。先确认任务已停止，复制并测试各版本，检查实际内容与摘要。不要凭文件名判断新旧。Ctrl+E 或 edit list、edit check 可找回仍在的编辑记录，先用 edit save 导出最后的编辑内容。若记录未更新，原来的确认无法再次授权覆盖已变化的包。
 
@@ -547,3 +547,27 @@ python3 -I scripts/verify_packing_ui.py "$exe" "$out" wayland
 ### 复验任务中心
 
 Linux 运行 `python3 -I scripts/verify_task_center.py "$exe"` 和 `python3 -I scripts/verify_task_progress.py "$exe"`。进度测试在临时目录创建 36,000 个空文件和 192 MiB 数据，分别观察准备阶段未知总量和写入阶段的读写量，再用 Python 解包核对文件数及摘要。用 pyte 运行 `python3 -I scripts/verify_task_ui.py "$exe" "$out" tui`，完整包另以 x11 或 wayland 进入隔离的 KDE 桌面复验。每次使用新的输出目录。Windows 用 `python -I scripts/verify_worker_windows.py "$exe"` 在独立本地应用数据目录测试。执行 `cargo test --locked -p taba-core --lib queue::` 用注入时钟与模拟后端验证完成动作。Linux 另可[在私有总线上复验通知](linux.md#复验后台任务)。不要在开发电脑执行电源命令。
+
+### Linux 大列表和稳定性复验
+
+使用隔离的测试账号或私有显示会话。把完整包的绝对路径设为 `EXE`，私有空目录设为 `OUT`。使用项目虚拟环境中已安装的 python-xlib。样本仅包含合成文本。百万项样本需要充足的内存与磁盘空间，逐个生成、顺序运行。
+
+```sh
+.venv/bin/python -I - "$OUT" <<'PY'
+from pathlib import Path
+import runpy, sys
+f = runpy.run_path('scripts/fixtures.py')
+for n in (100000, 1000000):
+    f['make_zip'](Path(sys.argv[1]) / f'docs-{n}.zip', f['large_files'](n))
+PY
+for n in 100000 1000000; do
+    bash scripts/isolated-kde.sh "$PWD/.venv/bin/python" -I scripts/measure_archive_ui.py "$EXE" "$OUT/docs-$n.zip" "$n" "$OUT/frames"
+done
+bash scripts/isolated-kde.sh "$PWD/.venv/bin/python" -I scripts/verify_gpui_soak.py "$EXE" "$OUT/soak" x11 3600
+```
+
+大列表脚本在已有窗口里从最后一个按键发出开始计时，分别等到包内行数匹配、End 抵达末行、按名称倒序后原成员移到目录之后、搜索 `099998` 只剩一行。每 4 毫秒轮询一次布局，报告包含调度和探针延迟。程序冷启动和屏幕实际呈现时间需要另测。比较两份程序时请核对样本 SHA-256，固定机器、缩放、CPU 范围与后台负载。报告轮数、中位数、P95 和最大值，小样本的 P95 可能就是最大值。
+
+桌面长测每轮进出真实 ZIP，穿插 F4 阅读、名称编码预览、菜单、语言和主题切换。输出的 cycle 包含输入间隔，不能当作单帧停顿。退出后核对原件、进程及私有读取目录。日志与画面放在仓库外。
+
+独立终端包可用 `.venv/bin/python -I scripts/verify_terminal_soak.py "$EXE" "$OUT/terminal" 3600`。输出目录必须为空。脚本使用私有 PTY，每秒采样，验证切换期间的预览正文、标题和偏好，退出后检查终端模式、进程、临时内容和原件。先传 `--self-test` 可单独验证测量工具。SSH、任务重连和磁盘故障需另测。
