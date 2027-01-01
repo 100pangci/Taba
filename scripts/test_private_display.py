@@ -70,6 +70,29 @@ class PrivateDisplay(unittest.TestCase):
             open_display.assert_not_called()
 
 
+class WindowProbe(unittest.TestCase):
+    def test_interleaved_windows_require_fresh_complete_observations(self):
+        layout = runpy.run_path(str(Path(__file__).with_name('verify_integration_gui.py')))['window_layout']
+        focused = b'TABA_UI frame active=true loading=false busy=false depth=0\n'
+        blurred = focused.replace(b'active=true', b'active=false')
+        first = focused + b'TABA_UI layout rows=1 cursor=0 top=0 tabs=1 active_tab=1 targets=\n'
+        second = first.replace(b'cursor=0', b'cursor=1')
+        primary = focused + b'TABA_UI layout rows=4 cursor=1 top=0 tabs=10 active_tab=10 targets=\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'observations'
+            path.write_bytes(first + primary + second[:-1])
+            self.assertIsNone(layout(path, len(first), 1))
+            self.assertEqual(layout(path, len(first), 10), (4, 1, 0, 10))
+            path.write_bytes(first + primary + second + primary.replace(focused, blurred))
+            self.assertEqual(layout(path, 0, 1), (1, 1, 0, 1))
+            self.assertIsNone(layout(path, 0, 10))
+            self.assertIsNone(layout(path, len(first + primary + second), 1))
+            self.assertIsNone(layout(path, 0, 2))
+            for state in (blurred, focused.replace(b'loading=false', b'loading=true'), b''):
+                path.write_bytes(first.replace(focused, state))
+                self.assertIsNone(layout(path, 0, 1))
+
+
 class SelectionServer(unittest.TestCase):
     def test_reader_binds_both_x_servers_to_their_recorded_authority(self):
         check = runpy.run_path(str(Path(__file__).with_name('read_x_selection.py')))['selection_server']

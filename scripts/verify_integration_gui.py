@@ -15,6 +15,29 @@ lab = runpy.run_path(str(Path(__file__).with_name("desktop_linux.py")))
 wait = lab["wait"]
 
 
+def window_layout(trace, offset, tabs):
+    """Match a ready, focused frame and its layout from a single GPUI render."""
+    match = None
+    ready = False
+    with trace.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            if not line.endswith(b"\n"):
+                break
+            if line.startswith(b"TABA_UI frame "):
+                ready = all(token in line.split() for token in
+                            (b"active=true", b"loading=false", b"busy=false", b"depth=0"))
+                continue
+            if not line.startswith(b"TABA_UI layout "):
+                continue
+            fields = dict(item.split(b"=", 1) for item in line.split()[2:] if b"=" in item)
+            if fields.get(b"tabs") == str(tabs).encode():
+                match = (tuple(int(fields[key]) for key in (b"rows", b"cursor", b"top", b"active_tab"))
+                         if ready else None)
+            ready = False
+    return match
+
+
 def packet(paths):
     entries = [bytes(path) for path in paths]
     return b"TABAPTH1" + struct.pack("<I", len(entries)) + b"".join(
@@ -153,18 +176,35 @@ def run(exe, out, backend, xvfb=None):
         assert [hashlib.sha256(path.read_bytes()).digest() for path in paths] == before
         print("five action forms verified, cancellation preserved every input", flush=True)
         previous_windows = {w.id for w in app.windows()} if not app.wayland else set()
+        primary = wait(lambda: window_layout(app.trace, 0, 10), "focused primary window")
+        assert primary and primary[0] == 4
         start = app.trace.stat().st_size
         invoke("--gui", "--new-window", "--", paths[0])
-        app.frame("rows=1 ", "tabs=1 ", kind="layout", offset=start)
+        # A blur redraw of the original window can follow the new window's
+        # first complete frame. Check the latest state of each separately.
+        def opened():
+            state = window_layout(app.trace, start, 1)
+            return state and state[0] == state[3] == 1
+
         if not app.wayland:
             window = wait(lambda: next((w for w in app.windows()
                 if w.id not in previous_windows and w.get_geometry().width >= 700), None), "second GPUI window")
             app.activate(window)
+        wait(opened, "one archive in the focused new window")
+        app.key("Home")
+        wait(lambda: window_layout(app.trace, start, 1) == (1, 0, 0, 1), "new window at Home")
+        start = app.trace.stat().st_size
+        app.key("End")
+        wait(lambda: window_layout(app.trace, start, 1) == (1, 1, 0, 1), "new window handles End")
+        start = app.trace.stat().st_size
         app.key("F9", *(["Down"] * 8), "Return")
         if not app.wayland:
             wait(lambda: not any(w.id == window.id for w in app.windows()), "second window closed")
             app.activate(app.win)
-        app.frame("tabs=10 ", kind="layout", offset=start)
+        app.frame("active=true", "depth=0 ", "loading=false", offset=start)
+        app.frame("tabs=10 ", "rows=4 ", kind="layout", offset=start)
+        restored = wait(lambda: window_layout(app.trace, start, 10), "focused original window")
+        assert restored == primary, ("primary window position changed", primary, restored)
         time.sleep(.2)
         # Commit the same five forms through their actual default buttons.
         # Each source has a distinct payload, so a misdirected action cannot
