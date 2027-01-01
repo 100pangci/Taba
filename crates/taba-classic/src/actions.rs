@@ -778,6 +778,22 @@ impl Ui {
                     Field::check("solid", "settings.solid", base.solid),
                     base.theme_field(self.terminal),
                     base.language_field(),
+                    Field::text("settings_query", "settings.search", ""),
+                    Field::text("settings_file", "settings.file", ""),
+                    Field::choice(
+                        "settings_action",
+                        "settings.operation",
+                        [
+                            "action.save",
+                            "settings.export",
+                            "settings.import",
+                            "settings.reset_appearance",
+                            "settings.reset_archive",
+                            "settings.reset_layout",
+                            "settings.reset_all",
+                        ],
+                        0,
+                    ),
                 ];
                 d.settings_base = Some(base);
                 self.push(d)
@@ -1516,6 +1532,69 @@ impl Ui {
             }
             (Sheet::Settings, Button::Ok) => {
                 let base = d.settings_base.as_deref().unwrap_or(&self.prefs);
+                let operation = d.index("settings_action");
+                let query = d.get("settings_query").trim().to_lowercase();
+                if !query.is_empty() && operation == 0 {
+                    let lang = self.language();
+                    let index = d
+                        .fields
+                        .iter()
+                        .position(|f| {
+                            f.id != "settings_query"
+                                && f.disabled.is_none()
+                                && (lang.text(&f.label).to_lowercase().contains(&query)
+                                    || f.id.contains(&query))
+                        })
+                        .ok_or_else(|| Error::option("settings.not_found"))?;
+                    let d = self.dialogs.last_mut().unwrap();
+                    d.set("settings_query", "");
+                    d.focus = index;
+                    self.invalidate_input();
+                    return Ok(true);
+                }
+                if operation != 0 {
+                    let mut draft = base.clone();
+                    let defaults = Preferences::default();
+                    if matches!(operation, 1 | 2) {
+                        let input = d.get("settings_file").trim();
+                        if input.is_empty() {
+                            return Err(Error::option("settings.file"));
+                        }
+                        let path = normal(&resolve_input(&d.directory, input))?;
+                        let group = if operation == 1 {
+                            SaveGroup::ExportSettings(path)
+                        } else {
+                            SaveGroup::ImportSettings(path, Box::new(draft.clone()))
+                        };
+                        self.persist(draft, group)?;
+                        return Ok(true);
+                    }
+                    if matches!(operation, 3 | 6) {
+                        draft.theme = defaults.theme;
+                        draft.terminal_theme = defaults.terminal_theme;
+                        draft.language = defaults.language;
+                    }
+                    if matches!(operation, 4 | 6) {
+                        draft.format = defaults.format;
+                        draft.level = defaults.level;
+                        draft.conflict = defaults.conflict;
+                        draft.solid = defaults.solid;
+                        draft.recovery_percent = None;
+                        draft.default_preset = None;
+                    }
+                    if matches!(operation, 5 | 6) {
+                        draft.widths = defaults.widths;
+                        draft.resized = defaults.resized;
+                        draft.visible = defaults.visible;
+                        draft.sort = defaults.sort;
+                    }
+                    if operation == 6 {
+                        draft.rar_engine = None;
+                        draft.cache_dir = None;
+                    }
+                    self.persist(draft, SaveGroup::Settings(Box::new(base.clone())))?;
+                    return Ok(true);
+                }
                 let mut prefs = base.clone();
                 let selected_preset = d.index("preset");
                 prefs.default_preset = d

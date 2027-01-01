@@ -10,6 +10,8 @@ pub(super) enum SaveGroup {
         language: bool,
     },
     Settings(Box<Preferences>),
+    ExportSettings(PathBuf),
+    ImportSettings(PathBuf, Box<Preferences>),
     Presets(Vec<Preset>),
     ImportPreset(PathBuf),
     ExportPreset(PathBuf, Box<Preset>),
@@ -17,6 +19,36 @@ pub(super) enum SaveGroup {
     Reset,
     Recent,
     Navigation(Box<NavigationSettings>),
+}
+
+// Explicit allowlist. New preferences stay local until reviewed for portability.
+macro_rules! transferable {
+    ($($name:ident: $ty:ty),+ $(,)?) => {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Portable {
+            version: u32,
+            $($name: $ty,)+
+        }
+        impl Portable {
+            fn from_settings(p: &Preferences) -> Self {
+                Self { version: 1, $($name: p.$name.clone(),)+ }
+            }
+            fn apply(self, base: &Preferences) -> Result<Preferences> {
+                if self.version != 1 {
+                    return Err(Error::option("error.settings_invalid"));
+                }
+                Ok(Preferences { $($name: self.$name,)+ ..base.clone() })
+            }
+        }
+    };
+}
+
+transferable! {
+    language: Language, theme: ThemeChoice, terminal_theme: ThemeChoice,
+    format: Format, level: Level, conflict: Conflict, solid: bool,
+    recovery_percent: Option<u8>, widths: [usize; 6], visible: [bool; 6],
+    resized: [bool; 6], sort: Sort,
 }
 
 impl Preferences {
@@ -33,6 +65,36 @@ impl Preferences {
         c: &Control,
         publish: impl FnOnce(&Path, Option<&Stamp>, &[u8]) -> Result<()>,
     ) -> Result<Self> {
+        if let SaveGroup::ExportSettings(output) = group {
+            let bytes = serde_json::to_vec_pretty(&Portable::from_settings(self))
+                .map_err(|_| Error::option("settings.encode"))?;
+            if bytes.len() > 256 * 1024 {
+                return Err(Error::msg(Code::Limit, "settings.limit"));
+            }
+            c.commit()?;
+            save_sidecar(output, None, &bytes)?;
+            return Ok(self.clone());
+        }
+        if let SaveGroup::ImportSettings(input, base) = group {
+            use std::io::Read;
+            let before = stamp(input)?;
+            let mut bytes = Vec::new();
+            open_snapshot(input, &before)?
+                .take(256 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| Error::io(e, input))?;
+            if bytes.len() > 256 * 1024 || stamp(input)? != before {
+                return Err(Error::option("error.settings_invalid").at(input));
+            }
+            let file: Portable = serde_json::from_slice(&bytes)
+                .map_err(|_| Error::option("error.settings_invalid").at(input))?;
+            return file.apply(base)?.commit_at(
+                path,
+                &SaveGroup::Settings(base.clone()),
+                c,
+                publish,
+            );
+        }
         if let SaveGroup::ExportPreset(output, preset) = group {
             c.commit()?;
             preset.export(output)?;
@@ -50,6 +112,7 @@ impl Preferences {
             return Err(Error::msg(Code::ReadOnly, "error.settings_readonly").at(path));
         }
         match group {
+            SaveGroup::ImportSettings(..) | SaveGroup::ExportSettings(_) => unreachable!(),
             SaveGroup::Settings(base) => {
                 macro_rules! merge {
                     ($($field:ident),+) => { $(
@@ -62,6 +125,10 @@ impl Preferences {
                     )+ };
                 }
                 merge!(
+                    widths,
+                    visible,
+                    resized,
+                    sort,
                     format,
                     level,
                     conflict,
@@ -313,7 +380,7 @@ impl Ui {
                     self.invalidate_input();
                     match mode {
                         SaveGroup::Appearance { .. } => unreachable!(),
-                        SaveGroup::Settings(_) => {
+                        SaveGroup::Settings(_) | SaveGroup::ImportSettings(..) => {
                             let changed = self.prefs.rar_engine != merged.rar_engine;
                             self.prefs = merged;
                             self.queue_sync_dialog();
@@ -325,6 +392,9 @@ impl Ui {
                         }
                         SaveGroup::ExportPreset(..) => {
                             self.message = lang.text("preset.exported").into();
+                        }
+                        SaveGroup::ExportSettings(_) => {
+                            self.message = lang.text("settings.saved").into();
                         }
                         SaveGroup::Presets(_) | SaveGroup::ImportPreset(_) => {
                             self.prefs.presets = merged.presets;
@@ -370,6 +440,43 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::Barrier;
+
+    #[test]
+    fn transferable_settings_exclude_private_paths_and_reject_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        let output = root.path().join("export.json");
+        let private = root.path().join("private-engine");
+        let base = Preferences {
+            language: Language::English,
+            last: Some(private.clone()),
+            rar_engine: Some(private.clone()),
+            cache_dir: Some(private.clone()),
+            ..Preferences::default()
+        };
+        let export = || base.save_at(&path, SaveGroup::ExportSettings(output.clone()));
+        export().unwrap();
+        let data = fs::read_to_string(&output).unwrap();
+        assert!(!data.contains("private-engine"));
+        assert!(export().is_err());
+        assert_eq!(fs::read_to_string(&output).unwrap(), data);
+        assert!(!path.exists());
+        let import = || {
+            base.save_at(
+                &path,
+                SaveGroup::ImportSettings(output.clone(), Box::new(base.clone())),
+            )
+        };
+        base.save_at(&path, SaveGroup::Settings(Box::default()))
+            .unwrap();
+        fs::write(&output, r#"{"version":1,"rar_engine":"/untrusted"}"#).unwrap();
+        assert!(import().is_err());
+        fs::write(&output, data.replace("\"en\"", "\"zh-TW\"")).unwrap();
+        import().unwrap();
+        let saved = Preferences::read(&path).unwrap().0;
+        assert_eq!(saved.language, Language::Traditional);
+        assert_eq!(saved.rar_engine, Some(private));
+    }
 
     #[test]
     fn one_replace_or_none_for_mixed_edits() {

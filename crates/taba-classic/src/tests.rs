@@ -508,6 +508,9 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "solid",
                             "theme",
                             "language",
+                            "settings_query",
+                            "settings_file",
+                            "settings_action",
                         ],
                     ),
                     Layout => fields(
@@ -3565,6 +3568,27 @@ fn menu_rejects_replaced_sources_and_changed_selection_before_release() {
             assert!(ui.dialogs.is_empty() && !ui.busy() && ui.menu.is_none());
             assert!(ui.message.contains("已变化"), "{}", ui.message);
         }
+    }
+}
+
+#[test]
+fn settings_search_preserves_draft_and_reports_no_match() {
+    for terminal in [false, true] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("rar", "unsaved");
+        d.set("settings_query", "no-such-field");
+        ui.press(Button::Ok);
+        let d = ui.dialogs.last_mut().unwrap();
+        assert!(!d.error.is_empty());
+        d.set("settings_query", "语言");
+        ui.press(Button::Ok);
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.fields[d.focus].id, "language");
+        assert_eq!(d.get("rar"), "unsaved");
+        assert!(ui.prefs.rar_engine.is_none());
     }
 }
 
