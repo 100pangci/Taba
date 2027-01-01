@@ -6,7 +6,6 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    env,
     fs::{self, File},
     io::Read,
     sync::{Arc, Weak, mpsc},
@@ -21,19 +20,33 @@ const LEASE: &str = "lease";
 const RECORD: &str = "record";
 const PREFIX: &str = "send-";
 
+#[cfg(target_os = "linux")]
 fn cache() -> Result<PathBuf> {
-    let absolute = |name: &str| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+    use crate::directories::{Area, runtime_root};
+    let (root, area) = if let Some(dir) = runtime_root()? {
+        (dir, Area::Runtime)
+    } else {
+        let dir = match Area::Cache.configured("XDG_CACHE_HOME")? {
+            Some(dir) => dir,
+            None => Area::Cache
+                .configured("HOME")?
+                .ok_or_else(|| Error::option("service.state"))?
+                .join(".cache"),
+        };
+        (dir, Area::Cache)
     };
-    #[cfg(target_os = "linux")]
-    let root = absolute("XDG_RUNTIME_DIR")
-        .or_else(|| absolute("XDG_CACHE_HOME"))
-        .or_else(|| absolute("HOME").map(|p| p.join(".cache")));
-    #[cfg(not(target_os = "linux"))]
-    let root = absolute("LOCALAPPDATA");
-    Ok(root
+    let app = root.join("taba");
+    area.inspect(&app, true)?;
+    let path = app.join("transfers");
+    area.inspect(&path, true)?;
+    Ok(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cache() -> Result<PathBuf> {
+    Ok(std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .ok_or_else(|| Error::option("service.state"))?
         .join("taba/transfers"))
 }

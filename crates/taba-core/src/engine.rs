@@ -608,7 +608,8 @@ pub(crate) fn list_parts(
     c.begin("stage.index", None)?;
     // TAR's ustar marker is at byte 257, unlike the other short signatures.
     let mut signature = [0u8; 512];
-    let mut source = open_snapshot(&path, &stamps[0])?;
+    let mut source = open_snapshot(&path, &stamps[0])
+        .map_err(|e| Error::msg(e.code, "dir.input").at(&path).caused_by(e))?;
     let read = source.read(&mut signature)?;
     let mut candidate = Format::detect(&signature[..read]);
     #[cfg(target_os = "linux")]
@@ -783,7 +784,14 @@ pub fn test(archive: &Archive, password: Option<&str>, c: &Control) -> Result<()
         stage: None,
         settings: None,
     }
-    .execute(c)?;
+    .execute(c)
+    .map_err(|e| {
+        if e.path.is_none() && e.code == Code::Corrupt {
+            e.at(&archive.path)
+        } else {
+            e
+        }
+    })?;
     archive.check_source_with(c)
 }
 #[cfg(windows)]

@@ -587,9 +587,12 @@ impl Ui {
         d.binding = binding;
         d.lines.push(title);
         if protected {
-            let Ok(root) = edit::Store::system_path() else {
-                self.fail(Error::option("service.state"));
-                return;
+            let root = match edit::Store::system_path() {
+                Ok(root) => root,
+                Err(e) => {
+                    self.fail(e);
+                    return;
+                }
             };
             d.message(Message::text("edit.plaintext"));
             d.lines.push(root.display().to_string());

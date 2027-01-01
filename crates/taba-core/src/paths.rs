@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod directories;
 use crate::*;
 use std::{
     fs::{self, File, Metadata},
@@ -730,6 +732,16 @@ pub(crate) mod linux {
         }
     }
     pub(super) fn guard(path: &Path, create: bool) -> Result<DirGuard> {
+        walk(path, create, false)
+    }
+
+    // Only shared application storage may join a concurrent mkdir. An output
+    // transaction still fails on EEXIST and never claims someone else's leaf.
+    pub(super) fn shared_directory(path: &Path) -> Result<DirGuard> {
+        walk(path, true, true)
+    }
+
+    fn walk(path: &Path, create: bool, shared: bool) -> Result<DirGuard> {
         let path = std::path::absolute(path)?;
         let mut dir = File::open("/")?;
         let mut current = PathBuf::from("/");
@@ -746,8 +758,11 @@ pub(crate) mod linux {
             dir = match child(&dir, part, &current, flags) {
                 Ok(f) => f,
                 Err(e) if create && e.code == Code::NotFound => {
-                    mkdir(&dir, &current)?;
-                    created_leaf = current == path;
+                    match mkdir(&dir, &current) {
+                        Ok(()) => created_leaf = current == path,
+                        Err(e) if shared && e.code == Code::Conflict => (),
+                        Err(e) => return Err(e),
+                    }
                     child(&dir, part, &current, flags)?
                 }
                 Err(e) => return Err(e),

@@ -80,7 +80,7 @@ impl Archive {
         c: &Control,
     ) -> Result<compound::Backing> {
         let path = &member.path;
-        let stage = Stage::reading().map_err(|e| e.at(path))?;
+        let stage = Stage::reading()?;
         match ceiling {
             Some(limit) => stage.reserve_within(member.size, limit),
             None => stage.reserve(member.size),

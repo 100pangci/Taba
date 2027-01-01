@@ -144,7 +144,7 @@ impl Stage {
             .prefix(".taba-")
             .rand_bytes(16)
             .tempdir_in(base_anchor)
-            .map_err(|e| Error::io(e, base))?
+            .map_err(|e| Error::io(e.kind().into(), base))?
             .keep();
         #[cfg(target_os = "linux")]
         let dir = {
@@ -194,7 +194,8 @@ impl Stage {
         work: impl FnOnce(&Stage) -> Result<T>,
         report: impl FnOnce(T) -> Option<Report>,
     ) -> Result<T> {
-        let mut stage = Self::open(base)?;
+        let mut stage =
+            Self::open(base).map_err(|e| Error::msg(e.code, "dir.output").at(base).caused_by(e))?;
         let result = work(&stage);
         if stage.clean() {
             return result;
