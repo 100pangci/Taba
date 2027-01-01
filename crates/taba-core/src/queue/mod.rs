@@ -48,20 +48,29 @@ pub(crate) fn integration_root(create: bool) -> Result<PathBuf> {
 /// A hint for opening F8. Never create a directory or start a worker just
 /// to show local history. The worker still verifies the store before use.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn has_records() -> bool {
+pub fn has_records() -> Result<bool> {
     #[cfg(target_os = "linux")]
     use unix::state_path;
     #[cfg(windows)]
     use windows::state_path;
-    state_path()
-        .ok()
-        .and_then(|root| fs::read_dir(root.join("jobs-v1")).ok())
-        .is_some_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry.path().extension() == Some("json".as_ref())
-                    && entry.file_type().is_ok_and(|ty| ty.is_file())
-            })
-        })
+    let dir = state_path()?.join("jobs-v1");
+    #[cfg(target_os = "linux")]
+    directories::Area::State.inspect(&dir, true)?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        #[cfg(target_os = "linux")]
+        Err(e) => return Err(directories::Area::State.error(&dir, e.into())),
+        #[cfg(windows)]
+        Err(e) => return Err(Error::io(e, &dir)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(e, &dir))?;
+        if entry.path().extension() == Some("json".as_ref()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Export a fresh projection, never the job database, a live collision or

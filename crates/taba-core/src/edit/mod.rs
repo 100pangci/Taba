@@ -26,18 +26,13 @@ fn limit() -> Error {
 fn changed() -> Error {
     Error::msg(Code::Changed, "edit.changed")
 }
+#[cfg(target_os = "linux")]
+use crate::directories::{Area, state_path as base};
+#[cfg(not(target_os = "linux"))]
 fn base() -> Result<PathBuf> {
-    let absolute = |name: &str| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    #[cfg(target_os = "linux")]
-    let base =
-        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|p| p.join(".local/state")));
-    #[cfg(not(target_os = "linux"))]
-    let base = absolute("LOCALAPPDATA");
-    Ok(base
+    Ok(env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .ok_or_else(|| Error::option("service.state"))?
         .join("taba"))
 }
@@ -56,7 +51,7 @@ pub(crate) fn private(path: &Path, create: bool) -> Result<DirGuard> {
         use std::os::unix::fs::MetadataExt;
         // SAFETY: geteuid has no parameters and does not borrow memory.
         if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-            return Err(Error::msg(Code::Permission, "edit.private"));
+            return Err(Error::msg(Code::Permission, "edit.private").at(path));
         }
         guard.verify(path)?;
     }
@@ -156,18 +151,26 @@ impl Store {
         Ok(base()?.join("edits"))
     }
     pub fn system() -> Result<Self> {
-        Self::open(&Self::system_path()?)
+        let root = Self::system_path()?;
+        #[cfg(target_os = "linux")]
+        Area::Edits.private(root.clone())?;
+        Self::open(&root)
     }
     pub fn existing() -> Result<Option<Self>> {
         let root = Self::system_path()?;
+        #[cfg(target_os = "linux")]
+        Area::Edits.inspect(&root, true)?;
         if existing(&root)?.is_none() {
             return Ok(None);
         }
-        Self::open(&root).map(Some)
+        Self::from_path(&root, false).map(Some)
     }
     pub fn open(root: &Path) -> Result<Self> {
+        Self::from_path(root, true)
+    }
+    fn from_path(root: &Path, create: bool) -> Result<Self> {
         let root = normal(root)?;
-        let _guard = private(&root, true)?;
+        let _guard = private(&root, create)?;
         let identity = stamp(&root)?.id;
         Ok(Self { root, identity })
     }
@@ -184,7 +187,10 @@ impl Store {
     pub fn inventory(&self, c: &Control) -> Result<Inventory> {
         let _guard = self.check()?;
         let mut result = Inventory::default();
-        for entry in fs::read_dir(&self.root)? {
+        let entries = fs::read_dir(&self.root);
+        #[cfg(target_os = "linux")]
+        let entries = entries.map_err(|e| Area::Edits.error(&self.root, e.into()));
+        for entry in entries? {
             c.check()?;
             let entry = entry?;
             let name = entry.file_name();

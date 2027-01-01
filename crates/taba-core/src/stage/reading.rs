@@ -55,14 +55,30 @@ impl Stage {
     pub(crate) fn reading() -> Result<Self> {
         Self::sweep_layers();
         let root = root();
-        let _private = edit::private(&root, true)?;
-        Self::open(&root)
+        #[cfg(target_os = "linux")]
+        {
+            use crate::directories::Area;
+            Area::Temp.private(root.clone())?;
+            Self::open(&root).map_err(|e| Area::Temp.error(&root, e))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _private = edit::private(&root, true)?;
+            Self::open(&root)
+        }
     }
 
     pub(crate) fn sweep_layers() {
         static CHECK: Once = Once::new();
         CHECK.call_once(|| {
             let root = root();
+            #[cfg(target_os = "linux")]
+            if !matches!(
+                crate::directories::Area::Temp.inspect(&root, true),
+                Ok(true)
+            ) {
+                return;
+            }
             if let Ok(_private) = edit::private(&root, false)
                 && let Ok(entries) = fs::read_dir(&root)
             {

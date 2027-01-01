@@ -417,7 +417,18 @@ fn edit_task(action: EditTask, c: &Control) -> Result<Response> {
         data["sha256"] = json!(hex_lower(&snapshot.digest));
         Ok(extra(data))
     };
-    let store = edit::Store::system()?;
+    let store = match &action {
+        List | Check { .. } => match edit::Store::existing()? {
+            Some(store) => store,
+            None if matches!(action, List) => return Ok(extra(json!({"copies":[], "damaged":[]}))),
+            None => {
+                return Err(
+                    Error::msg(Code::NotFound, "paths.folder").at(edit::Store::system_path()?)
+                );
+            }
+        },
+        _ => edit::Store::system()?,
+    };
     let expected = |id: &str, digest: &str| -> Result<edit::Snapshot> {
         let current = store.load(id)?.snapshot(c)?;
         if hex_lower(&current.digest) != digest {
