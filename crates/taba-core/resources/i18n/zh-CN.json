@@ -161,6 +161,7 @@
   "settings.width": "宽度 6–128",
   "settings.offset": "水平偏移",
   "pack.update": "更新现有压缩包",
+  "pack.count": "有效条目 {count}",
   "pack.general": "常规",
   "pack.advanced": "高级",
   "compact.pack.files": "文件",

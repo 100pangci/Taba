@@ -161,6 +161,7 @@
   "settings.width": "幅 6–128",
   "settings.offset": "水平オフセット",
   "pack.update": "既存のアーカイブを更新",
+  "pack.count": "対象 {count} 件",
   "pack.general": "全般",
   "pack.advanced": "詳細",
   "compact.pack.files": "ファイル",

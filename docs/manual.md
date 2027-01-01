@@ -591,3 +591,7 @@ bash scripts/isolated-kde.sh "$PWD/.venv/bin/python" -I scripts/verify_gpui_soak
 | TAR.GZ、TAR.BZ2、TAR.XZ | 按流压缩，XZ 可设置字典，无归档加密 |
 
 以上是 crates/taba-core/src/model.rs 中 Format::algorithms、Format::capabilities 和 CreateOptions::validate 的配置范围。实际执行还受引擎和级别限制。写入已有压缩包请使用包内追加命令，按添加、仅替换、更新较新项或同步预览后再提交。新建对话框不覆盖同名成品。
+
+底栏显示格式和异步枚举所得的有效条目数（含目录）。文件页提供筛选结果样本，最多取前 12 项，显示长度受窗口限制。预览只读，变更输出或过滤条件会丢弃旧结果。实际交付重新枚举，删源仍以单独的清单和明确确认为准。
+
+在 Linux 90×28 PTY 中用单个 text.txt 测试默认 ZIP，从选中输入到提交，旧版与新版均为 F2、Enter，零滚动。100×32 PTY 中同一输入切到 7z 并设置内容密码，旧版点击高级入口、密码输入框、确定，新版点击设置密码、确定。两次均使用 7 个按键、2 次粘贴、零滚动，返回后按 Enter 提交。以系统 7z 独立解出并比对内容。

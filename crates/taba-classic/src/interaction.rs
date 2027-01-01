@@ -846,6 +846,7 @@ impl Ui {
         self.refresh_mapping();
         self.refresh_form();
         self.refresh_space();
+        self.refresh_pack_preview();
         if self
             .dialogs
             .last()
@@ -1360,6 +1361,11 @@ impl Ui {
         }
         self.dirty = true;
         if let Err(e) = self.button(b) {
+            if b == Button::Ok
+                && let Some(d) = self.dialogs.last_mut()
+            {
+                d.focus_pack_error(&e);
+            }
             self.fail(e)
         }
     }

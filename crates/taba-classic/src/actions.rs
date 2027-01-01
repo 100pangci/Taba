@@ -61,7 +61,7 @@ const SPLITS: [&str; 5] = [
     "form.custom",
 ];
 const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "B"];
-fn writer_name(format: Format) -> &'static str {
+pub(super) fn writer_name(format: Format) -> &'static str {
     match format {
         Format::Gzip => "TAR.GZ",
         Format::Bzip2 => "TAR.BZ2",
@@ -495,15 +495,8 @@ pub(super) fn advanced_options(
     } else {
         (None, None)
     };
-    let patterns = |id| {
-        get(id)
-            .split("; ")
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<String>>()
-    };
-    let include = patterns("include");
-    let exclude = patterns("exclude");
+    let include = pack_patterns(get("include"));
+    let exclude = pack_patterns(get("exclude"));
     let rev = get("rev").trim();
     let threads = get("threads").trim();
     let opts = CreateOptions {
@@ -1027,20 +1020,7 @@ impl Ui {
                     d.automatic_name = name.display().to_string();
                     d.set("name", d.automatic_name.clone())
                 }
-                writer_controls(&mut d.advanced, format, level, self.rar_probe.as_ref());
-                for field in &d.advanced {
-                    if matches!(
-                        field.id,
-                        "pass" | "again" | "show" | "headers" | "encrypted" | "cache_browse"
-                    ) {
-                        continue;
-                    }
-                    if let Some(f) = d.fields.iter_mut().find(|f| f.id == field.id) {
-                        *f = field.clone();
-                    } else {
-                        d.fields.push(field.clone());
-                    }
-                }
+                sync_writer_fields(d, format, level, self.rar_probe.as_ref());
                 let method = selected_method(&d.advanced, format, level);
                 if let Some(f) = d.fields.iter_mut().find(|v| v.id == "method") {
                     f.value = Value::Line(if format == Format::Zip && method == "Deflate" {
@@ -1896,6 +1876,10 @@ impl Ui {
 
         for d in &mut self.dialogs {
             if std::mem::take(&mut d.rar_pending) && d.lines.pop().is_some() {
+                if matches!(d.sheet, Sheet::Add { .. }) {
+                    let (format, level) = format_and_level(d);
+                    sync_writer_fields(d, format, level, self.rar_probe.as_ref());
+                }
                 if matches!(d.sheet, Sheet::Advanced)
                     && let Some(f) = d
                         .fields
@@ -2117,5 +2101,35 @@ fn writer_controls(
             }
             _ => None,
         };
+    }
+}
+
+pub(super) fn pack_patterns(value: &str) -> Vec<String> {
+    value
+        .split("; ")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn sync_writer_fields(
+    d: &mut Dialog,
+    format: Format,
+    level: Level,
+    probe: Option<&serde_json::Value>,
+) {
+    writer_controls(&mut d.advanced, format, level, probe);
+    for field in &d.advanced {
+        if matches!(
+            field.id,
+            "pass" | "again" | "show" | "headers" | "encrypted" | "cache_browse"
+        ) {
+            continue;
+        }
+        if let Some(f) = d.fields.iter_mut().find(|f| f.id == field.id) {
+            *f = field.clone();
+        } else {
+            d.fields.push(field.clone());
+        }
     }
 }

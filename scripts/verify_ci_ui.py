@@ -242,3 +242,33 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
     app.quit()
     print('Isolated GPUI, tabs, exact selection, nested write-back and cancel OK')
     print('SHA-256',hashlib.sha256(app.exe.read_bytes()).hexdigest())
+
+# Open two separate disk sources. Use the rendered tab bounds so no ancestor
+# labels, temporary paths, or unrelated window content enter the artifact.
+with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, lab.Desktop(
+        sys.argv[1], sys.argv[2], 'x11', **{root_arg: temp}) as app:
+    for count, name in enumerate(('alpha', 'beta'), 1):
+        target = app.work / name / 'shared' / 'long-folder-name' / 'drivers.zip'
+        target.parent.mkdir(parents=True)
+        with zipfile.ZipFile(target, 'w') as archive:
+            for index in range(count):
+                archive.writestr(f'{name}-{index}.txt', name.encode())
+    app.launch()
+    app.win.configure(x=0, y=0, width=900, height=600)
+    app.d.sync()
+    app.frame('viewport=900x600', 'scale=1 ', 'rows=2 ', kind='layout')
+    app.key('Control_L+t')
+    app.frame('tabs=2 active_tab=2 ', kind='layout')
+    for count in (1, 2):
+        if count == 2:
+            app.key('Alt_L+1')
+            app.frame('tabs=2 active_tab=1 ', 'rows=2 ', kind='layout')
+        view(1, 'Home', *(['Down'] * count), 'Return')
+        for rows in (1, 1, count):
+            view(rows, 'Home', 'Down', 'Return')
+    layout = app.frame('Tab(1)@', 'Tab(2)@', 'rows=2 ', kind='layout')
+    x, y, width, height = map(int, layout.split('Tab(1)@')[1].split('|')[0].split(','))
+    assert app.win.get_geometry().x == app.win.get_geometry().y == 0
+    assert 0 <= y < y + height <= 600
+    app.capture('07-distinct-sources', f'900x{height}+0+{y}')
+    app.quit()

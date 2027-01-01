@@ -633,6 +633,7 @@ pub struct Dialog {
     pub continuation: Option<(Control, Option<Secret>)>,
     pub(crate) previewed: Option<usize>,
     pub(crate) mapping_read: Option<crate::range::MappingRead>,
+    pub(crate) pack_preview: Option<crate::range::PackRead>,
     pub(crate) space: Option<crate::range::SpaceRead>,
     pub options: Option<usize>,
     pub option_cursor: usize,
@@ -848,6 +849,7 @@ impl Dialog {
             continuation: None,
             previewed: None,
             mapping_read: None,
+            pack_preview: None,
             space: None,
             options: None,
             option_cursor: 0,
@@ -895,6 +897,52 @@ impl Dialog {
     // existing command row fixed, even on the six-button directory sheet.
     pub fn has_details(&self) -> bool {
         self.error.width() > 56
+    }
+    pub(crate) fn focus_pack_error(&mut self, error: &Error) {
+        let (page, id) = match self.sheet {
+            Sheet::SetPassword => (
+                0,
+                if self.get("pass") != self.get("again") {
+                    "again"
+                } else {
+                    "pass"
+                },
+            ),
+            Sheet::Add { .. } => match error.diagnostic_id().unwrap_or_default() {
+                "model.threads" | "model.gzip_threads" => (1, "threads"),
+                "model.algorithm" => (1, "algorithm"),
+                "model.dictionary" | "model.rar_dictionary" | "model.power" => (1, "dict"),
+                "model.solid" => (1, "solid"),
+                "model.sfx" => (1, "sfx"),
+                "model.rev" => (1, "rev"),
+                "model.recovery" | "settings.number" => (1, "recovery"),
+                "model.minimum" | "model.volume" | "model.capacity" | "model.unit" => (0, "volume"),
+                "model.names"
+                | "model.rar_password"
+                | "model.zip_password"
+                | "model.password"
+                | "form.password_preset"
+                | "form.password_mismatch" => (0, "set_password"),
+                "nav.pattern_limit" | "nav.invalid_pattern" | "create.filter_empty" => {
+                    (2, "include")
+                }
+                _ => match self.invalid_field {
+                    Some(id) => (self.pack_page, id),
+                    None => return,
+                },
+            },
+            _ => return,
+        };
+        if let Some(index) = self
+            .fields
+            .iter()
+            .position(|f| f.id == id && f.disabled.is_none())
+        {
+            self.pack_focus[self.pack_page] = self.focus;
+            self.pack_page = page;
+            self.focus = index;
+            self.invalid_field = Some(id);
+        }
     }
     pub(crate) fn visible_field(&self, f: &Field) -> bool {
         if !matches!(self.sheet, Sheet::Add { .. }) {

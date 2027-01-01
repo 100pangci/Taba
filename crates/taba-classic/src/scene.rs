@@ -1769,7 +1769,7 @@ impl Scene {
                     false,
                 );
             }
-            let action = if matches!(f.value, Value::Edit(_)) && !packing {
+            let action = if matches!(f.value, Value::Edit(_)) && (!packing || f.id == "name") {
                 Some((
                     if t { 6 } else { 7 } * u,
                     Target::ClearField(i),
@@ -1818,6 +1818,28 @@ impl Scene {
         let btn_y = bottom - r * button_rows - gap;
         let status = if !d.error.is_empty() {
             d.error.clone()
+        } else if packing {
+            let format = actions::writer_name(actions::format_and_level(d).0);
+            let detail = match d
+                .pack_preview
+                .as_ref()
+                .and_then(|state| state.result.as_ref())
+            {
+                Some(Ok((count, names))) => {
+                    let mut summary = lang.format("pack.count", &[("count", &count.to_string())]);
+                    if d.pack_page == 2 {
+                        summary.push_str("  ");
+                        summary.push_str(&names.join(" · "));
+                        if *count > names.len() {
+                            summary.push('…');
+                        }
+                    }
+                    summary
+                }
+                Some(Err(e)) => Message::error(e.clone()).render(lang),
+                None => lang.text("task.wait_scope").to_string(),
+            };
+            format!("{format}  ·  {detail}")
         } else if let Some(panel) = &d.viewer {
             panel.status(lang)
         } else if history {

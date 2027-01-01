@@ -161,6 +161,7 @@
   "settings.width": "寬度 6–128",
   "settings.offset": "水平偏移",
   "pack.update": "更新現有壓縮檔",
+  "pack.count": "有效項目 {count}",
   "pack.general": "一般",
   "pack.advanced": "進階",
   "compact.pack.files": "檔案",

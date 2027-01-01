@@ -5998,6 +5998,8 @@ fn pack_pages_keep_focus_and_cancel_password_edits() {
             .position(|f| f.id == "include")
             .unwrap();
         click(&mut ui, Target::Field(index));
+        ui.dialogs[0].set("include", "*.absent");
+        ui.changed();
         ui.dialogs[0].set("include", "*.txt");
         ui.changed();
         ui.key("ctrl-pagedown", false);
@@ -6005,6 +6007,22 @@ fn pack_pages_keep_focus_and_cancel_password_edits() {
         ui.key("ctrl-pageup", false);
         assert_eq!(ui.dialogs[0].focus, index);
         assert_eq!(ui.dialogs[0].get("include"), "*.txt");
+        let start = Instant::now();
+        loop {
+            ui.poll();
+            if let Some(result) = ui.dialogs[0]
+                .pack_preview
+                .as_ref()
+                .and_then(|state| state.result.as_ref())
+            {
+                let (count, paths) = result.as_ref().unwrap();
+                assert_eq!(*count, 1);
+                assert_eq!(paths, &["说明.txt"]);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         click(&mut ui, Target::PackPage(0));
         ui.press(Button::SetPassword);
         ui.dialogs

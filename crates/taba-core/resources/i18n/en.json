@@ -161,6 +161,7 @@
   "settings.width": "Width 6–128",
   "settings.offset": "Offset",
   "pack.update": "Update existing archive",
+  "pack.count": "Included entries {count}",
   "pack.general": "General",
   "pack.advanced": "Advanced",
   "compact.pack.files": "Files",
