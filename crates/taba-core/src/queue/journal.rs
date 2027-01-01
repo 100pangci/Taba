@@ -75,7 +75,7 @@ fn open_checked(path: &Path, mut options: OpenOptions) -> Result<File> {
     }
     #[cfg(target_os = "linux")]
     if m.nlink() != 1 || m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } {
-        return Err(Error::msg(Code::Permission, "service.permissions"));
+        return Err(Error::msg(Code::Permission, "service.permissions").at(path));
     }
     #[cfg(windows)]
     crate::update::permissions(&file, path)?;

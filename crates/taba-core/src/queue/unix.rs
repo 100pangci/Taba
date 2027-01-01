@@ -1,16 +1,17 @@
 //! Per-user Linux transport. No archive or scheduling policy lives here.
-use crate::*;
+pub(super) use crate::directories::{runtime_root, state_path};
+use crate::{directories::Area, *};
 use std::{
     env, fs, io,
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+            fs::{FileTypeExt, MetadataExt, PermissionsExt},
             net::{UnixListener, UnixStream},
             process::CommandExt,
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -21,49 +22,65 @@ fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 pub(super) fn private(dir: PathBuf) -> Result<PathBuf> {
-    if !dir.is_absolute() {
-        return Err(Error::option("service.absolute"));
-    }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    let m = dir.symlink_metadata()?;
-    if !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 || dir.canonicalize()? != dir {
-        return Err(Error::msg(Code::Permission, "service.permissions"));
-    }
-    Ok(dir)
-}
-fn xdg(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-pub(super) fn state_path() -> Result<PathBuf> {
-    Ok(xdg("XDG_STATE_HOME")
-        .or_else(|| xdg("HOME").map(|h| h.join(".local/state")))
-        .ok_or_else(|| Error::option("service.state"))?
-        .join("taba"))
+    Area::State.private(dir)
 }
 pub(super) fn state() -> Result<PathBuf> {
     private(state_path()?)
 }
-pub(super) fn runtime_root() -> Result<Option<PathBuf>> {
-    xdg("XDG_RUNTIME_DIR").map(private).transpose()
-}
-pub(super) fn runtime() -> Result<PathBuf> {
-    let d = if let Some(r) = runtime_root()? {
-        private(r.join("taba"))?
-    } else {
-        private(PathBuf::from(format!("/tmp/taba-{}", uid())))?
+
+#[cfg(feature = "integration")]
+fn runtime() -> Result<PathBuf> {
+    let path = match runtime_root()? {
+        Some(root) => root.join("taba"),
+        None => PathBuf::from(format!("/tmp/taba-{}", uid())),
     };
-    Ok(d)
+    let dir = Area::Runtime.private(path)?;
+    Area::Runtime.writable(&dir)?;
+    Ok(dir)
 }
-fn socket() -> Result<PathBuf> {
-    let d = runtime()?;
-    let hash = sha256_hex(state()?.as_os_str().as_encoded_bytes());
-    Ok(d.join(format!("v1-{}.sock", &hash[..16])))
+
+// Only an existing, verified session root gets a compatibility endpoint.
+// New clients always reconnect through the state directory, even after the
+// original login directory has disappeared.
+fn session_socket(state: &Path, create: bool) -> Result<Option<PathBuf>> {
+    let Some(root) = runtime_root()? else {
+        return Ok(None);
+    };
+    let dir = root.join("taba");
+    if create {
+        Area::Runtime.private(dir.clone())?;
+        Area::Runtime.writable(&dir)?;
+    } else if !Area::Runtime.inspect(&dir, true)? {
+        return Ok(None);
+    }
+    let hash = sha256_hex(state.as_os_str().as_encoded_bytes());
+    Ok(Some(dir.join(format!("v1-{}.sock", &hash[..16]))))
 }
+
+// Old workers take LOCK_EX. New workers and foreground clients hold LOCK_SH
+// against those workers, with an additional exclusive OFD byte for election.
+pub(super) fn compatible(lock: &fs::File, path: &Path) -> Result<()> {
+    lock.try_lock_shared().map_err(|e| match e {
+        fs::TryLockError::WouldBlock => Error::msg(Code::Conflict, "service.legacy").at(path),
+        fs::TryLockError::Error(e) => Area::State.error(path, e.into()),
+    })
+}
+
+pub(super) fn foreground_lease(state: &Path) -> Result<Option<fs::File>> {
+    let dir = state.join("jobs-v1");
+    if !Area::State.inspect(&dir, true)? {
+        return Ok(None);
+    }
+    let path = dir.join("lock");
+    let lock = match super::journal::open_private(&path, false) {
+        Ok(lock) => lock,
+        Err(e) if e.code == Code::NotFound => return Ok(None),
+        Err(e) => return Err(Area::State.error(&path, e)),
+    };
+    compatible(&lock, &path)?;
+    Ok(Some(lock))
+}
+
 fn peer(s: &UnixStream) -> Result<()> {
     let mut u: libc::ucred = unsafe { std::mem::zeroed() };
     let mut n = std::mem::size_of_val(&u) as libc::socklen_t;
@@ -85,7 +102,7 @@ fn peer(s: &UnixStream) -> Result<()> {
     s.set_write_timeout(Some(Duration::from_secs(4)))?;
     Ok(())
 }
-fn start() -> Result<()> {
+fn start(state: &Path, session: bool) -> Result<()> {
     // A portable binary can be renamed. Re-launch the current executable
     // without selecting a different build from the same directory.
     let exe = env::current_exe()?;
@@ -105,6 +122,10 @@ fn start() -> Result<()> {
         "--property=StandardOutput=null",
         "--property=StandardError=null",
     ]);
+    // The user manager may have a different HOME or XDG_STATE_HOME.
+    // Pass the resolved state root without lossy conversion or expansion.
+    service.arg("--expand-environment=no");
+    let state_home = state.parent().expect("state has a parent");
     for key in [
         "XDG_STATE_HOME",
         "XDG_CONFIG_HOME",
@@ -112,11 +133,18 @@ fn start() -> Result<()> {
         "TABA_RAR",
         "HOME",
     ] {
-        if let Some(p) = xdg(key) {
-            service.arg(format!("--setenv={key}={}", p.display()));
+        let mut argument = std::ffi::OsString::from(format!("--setenv={key}="));
+        if key == "XDG_STATE_HOME" {
+            argument.push(state_home);
+        } else if let Some(value) = env::var_os(key) {
+            argument.push(value);
+        } else {
+            service.arg(format!("--property=UnsetEnvironment={key}"));
+            continue;
         }
+        service.arg(argument);
     }
-    if xdg("XDG_RUNTIME_DIR").is_some()
+    if session
         && service
             .arg(&exe)
             .arg("__worker")
@@ -147,60 +175,144 @@ fn start() -> Result<()> {
     thread::spawn(move || child.wait());
     Ok(())
 }
-pub(super) fn connect() -> Result<UnixStream> {
-    let p = socket()?;
-    for i in 0..100 {
-        if let Ok(m) = p.symlink_metadata()
-            && (!m.file_type().is_socket() || m.uid() != uid() || m.mode() & 0o077 != 0)
-        {
-            return Err(Error::msg(Code::Permission, "service.socket"));
+// Pin the parent and use a short address even for a deep NAS home. Keep the
+// original path for diagnostics. The descriptor stays live through unlink.
+struct Address {
+    path: PathBuf,
+    dir: DirGuard,
+    area: Area,
+}
+impl Address {
+    fn new(path: PathBuf, area: Area) -> Result<Self> {
+        let parent = path.parent().expect("socket parent");
+        let dir = DirGuard::take(parent, false).map_err(|e| area.error(parent, e))?;
+        Ok(Self { path, dir, area })
+    }
+    fn short(&self) -> PathBuf {
+        self.dir.anchor().join(self.path.file_name().unwrap())
+    }
+    fn error(&self, e: io::Error) -> Error {
+        self.area.error(&self.path, e.into())
+    }
+    fn socket(&self) -> Result<Option<fs::Metadata>> {
+        match self.short().symlink_metadata() {
+            Ok(m)
+                if m.file_type().is_socket()
+                    && m.uid() == uid()
+                    && m.mode() & 0o077 == 0
+                    && m.nlink() == 1 =>
+            {
+                Ok(Some(m))
+            }
+            Ok(_) => Err(self
+                .area
+                .error(&self.path, Error::msg(Code::Permission, "service.socket"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(self.error(e)),
         }
-        match UnixStream::connect(&p) {
+    }
+    fn connect(&self) -> Result<Option<UnixStream>> {
+        if self.socket()?.is_none() {
+            return Ok(None);
+        }
+        match UnixStream::connect(self.short()) {
             Ok(s) => {
-                peer(&s)?;
-                return Ok(s);
+                peer(&s).map_err(|e| e.at(&self.path))?;
+                Ok(Some(s))
             }
             Err(e)
                 if matches!(
                     e.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) => {}
-            Err(e) => return Err(e.into()),
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(self.error(e)),
         }
-        if i == 0 {
-            start()?
+    }
+}
+
+pub(super) fn connect(action: &str) -> Result<UnixStream> {
+    let root = state()?;
+    let dir = private(root.join("jobs-v1"))?;
+    if matches!(action, "submit" | "retry") {
+        Area::State.writable(&dir)?;
+    }
+    let address = Address::new(dir.join("worker.sock"), Area::State)?;
+    if let Some(stream) = address.connect()? {
+        return Ok(stream);
+    }
+    Area::State.writable(&dir)?;
+    fs::read_dir(&dir).map_err(|e| Area::State.error(&dir, e.into()))?;
+    let path = dir.join("lock");
+    let lock = super::journal::open_lock(&path).map_err(|e| Area::State.error(&path, e))?;
+    if let Err(e) = compatible(&lock, &path) {
+        // An older process coordinates targets only inside its own session.
+        // Permit inspection on its original authenticated endpoint, never a
+        // submission, password, answer, retry or power request.
+        if e.code == Code::Conflict
+            && matches!(action, "list" | "show" | "status")
+            && let Some(socket) = session_socket(&root, false)?
+            && let Some(stream) = Address::new(socket, Area::Runtime)?.connect()?
+        {
+            return Ok(stream);
+        }
+        return Err(e);
+    }
+    // Serialize only the launch decision. The worker must be able to acquire
+    // its own lifetime lock before the submitting client exits.
+    if super::reservation::worker_lock(&lock, true, &path)? {
+        if let Some(stream) = address.connect()? {
+            return Ok(stream);
+        }
+        let session = session_socket(&root, true)?;
+        if let Some(path) = &session {
+            Address::new(path.clone(), Area::Runtime)?.socket()?;
+        }
+        start(&root, session.is_some())?;
+    }
+    for _ in 0..100 {
+        if let Some(stream) = address.connect()? {
+            return Ok(stream);
         }
         thread::sleep(Duration::from_millis(30));
     }
-    Err(Error::msg(Code::Io, "service.connect"))
+    Err(Error::msg(Code::Io, "service.connect").at(&address.path))
 }
 
-pub(super) struct Listener {
+struct Endpoint {
     listener: UnixListener,
-    path: PathBuf,
+    address: Address,
     identity: (u64, u64),
 }
-impl Listener {
-    pub(super) fn bind() -> Result<Self> {
-        let path = socket()?;
-        if let Ok(m) = path.symlink_metadata() {
-            if !m.file_type().is_socket() || m.uid() != uid() {
-                return Err(Error::option("service.busy"));
+impl Endpoint {
+    fn bind(address: Address) -> Result<Self> {
+        let path = address.short();
+        if let Some(stale) = address.socket()? {
+            // Only the elected worker may reclaim a refused, unchanged socket.
+            if address.connect()?.is_some()
+                || !address
+                    .socket()?
+                    .is_some_and(|m| (m.dev(), m.ino()) == (stale.dev(), stale.ino()))
+            {
+                return Err(Error::option("service.busy").at(&address.path));
             }
-            fs::remove_file(&path)?
+            fs::remove_file(&path).map_err(|e| address.error(e))?;
         }
-        let listener = UnixListener::bind(&path)?;
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
-        let meta = path.symlink_metadata()?;
-        Ok(Self {
+        let listener = UnixListener::bind(&path).map_err(|e| address.error(e))?;
+        let meta = path.symlink_metadata().map_err(|e| address.error(e))?;
+        let endpoint = Self {
             listener,
-            path,
+            address,
             identity: (meta.dev(), meta.ino()),
-        })
+        };
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| endpoint.address.error(e))?;
+        endpoint.listener.set_nonblocking(true)?;
+        Ok(endpoint)
     }
-    pub(super) fn accept(&mut self) -> Result<Option<Stream>> {
+    fn accept(&self) -> Result<Option<Stream>> {
         match self.listener.accept() {
             Ok((stream, _)) => {
                 // A rejected peer cannot terminate a worker doing useful work.
@@ -214,14 +326,35 @@ impl Listener {
         }
     }
 }
-impl Drop for Listener {
+impl Drop for Endpoint {
     fn drop(&mut self) {
         if self
-            .path
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_socket() && (m.dev(), m.ino()) == self.identity)
+            .address
+            .socket()
+            .is_ok_and(|meta| meta.is_some_and(|m| (m.dev(), m.ino()) == self.identity))
         {
-            let _ = fs::remove_file(&self.path);
+            let _ = fs::remove_file(self.address.short());
+        }
+    }
+}
+
+pub(super) struct Listener {
+    worker: Endpoint,
+    session: Option<Endpoint>,
+}
+impl Listener {
+    pub(super) fn bind() -> Result<Self> {
+        let root = state()?;
+        let session = session_socket(&root, true)?
+            .map(|path| Endpoint::bind(Address::new(path, Area::Runtime)?))
+            .transpose()?;
+        let worker = Endpoint::bind(Address::new(root.join("jobs-v1/worker.sock"), Area::State)?)?;
+        Ok(Self { worker, session })
+    }
+    pub(super) fn accept(&mut self) -> Result<Option<Stream>> {
+        match self.worker.accept()? {
+            None if let Some(other) = &self.session => other.accept(),
+            stream => Ok(stream),
         }
     }
 }
@@ -236,7 +369,7 @@ mod desktop_transport {
     };
 
     fn desktop_directory() -> Result<fs::File> {
-        let path = private(runtime()?.join("integration"))?;
+        let path = Area::Runtime.private(runtime()?.join("integration"))?;
         let directory = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_DIRECTORY)

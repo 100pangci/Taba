@@ -203,7 +203,7 @@ fn lock(file: &File, offset: u64, exclusive: bool) -> io::Result<bool> {
 
 pub(super) fn lock_path() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
-    let root = super::unix::runtime()?;
+    let root = super::unix::state()?;
     #[cfg(windows)]
     let root = super::windows::private(super::windows::state()?.join("locks"))?;
     Ok(root.join("targets.lock"))
@@ -215,25 +215,55 @@ pub(super) fn lock_path() -> Result<PathBuf> {
 const FOREGROUND: u64 = 1 << 62;
 const POWER: u64 = FOREGROUND + 1;
 
+#[cfg(windows)]
 pub fn foreground(c: &Control) -> Result<File> {
-    #[cfg(target_os = "linux")]
-    if let Some(root) = super::unix::runtime_root()?
-        && let Some(guard) = before_first_lock(&root)?
-    {
-        return Ok(guard);
-    }
     enter(&lock_path()?, c)
 }
 
-// An isolated, read-only client should leave no files behind. Before the
-// per-user lock file exists, announce on the private runtime directory.
-// Check again while holding the shared lock to close the first-creation race.
 #[cfg(target_os = "linux")]
-fn before_first_lock(root: &Path) -> Result<Option<File>> {
-    let path = root.join("taba/targets.lock");
-    if !path.try_exists()? {
-        let file = File::open(root)?;
-        if lock(&file, FOREGROUND, false)? && !path.try_exists()? {
+pub struct Foreground {
+    _activity: File,
+    _compatibility: Option<File>,
+}
+
+#[cfg(target_os = "linux")]
+pub fn foreground(c: &Control) -> Result<Foreground> {
+    let root = super::unix::state_path()?;
+    let compatibility = super::unix::foreground_lease(&root)?;
+    let path = root.join("targets.lock");
+    let activity = match before_first_lock(&path)? {
+        Some(file) => file,
+        None => enter(&path, c).map_err(|e| directories::Area::State.error(&path, e))?,
+    };
+    Ok(Foreground {
+        _activity: activity,
+        _compatibility: compatibility,
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn worker_lock(file: &File, launching: bool, path: &Path) -> Result<bool> {
+    lock(file, u64::from(launching), true).map_err(|e| Error::io(e, path))
+}
+
+// A reader can precede even the creation of XDG_STATE_HOME. Announce on
+// its nearest existing ancestor, keyed by the eventual lock path. Power
+// checks the same byte on all possible ancestors after creating the file.
+#[cfg(target_os = "linux")]
+fn announcement(path: &Path) -> u64 {
+    let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    u64::from_le_bytes(hash[..8].try_into().unwrap()) & ((1 << 62) - 1)
+}
+
+#[cfg(target_os = "linux")]
+fn before_first_lock(path: &Path) -> Result<Option<File>> {
+    if existing(path)?.is_none() {
+        let root = nearest(path.parent().unwrap())?;
+        let file =
+            File::open(&root).map_err(|e| directories::Area::State.error(&root, e.into()))?;
+        if lock(&file, announcement(path), false).map_err(|e| Error::io(e, &root))?
+            && existing(path)?.is_none()
+        {
             return Ok(Some(file));
         }
     }
@@ -241,6 +271,12 @@ fn before_first_lock(root: &Path) -> Result<Option<File>> {
 }
 
 pub(super) fn enter(path: &Path, c: &Control) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    let file = match journal::open_private(path, false) {
+        Err(e) if e.code == Code::NotFound => journal::open_lock(path)?,
+        result => result?,
+    };
+    #[cfg(windows)]
     let file = journal::open_lock(path)?;
     for byte in [FOREGROUND, POWER] {
         while !lock(&file, byte, false).map_err(|e| Error::io(e, path))? {
@@ -265,16 +301,12 @@ impl Power {
         // Readers that started before targets.lock was created still hold
         // the directory lock. Later commands announce on the file itself.
         #[cfg(target_os = "linux")]
-        if let Some(root) = path
-            .parent()
-            .filter(|dir| dir.ends_with("taba"))
-            .and_then(Path::parent)
-        {
+        for root in path.ancestors().skip(1) {
             use std::os::fd::AsRawFd;
-            let directory = File::open(root)?;
+            let directory = File::open(root).map_err(|e| Error::io(e, root))?;
             // No new caller can finish before_first_lock now. Query the
             // reserved byte without interfering with publication's flock.
-            let mut check = region(FOREGROUND, true);
+            let mut check = region(announcement(path), true);
             // SAFETY: check is a live, initialized flock for the entire call.
             if unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_OFD_GETLK, &mut check) } < 0 {
                 return Err(Error::io(io::Error::last_os_error(), root));
@@ -320,7 +352,10 @@ pub(crate) fn reserve(target: &Path, c: &Control) -> Result<Arc<File>> {
         {
             return Ok(shared);
         }
-        let file = journal::open_lock(&path)?;
+        let file = journal::open_lock(&path);
+        #[cfg(target_os = "linux")]
+        let file = file.map_err(|e| directories::Area::State.error(&path, e));
+        let file = file?;
         let mut acquired = true;
         for &(offset, exclusive) in &ranges {
             if !lock(&file, offset, exclusive).map_err(|e| Error::io(e, &path))? {
@@ -406,7 +441,8 @@ mod tests {
     #[test]
     fn first_reader_leaves_no_files_and_blocks_power_across_lock_creation() {
         let dir = tempfile::tempdir().unwrap();
-        let guard = before_first_lock(dir.path()).unwrap().unwrap();
+        let lock = dir.path().join("taba/targets.lock");
+        let guard = before_first_lock(&lock).unwrap().unwrap();
         assert!(dir.path().read_dir().unwrap().next().is_none());
         // A portable setup may use the same folder for the archive and XDG
         // runtime files. Its transaction takes a whole-directory flock.
@@ -415,7 +451,7 @@ mod tests {
         fs::create_dir(&runtime).unwrap();
         let lock = runtime.join("targets.lock");
         assert!(Power::take(&lock).is_err());
-        assert!(before_first_lock(dir.path()).unwrap().is_none());
+        assert!(before_first_lock(&lock).unwrap().is_none());
         drop(guard);
         drop(Power::take(&lock).unwrap());
     }

@@ -53,6 +53,9 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
     if let Some(p) = password {
         validate_password(p)?;
     }
+    #[cfg(target_os = "linux")]
+    let mut s = connect(&req.action)?;
+    #[cfg(windows)]
     let mut s = connect()?;
     let bytes = serde_json::to_vec(&req).map_err(|_| Error::option("service.path"))?;
     send(&mut s, &bytes)?;
@@ -92,7 +95,9 @@ fn call(req: Request, password: Option<&str>) -> Result<Value> {
         } else {
             Code::Conflict
         };
-        return Err(Error::new(code, e));
+        let mut error = Error::new(code, e);
+        error.path = v["path"].as_str().map(str::to_owned);
+        return Err(error);
     }
     Ok(v["data"].clone())
 }
@@ -1032,7 +1037,7 @@ fn serve(mut s: Stream, db: &mut Store, dir: &Path) -> Result<()> {
     };
     let response = match handle(r, pass, db, dir) {
         Ok(v) => json!({"version":1,"data":v}),
-        Err(e) => json!({"version":1,"error":e.message,"code":e.code}),
+        Err(e) => json!({"version":1,"error":e.message,"code":e.code,"path":e.path}),
     };
     send(&mut s, &response_bytes(&response)?)?;
     #[cfg(windows)]
@@ -1061,6 +1066,15 @@ pub fn worker() -> Result<()> {
     let dir = private(state()?.join("jobs-v1"))?;
     let _pinned_dir = DirGuard::take(&dir, false)?;
     let lock = journal::open_lock(&dir.join("lock"))?;
+    #[cfg(target_os = "linux")]
+    {
+        let path = dir.join("lock");
+        super::unix::compatible(&lock, &path)?;
+        if !reservation::worker_lock(&lock, false, &path)? {
+            return Ok(());
+        }
+    }
+    #[cfg(windows)]
     if let Err(e) = lock.try_lock() {
         return match e {
             fs::TryLockError::WouldBlock => Ok(()),

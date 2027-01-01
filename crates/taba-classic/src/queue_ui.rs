@@ -696,8 +696,14 @@ impl Ui {
         });
         self.readers.track(std::thread::spawn(move || {
             #[cfg(any(target_os = "linux", windows))]
-            if initial && !queue::has_records() {
-                let _ = tx.send(Ok(QueueDashboard::default()));
+            if initial {
+                let _ = tx.send(queue::has_records().and_then(|present| {
+                    if present {
+                        fetch_dashboard()
+                    } else {
+                        Ok(QueueDashboard::default())
+                    }
+                }));
                 return;
             }
             let _ = tx.send(fetch_dashboard());
