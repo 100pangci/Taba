@@ -632,7 +632,7 @@ impl Ui {
         };
         let mut d = Dialog::named(
             Sheet::Document(DocumentDialog::Append(a, self.browser.place().base.clone())),
-            "cmd.Append",
+            "pack.update",
             &[Button::Ok, Button::Close],
         );
         d.lines.push(self.browser.address());

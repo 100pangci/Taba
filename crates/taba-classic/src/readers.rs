@@ -9,6 +9,7 @@ pub(super) enum ReadKind {
     Tree,
     Size,
     Space,
+    PackPreview,
     Picker,
     Engine,
     Recovery,

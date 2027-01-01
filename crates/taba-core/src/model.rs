@@ -70,6 +70,10 @@ pub struct Error {
     pub(crate) diagnostic: Option<Box<Diagnostic>>,
 }
 impl Error {
+    /// Stable localization key for mapping validation errors back to editors.
+    pub fn diagnostic_id(&self) -> Option<&'static str> {
+        self.diagnostic.as_ref().map(|d| d.id)
+    }
     pub fn new(code: Code, message: impl Into<String>) -> Self {
         Self {
             code,

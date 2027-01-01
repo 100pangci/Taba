@@ -179,6 +179,44 @@ pub(crate) fn selected_paths(
     Ok(Some(selected))
 }
 
+fn filtered_inventory(
+    sources: &[PathBuf],
+    names: Option<&[String]>,
+    output: &Path,
+    filter: &NameFilter,
+    c: &Control,
+) -> Result<Vec<FileItem>> {
+    let mut files = match names {
+        Some(_) => gather_named(sources, names, output, c)?,
+        None => gather(sources, output, c)?,
+    };
+    if let Some(selected) = selected_paths(&files, filter, c)? {
+        files.retain(|v| selected.contains(&v.path));
+        for (index, file) in files.iter_mut().enumerate() {
+            file.index = index as u32;
+        }
+        if files.is_empty() {
+            return Err(Error::msg(Code::MissingEntry, "create.filter_empty"));
+        }
+    }
+    Ok(files)
+}
+
+/// A bounded, read-only sample. Publication always enumerates the inputs again.
+pub fn creation_preview(
+    sources: &[PathBuf],
+    names: Option<&[String]>,
+    output: &Path,
+    filter: &NameFilter,
+    c: &Control,
+) -> Result<(usize, Vec<String>)> {
+    let files = filtered_inventory(sources, names, output, filter, c)?;
+    Ok((
+        files.len(),
+        files.into_iter().take(12).map(|f| f.path).collect(),
+    ))
+}
+
 pub(crate) fn confirm_sources(files: &[FileItem], c: &Control) -> Result<()> {
     for file in files {
         c.check()?;
@@ -419,19 +457,7 @@ pub(crate) fn create_named(
     }
     c.begin("stage.prepare", None)?;
     let filter = NameFilter::new(&opts.include, &opts.exclude)?;
-    let mut files = match names {
-        Some(_) => gather_named(sources, names, &out, c)?,
-        None => gather(sources, &out, c)?,
-    };
-    if let Some(selected) = selected_paths(&files, &filter, c)? {
-        files.retain(|v| selected.contains(&v.path));
-        for (index, file) in files.iter_mut().enumerate() {
-            file.index = index as u32;
-        }
-        if files.is_empty() {
-            return Err(Error::msg(Code::MissingEntry, "create.filter_empty"));
-        }
-    }
+    let files = filtered_inventory(sources, names, &out, &filter, c)?;
     verify(c)?;
     let total = files.iter().map(|v| v.size).fold(0u64, u64::saturating_add);
     if total == 0 && opts.password.is_some() && !opts.encrypt_names {

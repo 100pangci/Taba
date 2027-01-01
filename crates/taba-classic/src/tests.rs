@@ -410,11 +410,26 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                                 "method",
                                 "advanced",
                                 "preset",
+                                "set_password",
                                 #[cfg(any(windows, target_os = "linux"))]
                                 "background",
                                 "delete_sources",
                                 "import_preset",
                                 "export_preset",
+                                "dict",
+                                "split",
+                                "volume",
+                                "unit",
+                                "solid",
+                                "recovery",
+                                "cache",
+                                "algorithm",
+                                "threads",
+                                "rev",
+                                "include",
+                                "exclude",
+                                "test_after",
+                                "sfx",
                             ],
                         );
                         if mouse {
@@ -5931,4 +5946,94 @@ fn dialog_grip_resizes_within_window_without_losing_text() {
     assert!(small.modal.w <= 540 && small.modal.h <= 480);
     point(&small, &Target::Button(Button::Close));
     assert_eq!(ui.dialogs.last().unwrap().get("settings_query"), "preserve");
+}
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn writer_drafts_preserve_custom_names_and_writer_options() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Add);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("name", "manual.zip");
+        for (format, expected, new) in [
+            (Format::Zip, "", "2"),
+            (Format::Seven, "", "3"),
+            (Format::Rar, "", "4"),
+            (Format::Zip, "2", "2"),
+            (Format::Seven, "3", "3"),
+        ] {
+            let d = ui.dialogs.last_mut().unwrap();
+            d.focus = d.fields.iter().position(|f| f.id == "format").unwrap();
+            let Value::Option(_, idx) = &mut d.fields[d.focus].value else {
+                panic!()
+            };
+            *idx = actions::FORMATS.iter().position(|v| *v == format).unwrap();
+            ui.changed();
+            let d = ui.dialogs.last_mut().unwrap();
+            assert_eq!(d.get("name"), "manual.zip");
+            let field = d.advanced.iter_mut().find(|f| f.id == "threads").unwrap();
+            let Value::Edit(edit) = &mut field.value else {
+                panic!()
+            };
+            assert_eq!(edit.text.as_str(), expected);
+            edit.set(new);
+        }
+    }
+}
+
+#[test]
+fn pack_pages_keep_focus_and_cancel_password_edits() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Add);
+        click(&mut ui, Target::PackPage(2));
+        let index = ui.dialogs[0]
+            .fields
+            .iter()
+            .position(|f| f.id == "include")
+            .unwrap();
+        click(&mut ui, Target::Field(index));
+        ui.dialogs[0].set("include", "*.absent");
+        ui.changed();
+        ui.dialogs[0].set("include", "*.txt");
+        ui.changed();
+        ui.key("ctrl-pagedown", false);
+        assert_eq!(ui.dialogs[0].pack_page, 3);
+        ui.key("ctrl-pageup", false);
+        assert_eq!(ui.dialogs[0].focus, index);
+        assert_eq!(ui.dialogs[0].get("include"), "*.txt");
+        let start = Instant::now();
+        loop {
+            ui.poll();
+            if let Some(result) = ui.dialogs[0]
+                .pack_preview
+                .as_ref()
+                .and_then(|state| state.result.as_ref())
+            {
+                let (count, paths) = result.as_ref().unwrap();
+                assert_eq!(*count, 1);
+                assert_eq!(paths, &["说明.txt"]);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        click(&mut ui, Target::PackPage(0));
+        ui.press(Button::SetPassword);
+        ui.dialogs
+            .last_mut()
+            .unwrap()
+            .set("pass", std::process::id().to_string());
+        ui.key("escape", false);
+        let Review::Add { encrypted, .. } = ui.review().unwrap() else {
+            panic!()
+        };
+        assert!(!encrypted);
+        assert_eq!(ui.dialogs.len(), 1);
+    }
 }

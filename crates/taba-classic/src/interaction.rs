@@ -43,6 +43,8 @@ pub enum Target {
     Cancel,
     Page(isize),
     FieldPage(isize),
+    PackPage(usize),
+    PackHelp,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Mods {
@@ -845,6 +847,7 @@ impl Ui {
         self.refresh_mapping();
         self.refresh_form();
         self.refresh_space();
+        self.refresh_pack_preview();
         if self
             .dialogs
             .last()
@@ -1359,14 +1362,76 @@ impl Ui {
         }
         self.dirty = true;
         if let Err(e) = self.button(b) {
+            if b == Button::Ok
+                && let Some(d) = self.dialogs.last_mut()
+            {
+                d.focus_pack_error(&e);
+            }
             self.fail(e)
         }
+    }
+    fn pack_help(&mut self) {
+        let mut help = Dialog::named(Sheet::Message, "compact.pack.help", &[Button::Ok]);
+        for id in [
+            "compact.pack.instructions",
+            "form.password_note",
+            "form.pattern_hint",
+            "pack.unavailable",
+        ] {
+            help.message(Message::text(id));
+        }
+        self.push(help);
+    }
+    fn pack_page(&mut self, page: usize) {
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        if !matches!(d.sheet, Sheet::Add { .. }) || d.options.is_some() {
+            return;
+        }
+        if page >= 4 {
+            d.set_problem(
+                self.prefs.language.current(),
+                Message::text("pack.unavailable"),
+            );
+            return;
+        }
+        d.pack_focus[d.pack_page] = d.focus;
+        d.pack_page = page;
+        d.first_field_row = 0;
+        d.focus = d.pack_focus[page];
+        if d.focus == 0 && page != 0 {
+            d.focus = d
+                .fields
+                .iter()
+                .position(|f| {
+                    d.visible_field(f)
+                        && f.disabled.is_none()
+                        && !matches!(f.id, "name" | "path" | "browse" | "preset")
+                })
+                .unwrap_or(0);
+        }
+        if d.fields
+            .get(d.focus)
+            .is_some_and(|f| !d.visible_field(f) || f.disabled.is_some())
+        {
+            d.tab(1);
+        }
+        self.invalidate_input();
     }
     fn dialog_key(&mut self, k: &str) {
         if self.view_key(k) || self.table_key(k) {
             return;
         }
         if self.queue_handle_key(k) {
+            return;
+        }
+        if self.bound(Cmd::Help, k)
+            && self.dialogs.last().is_some_and(|d| {
+                matches!(d.sheet, Sheet::Add { .. }) && d.options.is_none() && d.error.is_empty()
+            })
+        {
+            self.pack_help();
             return;
         }
         let d = self.dialogs.last_mut().unwrap();
@@ -1392,6 +1457,11 @@ impl Ui {
                     _ => (),
                 }
             }
+            return;
+        }
+        if matches!(d.sheet, Sheet::Add { .. }) && matches!(k, "ctrl-pageup" | "ctrl-pagedown") {
+            let page = (d.pack_page + if k == "ctrl-pageup" { 3 } else { 1 }) % 4;
+            self.pack_page(page);
             return;
         }
         if k == "f1" && !d.error.is_empty() {
@@ -2372,6 +2442,8 @@ impl Ui {
                     }
                 }
             }
+            Target::PackHelp => self.pack_help(),
+            Target::PackPage(page) => self.pack_page(page),
             Target::FieldPage(n) => {
                 if let Some(d) = self.dialogs.last_mut() {
                     let step = d.visible_field_rows.saturating_sub(1).max(1) as isize;

@@ -96,12 +96,25 @@ impl Desktop {
             let k = &event.keystroke;
             let plain_tab =
                 k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
+            let pack_tab = k.modifiers.control
+                && !k.modifiers.shift
+                && !k.modifiers.alt
+                && matches!(k.key.as_str(), "pageup" | "pagedown");
             if plain_tab
+                || pack_tab
                 || k.key == "escape"
                 || k.modifiers.control && matches!(k.key.as_str(), "x" | "c" | "insert")
                 || k.modifiers.shift && k.key == "delete"
             {
                 let _ = keys.update(cx, |view, cx| {
+                    if pack_tab
+                        && !matches!(
+                            view.ui.dialogs.last().map(|d| &d.sheet),
+                            Some(taba_classic::Sheet::Add { .. })
+                        )
+                    {
+                        return;
+                    }
                     if view.detaching {
                         cx.stop_propagation();
                         return;
@@ -124,7 +137,13 @@ impl Desktop {
                     }
                     view.pull(cx);
                     view.route_classic_key(
-                        if k.key == "escape" {
+                        if pack_tab {
+                            if k.key == "pageup" {
+                                "ctrl-pageup"
+                            } else {
+                                "ctrl-pagedown"
+                            }
+                        } else if k.key == "escape" {
                             "escape"
                         } else if k.modifiers.shift {
                             "shift-tab"
@@ -408,7 +427,14 @@ impl Desktop {
         let k = classic_chord(key);
         // GPUI still dispatches the captured KeyDown after an interceptor
         // stops the key binding phase. Tab and Escape were handled above.
-        if code == "escape" || matches!(k.as_str(), "tab" | "shift-tab") {
+        if code == "escape"
+            || matches!(k.as_str(), "tab" | "shift-tab")
+            || (matches!(k.as_str(), "ctrl-pageup" | "ctrl-pagedown")
+                && matches!(
+                    self.ui.dialogs.last().map(|d| &d.sheet),
+                    Some(taba_classic::Sheet::Add { .. })
+                ))
+        {
             return;
         }
         if let Some((_, _, input)) = &self.edit {

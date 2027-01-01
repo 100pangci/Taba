@@ -290,3 +290,83 @@ impl Ui {
         self.dirty = true;
     }
 }
+
+type PackSample = Result<(usize, Vec<String>)>;
+pub(crate) struct PackRead {
+    key: (PathBuf, String, String),
+    control: Control,
+    reply: mpsc::Receiver<PackSample>,
+    pub result: Option<PackSample>,
+}
+impl Drop for PackRead {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+
+impl Ui {
+    pub(super) fn refresh_pack_preview(&mut self) {
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        let Sheet::Add { sources } = &d.sheet else {
+            return;
+        };
+        let (format, _) = actions::format_and_level(d);
+        let Ok(path) = request::create_destination(d, format) else {
+            d.pack_preview = None;
+            return;
+        };
+        let key = (
+            path,
+            d.get("include").to_owned(),
+            d.get("exclude").to_owned(),
+        );
+        if d.pack_preview
+            .as_ref()
+            .is_some_and(|state| state.key == key)
+        {
+            return;
+        }
+        let sources = sources.clone();
+        let names = d.binding.external.as_ref().map(|e| e.names().to_vec());
+        let (tx, reply) = mpsc::channel();
+        let control = Control::default();
+        let c = control.clone();
+        d.pack_preview = Some(PackRead {
+            key: key.clone(),
+            control,
+            reply,
+            result: None,
+        });
+        self.readers.latest(ReadKind::PackPreview, move || {
+            let read = || {
+                c.check()?;
+                let filter = NameFilter::new(
+                    &actions::pack_patterns(&key.1),
+                    &actions::pack_patterns(&key.2),
+                )?;
+                creation_preview(&sources, names.as_deref(), &key.0, &filter, &c)
+            };
+            let _ = tx.send(read());
+        });
+    }
+    pub(super) fn poll_pack_preview(&mut self) {
+        let Some(state) = self
+            .dialogs
+            .last_mut()
+            .and_then(|d| d.pack_preview.as_mut())
+        else {
+            return;
+        };
+        if state.result.is_some() {
+            return;
+        }
+        state.result = Some(match state.reply.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err(Error::option("task.stale")),
+        });
+        self.dirty = true;
+    }
+}

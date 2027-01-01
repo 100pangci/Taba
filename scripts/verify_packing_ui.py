@@ -316,6 +316,7 @@ def run_tui(exe, out, evidence):
             visible("文件名", "second compression form")
             terminal.key("ctrl-a")
             terminal.paste("cancel-check.zip")
+            click("备份")
             click_tui_field(terminal, "验证归档后删除源文件")
             line = next((row for row in terminal.read().splitlines()
                          if "验证归档后删除源文件" in row), "")
@@ -607,6 +608,7 @@ def run_gui(exe, out, backend, evidence):
         wait_frame(app, lambda value: value["field"] == "name"
                    and value["depth"] == "1", "source-removal compression form", boundary=boundary)
         set_field(app, "name", "cancel-check.zip")
+        app.key("Control_L+Page_Up")
         focus_field(app, "delete_sources")
         app.key("space")
         before_cancel = snapshot(work)

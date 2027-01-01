@@ -47,25 +47,15 @@ impl Scene {
             let title = &titles[i];
             let label = if titles.iter().filter(|t| *t == title).count() > 1 {
                 let path = ui.tab_components(id);
-                let shared = ui
+                let peers = ui
                     .tabs
                     .order
                     .iter()
                     .enumerate()
-                    .filter(|(j, _)| *j != i && titles[*j] == *title)
+                    .filter(|(j, _)| titles[*j] == *title)
                     .map(|(_, &other)| ui.tab_components(other))
-                    .filter(|other| *other != path)
-                    .map(|other| {
-                        path.iter()
-                            .rev()
-                            .zip(other.iter().rev())
-                            .take_while(|(a, b)| a == b)
-                            .count()
-                    })
-                    .max()
-                    .unwrap_or(0);
-                let start = path.len().saturating_sub(shared + 1);
-                history_label(&path[start..].join("/"), width)
+                    .collect::<Vec<_>>();
+                distinct_label(&path, &peers, width)
             } else {
                 history_label(title, width)
             };
@@ -261,6 +251,76 @@ impl Scene {
                 Target::Completion(i),
                 false,
             );
+        }
+    }
+}
+
+fn distinct_label(path: &[String], peers: &[Vec<String>], width: usize) -> String {
+    let shared = peers
+        .iter()
+        .filter(|other| other.as_slice() != path)
+        .map(|other| {
+            path.iter()
+                .rev()
+                .zip(other.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    let suffix = &path[path.len().saturating_sub(shared + 1)..];
+    let full = suffix.join("/");
+    if shared < path.len() && full.width() <= width {
+        return full;
+    }
+    let title = path.last().map(String::as_str).unwrap_or_default();
+    if shared == 0 {
+        return history_label(title, width);
+    }
+    if shared < path.len() {
+        let compact = format!("{}/…/{title}", suffix[0]);
+        if compact.width() <= width {
+            return compact;
+        }
+    }
+    let mut sources = peers.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    sources.sort_unstable();
+    sources.dedup();
+    let marker = format!("#{}", sources.partition_point(|p| *p < path) + 1);
+    if marker.len() + 1 >= width {
+        return history_label(&marker, width);
+    }
+    format!(
+        "{marker} {}",
+        history_label(title, width - marker.len() - 1)
+    )
+}
+
+#[test]
+fn distinguish_sources() {
+    for (left, right, title) in [
+        ("alpha", "beta", "drivers.zip"),
+        ("甲.zip", "乙.zip", "内包.zip"),
+        ("a", "b", "测é.zip"),
+    ] {
+        let peers = [left, right].map(|name| {
+            [name, "shared", "long-folder-name", title]
+                .map(String::from)
+                .to_vec()
+        });
+        for width in [7, 12, 21, 32] {
+            let labels = peers.each_ref().map(|p| distinct_label(p, &peers, width));
+            assert_ne!(labels[0], labels[1]);
+            for (i, label) in labels.iter().enumerate() {
+                assert!(label.width() <= width);
+                if width >= 21 {
+                    assert!(label.contains(&peers[i][0]) && label.ends_with(title));
+                }
+                assert_eq!(
+                    *label,
+                    distinct_label(&peers[i], &[peers[1].clone(), peers[0].clone()], width)
+                );
+            }
         }
     }
 }

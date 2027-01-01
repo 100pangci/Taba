@@ -34,6 +34,10 @@ with tempfile.TemporaryDirectory(prefix='taba-display-',dir='/tmp') as temp, lab
             ('ja','Japanese','light',1.25,'ファイル')]:
         cfg.write_text(json.dumps(dict(language=tag, theme=theme,terminal_theme=theme)))
         t.env['GPUI_X11_SCALE_FACTOR'] = str(scale)
+        if tag == 'en':
+            t.env['TABA_RAR'] = str(t.home / 'missing-rar')
+        else:
+            t.env.pop('TABA_RAR', None)
         t.launch()
         t.win.configure(x=0,y=0,width=int(1000*scale),height=int(660*scale))
         t.d.sync()
@@ -59,6 +63,33 @@ with tempfile.TemporaryDirectory(prefix='taba-display-',dir='/tmp') as temp, lab
               out/(tag+'-settings.png'))
         t.key('Escape')
         t.frame('depth=0','marked=2')
+        width, height = (1280, 800) if tag == 'en' else (900, 600)
+        t.win.configure(width=int(width*scale), height=int(height*scale))
+        t.d.sync()
+        t.frame(f'viewport={width}x{height}', kind='layout')
+        t.key('F2')
+        t.frame('depth=1', 'field=name')
+
+        def packing_frame(label):
+            layout = t.frame('Ok@', 'Close@', kind='layout')
+            x, y, w, h = map(int, re.search(r'modal=([0-9,]+)',layout)[1].split(','))
+            assert 0 <= x < x+w <= width and 0 <= y < y+h <= height
+            assert t.win.get_geometry().x == t.win.get_geometry().y == 0
+            area = f'{int(w*scale)}x{int(h*scale)}+{int(x*scale)}+{int(y*scale)}'
+            t.capture(f'{tag}-{label}-{width}x{height}', area)
+
+        packing_frame('general')
+        if tag == 'en':
+            t.key('Tab', 'Tab', 'Tab')
+            t.frame('field=format')
+            t.key('Right', 'Right', 'Control_L+Page_Down')
+            t.frame('depth=1', 'field=dict')
+            packing_frame('rar-missing')
+        t.key('Escape')
+        t.frame('depth=0', 'marked=2')
+        t.win.configure(width=int(1000*scale),height=int(660*scale))
+        t.d.sync()
+        t.frame('viewport=1000x660', kind='layout')
         if scale == 1:
             # The isolated work directory contains synthetic names only.
             # Record the actual viewport before exporting any full frame.
@@ -93,6 +124,13 @@ with tempfile.TemporaryDirectory(prefix='taba-display-',dir='/tmp') as temp, lab
                 safe='\n'.join(rows)
                 assert str(t.home) not in safe and 'taba-display-' not in safe
                 (out/f'{tag}-{width}x{height}.txt').write_text(safe+'\n')
+            a.key('f2')
+            screen = a.read(.5)
+            assert 'device.' in screen
+            (out/f'{tag}-general-57x15.txt').write_text(
+                re.sub(r'[^\s│]*display-[a-z0-9_-]+/clients', '<fixture>', screen.replace(str(t.home), '<fixture>'))+'\n')
+            a.key('esc')
+            a.wait_for(title)
             a.key('q')
             assert a.process.wait(timeout=8)==0 and termios.tcgetattr(a.fd)==a.initial_termios
         finally:
