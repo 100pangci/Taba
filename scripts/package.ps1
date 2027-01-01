@@ -22,6 +22,7 @@ try {
     'docs/architecture.md'='docs/architecture.md'
     'docs/appearance.md'='docs/appearance.md'
     'docs/integration.md'='docs/integration.md'
+    'docs/preview.md'='docs/preview.md'
     'docs/parity.md'='docs/parity.md'
     'docs/manual.md'='docs/manual.md'
     'docs/linux.md'='docs/linux.md'

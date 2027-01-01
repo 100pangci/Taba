@@ -8,7 +8,7 @@
 
 [CI 工作流](../.github/workflows/ci.yml) 在推送、面向 main 的拉取请求、合并队列及手动触发时运行，默认分支另有每周二 UTC 03:21 的定时检查。使用固定提交的 checkout 核对源码包与 DLL 摘要，不保存凭据。actionlint 在运行前核验 SHA-256。Rust 依赖缓存仅在推送时写入。
 
-Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Windows 和 Linux 完整包及各自的 SHA-256 文件，保留 14 天。CI 不发布 Release，不安装官方 RAR。解包后执行 `scripts/verify_transactions.py`，核对嵌套写回、编辑冲突、只读外层、完整内容与 7z 更新。Linux 打包作业在独立 Xvfb 中用完整包操作合成样本，`gpui-evidence` 提供裁去地址栏、遮盖路径并去除元数据的三张截图，保留 30 天。该作业模拟文档替换保存。真实编辑器、KDE、Dolphin、官方编码器、SSH 与故障注入需另行复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
+Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CLI 回归。推送、定时和手动运行另行构建 Linux 发行包并解包测试，校验和列在运行摘要中。PR 和合并队列跳过 Linux 打包。Windows 原生测试还会构建便携 ZIP。可在分支规则中选择“必需检查”作为汇总状态。在 Actions 运行页的 Artifacts 区域下载 Windows 和 Linux 完整包及各自的 SHA-256 文件，保留 14 天。普通分支和 main 不发布 Release。只有推送匹配 v 前缀的版本标签才进入发布作业。CI 不安装官方 RAR。解包后执行 `scripts/verify_transactions.py`，核对嵌套写回、编辑冲突、只读外层、完整内容与 7z 更新。Linux 打包作业在独立 Xvfb 中用完整包操作合成样本，`gpui-evidence` 提供脱敏的真实窗口截图与终端画面，保留 30 天。该作业模拟文档替换保存。真实编辑器、KDE、Dolphin、官方编码器、SSH 与故障注入需另行复验。Dependabot 在默认分支启用配置后每周检查 Cargo 与 GitHub Actions 依赖，不自动合并。
 
 [安全工作流](../.github/workflows/security.yml) 用 CodeQL 检查 Rust、C/C++、Python 和工作流，只有扫描任务获得安全报告写入权限。PR 还会执行依赖审查，新增高危及以上漏洞时检查失败。
 
@@ -24,7 +24,7 @@ Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CL
 
 # Linux 构建与复验
 
-Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。只输出一个包含 GUI、TUI 和 CLI 的完整包；同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
+Linux 操作见 [linux.md](linux.md)。仓库根目录执行 `scripts/build-linux.sh`，使用 Cargo 锁定版本、C++17、GNU make、tar/xz、Python 3.11+ 和 GPUI 开发依赖。生成包含 GUI、TUI 和 CLI 的完整包，以及 headless 目录下的独立终端包与精简 CLI 包。同名归档已存在时保留旧包，提示新构建目录。`scripts/verify-linux.sh` 依次做格式、检查、Clippy、测试、发行包校验与解包回归；传一个具体包或 ELF 则只跑对应实物。详细日志位于 `target/p2/`。
 
 GPUI 同时启用 Wayland 与 X11，需要链接 libxkbcommon-x11。如果系统只有 `/usr/lib64/libxkbcommon-x11.so.0`，构建脚本在私有目录建立本次链接名。单独执行 Cargo 检查时可将 `LIBRARY_PATH` 指向含该链接的目录。完整包包含 `taba` 与 `engine/7z.so`，请保留相对路径。
 
@@ -343,7 +343,7 @@ taba edit save ID --output new-file.txt
 taba edit discard ID --sha256 HASH
 ```
 
-ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换刚完成、旧件已改名两个时间点分别中断合成任务。加 --concurrent 75 可对 ZIP 和非固实 7z 各执行 75 轮四进程同步写回，需系统 7z。每轮仅允许一份副本提交，独立读回后另存并核对其余三份。
+ID 和 HASH 分别使用当前副本标识和最近一次检查返回的 SHA-256。checkout 不启动程序，返回私有文件路径，仅供本人使用。请勿把这些命令的原始输出放入公开日志。只读外层可另存文件。自动打开限识别出的普通文档、受支持的处理器及安全权限，其他类型可提取或尝试 F4。复验命令为 `python3 -I scripts/verify_edits.py target/release/taba`，只在合成目录内用真实 Vim 测试，禁用个人启动文件与历史。使用 strace 时加 --faults，在外包交换前、交换刚完成、旧件已改名三个时间点分别中断合成任务。交换前要求原件的内容和 inode 均未变，重启两次后可以安全重试。交换后保留原件备份，旧副本只能另存，不能凭过期记录再提交。加 --concurrent 75 可对 ZIP 和非固实 7z 各执行 75 轮四进程同步写回，需系统 7z。每轮仅允许一份副本提交，独立读回后另存并核对其余三份。
 
 若进程在外包交换后中断，新件可能已在正式路径，旧件可能位于同级私有暂存区内的 updated-0.zip、updated-0.7z 或 restore.archive。先确认任务已停止，复制并测试各版本，检查实际内容与摘要。不要凭文件名判断新旧。Ctrl+E 或 edit list、edit check 可找回仍在的编辑记录，先用 edit save 导出最后的编辑内容。若记录未更新，原来的确认无法再次授权覆盖已变化的包。
 
@@ -409,7 +409,7 @@ bash scripts/isolated-kde.sh python -I scripts/verify_gpui_soak.py "$exe" "$lab/
 - `clipboard-ack` 每轮用 50 个独立请求窗口逐块延迟确认，检查所有权及完整字节。另在独立测试用户的新管道为 8192 字节且扩容返回 EPERM 时，运行 `clipboard-constrained` 验证发布前拒绝和空目标目录。拒绝不计入正常传输成功数。
 - `verify_gpui_soak.py` 循环进入 128 项 ZIP、预览编码、打开菜单、返回列表和切换主题与语言。时长含输入间隔和渲染等待，不能当作单帧耗时。每轮记录进程 RSS、内存高水位、线程、文件描述符、子进程、CPU 时间和临时目录字节。结束时要求正常退出且临时目录为空。
 
-交互矩阵通过后仍须核对共享命令。原 96 格和 18 项专项保留独立的 43 项命令表。新增的 18 项标签、导航与文件管理命令另行验收。资源检查会对照两组固定标识、实际注册项和对照表，不能通过减少旧表条目或把菜单可见当成操作成功来补数。第 3 格只在文件夹地址包含大小写完全匹配的 `Drivers\x64` 且返回画面显示样本压缩包的实际大小时，才给 Enter 和 Up 记分。GUI 识别区域排除随机的临时目录前缀。用 `python -I scripts/test_matrix26.py 完整包证据目录` 检查识别和反例，`TABA_DIST_DIR` 指向同一份下载包目录。把文件夹截图替换为主页时，两条命令都必须保持未测试。
+交互矩阵通过后仍须核对共享命令。原 96 格和 18 项专项保留独立的 43 项命令表。新增的 18 项标签、导航与文件管理命令另行验收。资源检查会对照两组固定标识、实际注册项和对照表，不能通过减少旧表条目或把菜单可见当成操作成功来补数。第 3 格只在文件夹地址包含大小写完全匹配的 `Drivers\x64` 且返回画面显示样本压缩包的实际大小时，才给 Enter 和 Up 记分。GUI 分别用键盘和鼠标展开地址栏，只匹配包内路径，随后取消地址编辑。双确认粘贴在写入前后分别独立读取外包。60×16 终端须可操作，44×11 必须显示放大提示，恢复后继续核对选区。用 `python -I scripts/test_matrix26.py 完整包证据目录` 检查识别和反例，`TABA_DIST_DIR` 指向同一份下载包目录。把文件夹截图替换为主页时，两条命令都必须保持未测试。
 
 Linux 文件回收测试在独立进程内验证最后一个句柄关闭后的行为，避免并行测试在 fork 与 exec 之间暂时持有同一把锁。损坏清单用例还会复制锁句柄，核对持锁时跳过且文件保留，释放后明确拒绝回收。可运行 `cargo test --locked -p taba-core --lib`。
 
@@ -547,3 +547,29 @@ python3 -I scripts/verify_packing_ui.py "$exe" "$out" wayland
 ### 复验任务中心
 
 Linux 运行 `python3 -I scripts/verify_task_center.py "$exe"` 和 `python3 -I scripts/verify_task_progress.py "$exe"`。进度测试在临时目录创建 36,000 个空文件和 192 MiB 数据，分别观察准备阶段未知总量和写入阶段的读写量，再用 Python 解包核对文件数及摘要。用 pyte 运行 `python3 -I scripts/verify_task_ui.py "$exe" "$out" tui`，完整包另以 x11 或 wayland 进入隔离的 KDE 桌面复验。每次使用新的输出目录。Windows 用 `python -I scripts/verify_worker_windows.py "$exe"` 在独立本地应用数据目录测试。执行 `cargo test --locked -p taba-core --lib queue::` 用注入时钟与模拟后端验证完成动作。Linux 另可[在私有总线上复验通知](linux.md#复验后台任务)。不要在开发电脑执行电源命令。
+
+### Linux 大列表和稳定性复验
+
+使用隔离的测试账号或私有显示会话。把完整包的绝对路径设为 `EXE`，私有空目录设为 `OUT`。使用项目虚拟环境中已安装的 python-xlib。样本仅包含合成文本。百万项样本需要充足的内存与磁盘空间，逐个生成、顺序运行。
+
+```sh
+.venv/bin/python -I - "$OUT" <<'PY'
+from pathlib import Path
+import runpy, sys
+f = runpy.run_path('scripts/fixtures.py')
+for n in (100000, 1000000):
+    f['make_zip'](Path(sys.argv[1]) / f'docs-{n}.zip', f['large_files'](n))
+PY
+for n in 100000 1000000; do
+    bash scripts/isolated-kde.sh "$PWD/.venv/bin/python" -I scripts/measure_archive_ui.py "$EXE" "$OUT/docs-$n.zip" "$n" "$OUT/frames"
+done
+bash scripts/isolated-kde.sh "$PWD/.venv/bin/python" -I scripts/verify_gpui_soak.py "$EXE" "$OUT/soak" x11 3600
+```
+
+大列表脚本在已有窗口里从最后一个按键发出开始计时，分别等到包内行数匹配、End 抵达末行、按名称倒序后原成员移到目录之后、搜索 `099998` 只剩一行。每 4 毫秒轮询一次布局，报告包含调度和探针延迟。程序冷启动和屏幕实际呈现时间需要另测。比较两份程序时请核对样本 SHA-256，固定机器、缩放、CPU 范围与后台负载。报告轮数、中位数、P95 和最大值，小样本的 P95 可能就是最大值。
+
+桌面长测每轮进出真实 ZIP，穿插 F4 阅读、名称编码预览、菜单、语言和主题切换。输出的 cycle 包含输入间隔，不能当作单帧停顿。退出后核对原件、进程及私有读取目录。日志与画面放在仓库外。
+
+独立终端包可用 `.venv/bin/python -I scripts/verify_terminal_soak.py "$EXE" "$OUT/terminal" 3600`。输出目录必须为空。脚本使用私有 PTY，每秒采样，验证切换期间的预览正文、标题和偏好，退出后检查终端模式、进程、临时内容和原件。先传 `--self-test` 可单独验证测量工具。SSH、任务重连和磁盘故障需另测。
+
+跨包粘贴验收分开检查两条路径。复制包内成员到另一归档时，检查剪贴板发布、原始选择解析、两次确认之间的源文件以及写回后的成员哈希。Dolphin 互操作另检系统剪贴板双向传输。修复测试把运行时锁目录与交付目录分开，交付目录中出现任何额外文件仍算失败。

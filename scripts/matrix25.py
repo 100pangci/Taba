@@ -63,13 +63,13 @@ def mixed_evidence(package,gui,elf,digest,root):
 
 def settings_request(screen,gui):
     # 从提取和建包两张实际表单读取字段，各列都按同一份夹具核对。
-    fields=[('read-target','160x24+166+265','输出record.txt'),
+    fields=[('read-target','160x24+166+237','输出record.txt'),
             ('read-target','140x24+280+322','当前目录全部'),
             ('read-target','120x24+280+354','逐项询问'),
-            ('after-error','180x24+167+133','1个来源verify'),
-            ('after-error','140x24+280+252','verify.rar'),
-            ('after-error','140x24+280+314','RAR'),
-            ('after-error','140x24+280+346','标准')]
+            ('after-error','180x24+167+75','1个来源verify'),
+            ('after-error','140x24+280+215','verify.rar'),
+            ('after-error','140x24+280+277','RAR'),
+            ('after-error','140x24+280+308','标准')]
     for stage,crop,expected in fields:
         path=screen(stage)
         if not path.is_file() or path.is_symlink():return False
@@ -336,7 +336,7 @@ for package in [kind]:
                             path=p.parent/f'{mode}-{stage}.png'
                             pixels=subprocess.check_output(['magick',path,'-crop',crop,'+repage','-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%','png:-'],timeout=8)
                             return ''.join(subprocess.check_output(['tesseract','stdin','stdout','-l','chi_sim+eng','--psm','7'],input=pixels,timeout=10).decode().split())
-                        entered=r'Drivers\x64' in visible('folder','285x22+300+104')
+                        entered=r'Drivers\x64' in visible('folder','605x22+118+104')
                         returned=visible('return','100x22+583+207')==str((repo/'crates/taba-core/tests/data/打印机驱动.zip').stat().st_size)+'B'
                     else:
                         stage='marked' if mode=='mouse' else 'folder'

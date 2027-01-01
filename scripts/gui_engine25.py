@@ -362,8 +362,24 @@ with workspace(exe, 'taba-x-') as tmp:
         def click_control(identifier, group='buttons'):
             x, y, width, height = control_box(identifier, group)
             click(x+width//2, y+height//2)
+        def input_box(name):
+            control_box('Field('+name+')', 'targets')
+            boxes = [v.split('@')[1] for v in current_layout().split('targets=')[1].split('|')
+                     if v.startswith('Field('+name+')@')]
+            return tuple(map(int,boxes[-1].split(',')))
+        def field_click(name, clear=False):
+            x,y,w,h=input_box(name)
+            click(x+w+24 if clear else x+w//2,y+h//2)
+        def pick(name,index,stage=None):
+            x,y,w,h=input_box(name)
+            click(x+w-12,y+h//2)
+            if stage:capture(stage)
+            click(x+30,y+h+(h+2)*index+h//2)
+        def accept():
+            if mouse:click_control('Ok')
+            else:focus_field('-');key('Return')
         def focus_field(name):
-            for _ in range(24):
+            for _ in range(48):
                 frame = [line for line in trace.read_text(errors='replace').splitlines()
                          if line.startswith('TABA_UI frame ')][-1]
                 if f'field={name} ' in frame:
@@ -412,6 +428,11 @@ with workspace(exe, 'taba-x-') as tmp:
         def settings(label):
             if mouse:click(200,15);click(220,40)
             else:key('F9','Right','Right','Right','Return')
+            if not scenario:
+                wait_frame('field=format')
+                for _ in range(2):
+                    if mouse:click(820,100)
+                    else:key('Next')
             capture(label)
         def write_path(value):
             global text
@@ -489,21 +510,21 @@ with workspace(exe, 'taba-x-') as tmp:
                 wait_frame('depth=2');capture(stage+'-conflict')
                 if stage=='replace':replace_conflict()
                 if stage in ('rename','overwrite'):
-                    if mouse:click(182,374)
+                    if mouse:field_click('all')
                     else:
                         shift=d.keysym_to_keycode(XK.string_to_keysym('Shift_L'))
                         xtest.fake_input(d,X.KeyPress,shift);key('Tab');xtest.fake_input(d,X.KeyRelease,shift);d.sync();keys+=1;key('space','Tab')
                     capture(stage+'-all')
                 boundary=trace.stat().st_size
-                if mouse:click({'cancel':500,'rename':690}.get(stage,794),439)
+                if mouse:click_control({'cancel':'Close','rename':'Rename'}.get(stage,'Overwrite'))
                 else:key(*['Tab']*{'cancel':0,'rename':2}.get(stage,3),'Return')
                 wait_frame('depth=1','busy=false','field=-',after=boundary);capture(stage+'-result')
-                top={'cancel':244,'overwrite':221,'rename':198,'replace':232}[stage]
+                top=int(current_layout().split(' modal=')[1].split(',')[1])
                 require_text(stage+'-result',f'180x30+158+{top}',['解压到',{'cancel':'已取消','replace':'失败'}.get(stage,'完成')],['-resize','300%','-colorspace','gray','-negate','-contrast-stretch','1%x1%'])
                 copies=verify_conflict(stage)
                 if stage=='rename':saved=copies
                 if stage=='overwrite' and copies!=saved:raise RuntimeError('已有副本被修改')
-                if mouse:click(793,{'rename':435,'overwrite':411}.get(stage,400))
+                if mouse:click_control('Ok')
                 else:key('Escape')
                 wait_frame('depth=0','loading=false')
             checks=['cancel_preserved','replacement_rejected','rename_pair','overwrite_pair']
@@ -636,7 +657,7 @@ with workspace(exe, 'taba-x-') as tmp:
             if mouse:click(19,194);click(42,53)
             else:key('space','F2')
             wait_frame('field=name');capture('empty')
-            if mouse:click(791,525)
+            if mouse:click_control('SavePreset')
             else:
                 shift=d.keysym_to_keycode(XK.string_to_keysym('Shift_L'))
                 xtest.fake_input(d,X.KeyPress,shift);key('Tab');xtest.fake_input(d,X.KeyRelease,shift);d.sync();keys+=1;key('Return')
@@ -647,18 +668,17 @@ with workspace(exe, 'taba-x-') as tmp:
             else:key('Return')
             wait_frame('depth=1');capture('saved')
             if [v['name'] for v in presets()]!=['sample'] or b'pick.txt' in cfg.read_bytes():raise RuntimeError('保存预设不符')
-            if mouse:click(651,523);click(25,15);click(75,240)
+            if mouse:click_control('Close');click(25,15);click(75,240)
             else:key('Escape','F9',*['Down']*8,'Return')
             assert app.wait(timeout=5)==0
             launch(work,'restart-');capture('restart');settings('settings')
-            if mouse:click(817,293);click(340,344)
+            if mouse:pick('preset',1)
             else:key('Tab','Tab','Tab','Right')
             capture('selected')
-            if mouse:click(183,353)
+            if mouse:field_click('delete_preset')
             else:key('Tab','Tab','space')
             capture('remove')
-            if mouse:click(700,608)
-            else:key('Tab','Return')
+            accept()
             wait_frame('depth=0');capture('deleted')
             if presets() or (work/'pick.zip').exists():raise RuntimeError('删除预设或取消建包失败')
             if mouse:click(257,15);click(275,40)
@@ -692,7 +712,7 @@ with workspace(exe, 'taba-x-') as tmp:
                     time.sleep(.05)
                 raise RuntimeError('未发现隔离显示中的选择器')
             for cancel in (True,False):
-                if mouse:click(806,269)
+                if mouse:field_click('browse')
                 else:key('Tab','Tab','Return') if cancel else key('Return')
                 picker=native(main);capture('picker-'+str(cancel))
                 if cancel:
@@ -745,11 +765,11 @@ with workspace(exe, 'taba-x-') as tmp:
                 capture('still-open');raise RuntimeError('目录选择尚未完成')
             activate(main);wait_frame('active=true');capture('destination')
             boundary=trace.stat().st_size
-            if mouse:click(568,523)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('busy=false','field=-',after=boundary);capture('published')
             with zipfile.ZipFile(work/'chosen/pick.zip') as z:assert z.namelist()==['pick.txt'] and z.read('pick.txt')==b'picker'
-            if mouse:click(793,404)
+            if mouse:click_control('Ok')
             else:key('Escape')
             wait_frame('depth=0','loading=false');capture('output')
             if (work/'pick.zip').exists() or (work/'pick.txt').read_bytes()!=b'picker':raise RuntimeError('原件或输出位置不符')
@@ -768,7 +788,7 @@ with workspace(exe, 'taba-x-') as tmp:
                 require_text(stage,'105x22+64+183',['pick.zip'],['-resize','300%'],'eng')
             require_text('refresh','115x22+64+207',['refresh.txt'],['-resize','300%'],'eng')
             for stage in ('draft','cancelled'):
-                require_text(stage,'138x22+282+229',['pick.zip'],['-resize','300%'],'eng')
+                require_text(stage,'138x22+282+195',['pick.zip'],['-resize','300%'],'eng')
             checks=['refresh','picker_cancel','created_directory','picker_history']
         elif scenario=='151':
             if mouse:click(19,218);click(115,48)
@@ -819,17 +839,17 @@ with workspace(exe, 'taba-x-') as tmp:
             else:key('space','F2')
             wait_frame('depth=1','field=name');capture('existing')
             boundary=trace.stat().st_size
-            if mouse:click(568,523)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('depth=1','busy=false',after=boundary);capture('rejected')
-            require_text('rejected','550x25+168+484',['已存在'],['-resize','220%','-colorspace','gray','-contrast-stretch','1%x1%'],'chi_sim+eng','6')
+            require_text('rejected','550x25+168+542',['已存在'],['-resize','220%','-colorspace','gray','-contrast-stretch','1%x1%'],'chi_sim+eng','6')
             if (work/'data.zip').read_bytes()!=old:raise RuntimeError('原件被覆盖')
-            if mouse:click(807,240);click(355,240)
+            if mouse:field_click('name',clear=True);field_click('name')
             else:
                 ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))
                 xtest.fake_input(d,X.KeyPress,ctrl);key('a');xtest.fake_input(d,X.KeyRelease,ctrl);d.sync()
             wait_frame('field=name');write_path('copy.zip');capture('rename');boundary=trace.stat().st_size
-            if mouse:click(568,523)
+            if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('depth=1','busy=false','field=-',after=boundary);capture('renamed')
             if (work/'data.zip').read_bytes()!=old:raise RuntimeError('更名后原件改变')
@@ -839,25 +859,23 @@ with workspace(exe, 'taba-x-') as tmp:
             else:key('Escape')
             checks=['duplicate_rejected','rename_after_conflict']
         elif scenario=='53':
-            if mouse:click(19,194);click(42,53);click(814,303);click(318,351);click(525,395)
-            else:key('space','F2','Tab','Tab','Tab','Right','Tab','Tab','Return')
+            if mouse:click(19,194);click(42,53);pick('format',1);field_click('advanced')
+            else:key('space','F2','Tab','Tab','Tab','Right');focus_field('advanced');key('Return')
             wait_frame('depth=2','field=dict');capture('advanced')
             if mouse:
-                click(814,178);capture('dict-list');click(353,257)
-                click(814,209);capture('split-list');click(356,257)
-                click(367,301);wait_frame('field=pass');write_path(secret)
-                click(367,333);wait_frame('field=again');write_path(secret)
-                click(181,396)
+                pick('dict',2,'dict-list')
+                pick('split',1,'split-list')
+                field_click('pass');wait_frame('field=pass');write_path(secret)
+                field_click('again');wait_frame('field=again');write_path(secret)
+                field_click('headers')
             else:
                 key('Right','Right','Tab','Right','Tab','Tab','Tab');wait_frame('field=pass');write_path(secret)
                 key('Tab');wait_frame('field=again');write_path(secret)
                 key('Tab','Tab','space','Tab','Tab')
-            if mouse:click(703,585)
-            else:key('Return')
+            accept()
             wait_frame('depth=1');capture('configured');boundary=trace.stat().st_size
             form_pixel=window.get_image(200,120,1,1,X.ZPixmap,0xffffffff).data
-            if mouse:click(568,523)
-            else:key('Return')
+            accept()
             wait_frame('depth=1','busy=false','field=-',after=boundary);wait_result_window();capture('created')
             parts=sorted(work.glob('data.7z.*'))
             if len(parts)!=2 or parts[0].stat().st_size!=10*1024*1024:raise RuntimeError('分卷大小不符')
@@ -924,7 +942,7 @@ with workspace(exe, 'taba-x-') as tmp:
                 dest=root/('verify-'+kind);dest.mkdir()
                 sp.run(['7z','x','-t'+kind,'--',archive],cwd=dest,check=True,capture_output=True,timeout=15)
                 assert {str(f.relative_to(dest)):f.read_bytes() for f in dest.rglob('*') if f.is_file()}=={'keep.txt':b'keep'}
-                if mouse:click(793,404)
+                if mouse:click_control('Ok')
                 else:key('Escape')
                 wait_frame('depth=0','loading=false');capture(kind+'-kept')
                 checks.append(kind+'_delete_both')
@@ -939,7 +957,7 @@ with workspace(exe, 'taba-x-') as tmp:
                 if mouse:click(701,403)
                 else:key('Return')
                 wait_frame('depth=1','busy=false',after=boundary);capture('result')
-                if mouse:click(793,404)
+                if mouse:click_control('Ok')
                 else:key('Escape')
                 checks=['foreground_test']
             else:
@@ -1026,7 +1044,7 @@ with workspace(exe, 'taba-x-') as tmp:
                     if observed['filtered-194']!='needle.txt' or files[0].name!='needle.txt':raise RuntimeError('过滤结果不符')
                     checks=['large_open','single_extract','marked_one','timing','memory','sort_and_scroll','recursive_find','preview_and_locate','current_filter','locate_single_extract']
                 else:checks=['skip_preserved']
-                if mouse:click(793,399)
+                if mouse:click_control('Ok')
                 else:key('Escape')
         elif scenario in ('14','15'):
             if mouse:click(195,50)
@@ -1129,7 +1147,7 @@ with workspace(exe, 'taba-x-') as tmp:
             files=list(work.rglob('sample.bin'))
             if len(files)!=1 or files[0].read_bytes()!=(root/'sample.bin').read_bytes():raise RuntimeError('中间卷解压内容不符')
             checks=['middle_open','whole_extract']
-            if mouse:click(793,399)
+            if mouse:click_control('Ok')
             else:key('Escape')
             needle,=work.rglob('needle.txt')
             if needle.read_bytes()!=b'volume selection':raise RuntimeError('整包缺少第二项')
@@ -1141,7 +1159,7 @@ with workspace(exe, 'taba-x-') as tmp:
             if mouse:click(701,403)
             else:key('Return')
             wait_frame('depth=1','busy=false',after=boundary);capture('tested')
-            if mouse:click(793,404)
+            if mouse:click_control('Ok')
             else:key('Escape')
             wait_frame('depth=0')
             if mouse:click(423,50)
@@ -1158,7 +1176,7 @@ with workspace(exe, 'taba-x-') as tmp:
             if mouse:click_control('Ok')
             else:key('Return')
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('partial')
-            if mouse:click(793,399)
+            if mouse:click_control('Ok')
             else:key('Escape')
             require_text('tested','121x22+168+281',['完整性测试通过'],['-resize','300%'])
             selected,=work.rglob('needle.txt')
@@ -1195,11 +1213,11 @@ with workspace(exe, 'taba-x-') as tmp:
             wait_frame('depth=0','loading=false',after=boundary);capture('filtered')
             command(2,8);wait_frame('depth=0','loading=false');capture('unfiltered')
             command(4,1);wait_frame('depth=1');capture('about')
-            if mouse:click(793,480)
+            if mouse:click_control('Ok')
             else:key('Escape')
             for label,y,token in [('opened',183,'needle.txt'),('back',207,'outside.txt'),('next',183,'needle.txt'),('filtered',183,'needle.txt'),('unfiltered',207,'other.txt')]:
                 require_text(label,f'145x22+64+{y}',[token],['-resize','300%','-contrast-stretch','1%x1%'],'eng')
-            require_text('about','180x45+166+183',['Linux'],['-resize','300%','-contrast-stretch','1%x1%'],'eng','6')
+            require_text('about','180x45+166+154',['Linux'],['-resize','300%','-contrast-stretch','1%x1%'],'eng','6')
             def sample_background():
                 return window.get_image(502,410,1,1,X.ZPixmap,0xffffffff).data[:3].hex()
             wait_frame('depth=0','dark=false','language=Chinese')
@@ -1350,7 +1368,10 @@ with workspace(exe, 'taba-x-') as tmp:
             previous=(out/f'{mode}-recursive.png').read_bytes()
             for i in range(choice):
                 if mouse:click(818,391);capture('dropdown'+str(i));click(370,[453,484,515,422][i])
-                else:key('Right')
+                else:
+                    key('Right')
+                    if i==3:
+                        wait_frame('layout=Some(4)','loading=false');capture('smart');key('Right')
                 wait_frame(f'layout=Some({(i+1)%4})','loading=false');capture('layout'+str(i))
                 current=(out/f'{mode}-layout{i}.png').read_bytes()
                 assert current!=previous, '布局操作后画面未变化'
@@ -1500,10 +1521,16 @@ with workspace(exe, 'taba-x-') as tmp:
                     boundary=trace.stat().st_size
                     click(110,y,2)
                     wait_frame('loading=false','depth=0',after=boundary)
-                capture('folder');click(19,194);click(19,218);click(115,48);capture('extract')
+                click(787,115);wait_frame('focus=Address');capture('folder')
+                click(905,115);wait_frame('focus=List')
+                click(19,194);click(19,218);click(115,48);capture('extract')
                 boundary=trace.stat().st_size;click_control('Ok')
             else:
-                key('Return','Return','Down','Return');capture('folder')
+                key('Return','Return','Down','Return')
+                ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))
+                xtest.fake_input(d,X.KeyPress,ctrl);key('l');xtest.fake_input(d,X.KeyRelease,ctrl);d.sync();keys+=1
+                wait_frame('focus=Address');capture('folder')
+                key('Escape');wait_frame('focus=List')
                 key('space','Down','space','F6');capture('extract');boundary=trace.stat().st_size;key('Return')
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('result')
             if mouse:
@@ -1517,27 +1544,28 @@ with workspace(exe, 'taba-x-') as tmp:
             assert not any(p.is_dir() and p.name.lower()=='arm64' for p in work.rglob('*'))
             checks=dict(extract_selected=True,content_match=True,return_to_archive=True)
         elif scenario in ('77','78'):
-            if mouse:click(19,194);click(42,53);click(814,303);click(318,382);click(520,418)
-            else:key('space','F2','Tab','Tab','Tab','Right','Right','Tab','Tab','Return')
-            wait_frame('depth=2','field=split');capture('advanced')
+            if mouse:click(19,194);click(42,53);pick('format',2);field_click('advanced')
+            else:key('space','F2','Tab','Tab','Tab','Right','Right');focus_field('advanced');key('Return')
+            wait_frame('depth=2','field=dict');capture('advanced')
             if mouse:
-                if scenario=='78':click(818,232);capture('split-list');click(355,281)
-                click(367,326);wait_frame('field=pass');write_path(secret)
-                click(367,357);wait_frame('field=again');write_path(secret)
-                if scenario=='78':click(181,419)
+                if scenario=='78':pick('split',1,'split-list')
+                field_click('pass');wait_frame('field=pass');write_path(secret)
+                field_click('again');wait_frame('field=again');write_path(secret)
+                if scenario=='78':field_click('headers')
             else:
+                focus_field('split')
                 if scenario=='78':key('Right')
                 key('Tab','Tab','Tab');wait_frame('field=pass');write_path(secret)
                 key('Tab');wait_frame('field=again');write_path(secret)
                 key('Tab','Tab')
                 if scenario=='78':key('space')
-                key(*['Tab']*6)
+
             capture('options')
-            if mouse:click(703,608)
-            else:key('Return')
+            accept()
+
             wait_frame('depth=1');capture('configured');boundary=trace.stat().st_size
-            if mouse:click(568,548)
-            else:key('Return')
+            accept()
+
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('result')
             verify=runpy.run_path(str(Path(__file__).with_name('rar_readback26.py')))['verify']
             parts=verify(work,root/'readback',payload,secret,scenario=='78')
@@ -1567,25 +1595,25 @@ with workspace(exe, 'taba-x-') as tmp:
             index=['zip','7z','rar'].index(fmt)
             if mouse:
                 click(19,194);click(19,218);click(42,53)
-                if index:click(814,303);capture('choices');click(318,320+31*index)
-            else:key('space','Down','space','F2','Tab','Tab','Tab',*['Right']*index,*['Tab']*(5 if level is None and not advanced_rar else 0))
+                if index:pick('format',index,'choices')
+            else:key('space','Down','space','F2','Tab','Tab','Tab',*['Right']*index)
             if advanced_rar:
-                if mouse:click(520,418)
-                else:key('Tab','Tab','Return')
-                wait_frame('depth=2','field=split');capture('advanced')
-                if mouse:click(181,449);click(340,480);wait_frame('field=recovery');write_path('3')
-                else:key(*['Tab']*7,'space','Tab');wait_frame('field=recovery');write_path('3')
+                if mouse:field_click('advanced')
+                else:focus_field('advanced');key('Return')
+                wait_frame('depth=2','field=dict');capture('advanced')
+                if mouse:field_click('solid');field_click('recovery');wait_frame('field=recovery');write_path('3')
+                else:focus_field('solid');key('space','Tab');wait_frame('field=recovery');write_path('3')
                 capture('options')
-                if mouse:click(703,608)
-                else:key(*['Tab']*4,'Return')
+                accept()
+
                 wait_frame('depth=1')
             if level is not None:
-                if mouse:click(818,354);capture('levels');click(325,385+31*level)
-                else:key('Tab',*['Left']*3,*['Right']*level,*['Tab']*4)
+                if mouse:pick('level',level,'levels')
+                else:focus_field('level');key(*['Left']*3,*['Right']*level)
             wait_frame('depth=1');capture('format')
             boundary=trace.stat().st_size
-            if mouse:click(568,548 if fmt=='rar' else 523)
-            else:key('Return')
+            accept()
+
             deadline=time.monotonic()+5
             while not list(work.glob('*.'+fmt)) and time.monotonic()<deadline:time.sleep(.05)
             wait_frame('busy=false','depth=1','field=-',after=boundary);capture('result')
@@ -1633,7 +1661,7 @@ with workspace(exe, 'taba-x-') as tmp:
                 if mouse:click(701,403)
                 else:key('Return')
                 wait_frame('depth=1','busy=false',after=boundary);capture('tested')
-                if mouse:click(793,404)
+                if mouse:click_control('Ok')
                 else:key('Escape')
                 require_text('tested','121x22+168+281',['完整性测试通过'],['-resize','300%'])
                 require_text('info','400x128+169+251',['Store' if fmt=='zip' else 'LZMA2'],['-channel','R','-separate','-resize','300%','-contrast-stretch','2%x2%'],'chi_sim+eng','6')
@@ -1645,10 +1673,10 @@ with workspace(exe, 'taba-x-') as tmp:
             cfg=root/'cfg/taba/settings.json'
             for label,value in [('explicit',path),('missing','/usr/bin/notrar'),('reset','')]:
                 if mouse:
-                    if label!='explicit':click(805,449)
-                    click(390,449)
+                    if label!='explicit':field_click('rar',clear=True)
+                    field_click('rar')
                 else:
-                    key(*['Tab']*8)
+                    focus_field('rar')
                     if label!='explicit':
                         for name in ('Control_L','a'):
                             xtest.fake_input(d,X.KeyPress,d.keysym_to_keycode(XK.string_to_keysym(name)))
@@ -1656,13 +1684,13 @@ with workspace(exe, 'taba-x-') as tmp:
                             xtest.fake_input(d,X.KeyRelease,d.keysym_to_keycode(XK.string_to_keysym(name)))
                         keys+=2;d.sync();time.sleep(.1);key('BackSpace')
                 wait_frame('depth=1','field=rar','type=edit');write_path(value);capture(label+'-edit')
-                if mouse:click(700,608)
+                if mouse:click_control('Ok')
                 else:key('Return')
                 wait_frame('depth=0');capture(label+'-saved')
                 assert cfg.exists() and (json.loads(cfg.read_bytes()).get('rar_engine') or '')==value,label
                 settings(label)
                 if label=='missing':
-                    if mouse:click(792,608)
+                    if mouse:click_control('Close')
                     else:key('Escape')
                     wait_frame('depth=0')
                     if mouse:click(110,194,2)
@@ -1675,38 +1703,38 @@ with workspace(exe, 'taba-x-') as tmp:
                     else:key('Return')
                     wait_frame('busy=false','depth=1','field=-',after=boundary);capture('read-result')
                     if (work/'source/record.txt').read_bytes()!=b'RAR read check':raise RuntimeError('缺引擎时读取失败')
-                    if mouse:click(793,399);click(85,115)
+                    if mouse:click_control('Ok');click(85,115)
                     else:key('Escape','BackSpace')
                     wait_frame('depth=0','loading=false');capture('back')
-                    if mouse:click(19,218);click(19,242);click(42,53);click(814,303);click(318,382)
+                    if mouse:click(19,218);click(19,242);click(42,53);pick('format',2)
                     else:key('End','space','F2','Tab','Tab','Tab','Right','Right')
                     wait_frame('depth=1','field=format');capture('retained')
-                    require_text('retained','125x23+167+201',['RAR引擎不可用'],['-resize','300%'])
-                    require_text('retained','590x88+166+134',['1个来源verify','RAR'],['-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%'],'chi_sim+eng','6')
-                    if mouse:click(570,548)
-                    else:key('Tab','Tab','Tab','Tab','Tab','Return')
+                    require_text('retained','125x23+167+144',['RAR引擎不可用'],['-resize','300%'])
+                    require_text('retained','590x88+166+75',['1个来源verify','RAR'],['-channel','R','-separate','-resize','300%','-contrast-stretch','1%x1%'],'chi_sim+eng','6')
+                    accept()
+
                     wait_frame('depth=1','busy=false');capture('refused')
-                    if mouse:click(787,508)
+                    if mouse:click_control('Explain')
                     else:key('F1')
                     wait_frame('depth=2');capture('error-details')
                     if mouse:click(794,400)
                     else:key('Escape')
                     wait_frame('depth=1');capture('after-error')
                     require_text('error-details','125x23+167+282',['RAR引擎不可用'],['-resize','300%'],'chi_sim+eng')
-                    require_text('refused','110x24+166+505',['RAR引擎不可用'],['-resize','300%'],'chi_sim+eng')
+                    require_text('refused','110x24+166+566',['RAR引擎不可用'],['-resize','300%'],'chi_sim+eng')
                     for page in ['retained','refused','after-error']:
-                        require_text(page,'140x24+280+252',['verify.rar'],['-resize','300%'],'chi_sim+eng')
+                        require_text(page,'140x24+280+214',['verify.rar'],['-resize','300%'],'chi_sim+eng')
                     if (work/'verify.rar').exists() or (work/'verify').read_bytes()!=b'create check':raise RuntimeError('拒绝后文件改变')
-                    if mouse:click(661,548)
+                    if mouse:click_control('Close')
                     else:key('Escape')
                     wait_frame('depth=0');settings('recheck')
-            if mouse:click(792,608)
+            if mouse:click_control('Close')
             else:key('Escape')
         wait_frame('depth=0','loading=false','busy=false');capture('return')
         if not scenario:
             for stage,expected in [('auto',['RAR引擎可用','PATH']),('explicit',['RAR引擎可用','设置']),('missing',['RAR引擎不可用']),('recheck',['RAR引擎不可用']),('reset',['RAR引擎可用','PATH'])]:
                 # 只读引擎状态行，避免上方随机缓存目录被识别为状态的一部分。
-                require_text(stage,'625x24+166+142',expected,['-resize','300%'],'chi_sim+eng','7')
+                require_text(stage,f'625x24+166+{89 if mouse else 67}',expected,['-resize','300%'],'chi_sim+eng','7')
             checks=dict(explicit=True,missing=True,reset=True,automatic=True,rechecked=True,read_disabled=True,form_retained=True)
         if mouse:click(25,15);click(75,240)
         else:key('F9',*['Down']*8,'Return')

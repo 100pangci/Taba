@@ -213,11 +213,12 @@ class Audit(unittest.TestCase):
                 source = SOURCE
             folder = self.root/'full'/name
             shutil.copytree(source/'full'/name, folder)
-            for changed in (False, True):
+            for changed in ((False, True, 'selection') if flow == 301 else (False, True)):
                 if changed:
                     if flow == 301:
                         events = folder/'events.txt'
-                        events.write_text(events.read_text().replace('TABA_UI command CopyFiles',''))
+                        missing = 'TABA_UI files archive-selection resolved' if changed == 'selection' else 'TABA_UI command CopyFiles'
+                        events.write_text((source/'full'/name/'events.txt').read_text().replace(missing, ''))
                     else:
                         proof = folder/'checked.json'
                         data = json.loads(proof.read_text())
@@ -227,8 +228,8 @@ class Audit(unittest.TestCase):
                 report = json.loads((self.root/'matrix.json').read_text())
                 self.assertIs(report['supplement']['full/gui-keys'][str(flow)], not changed)
                 if flow in (301, 302):
-                    name = 'Append' if flow == 301 else 'Salvage'
-                    status = report['command_audit'][name]['full/gui-keys']
+                    command = 'Append' if flow == 301 else 'Salvage'
+                    status = report['command_audit'][command]['full/gui-keys']
                     self.assertEqual(status == '通过', not changed)
 
     def test_phase26_evidence_loss(self):

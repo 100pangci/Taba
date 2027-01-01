@@ -656,7 +656,8 @@ def tui_scenario(route, n):
                             a.click(10, 4)
                             a.read(.25)
                         a.wait_for('打印机驱动.zip')
-                        a.click(30, 4)
+                        a.click_text('样本',min_y=3,max_y=3,last=True)
+                        a.click_text('清空',max_y=3)
                         a.paste('草稿')
                         a.wait_for('草稿')
                         a.click_text('取消', max_y=4)
@@ -714,11 +715,10 @@ def tui_scenario(route, n):
                     else:
                         a.key('tab', 'tab', 'tab', 'right')
                         a.wait_for(output_name)
-                        a.key('tab', 'tab', 'tab', 'tab', 'tab')
                 if mouse:
                     a.click_button('确定')
                 else:
-                    a.key('enter')
+                    a.key_button('确定')
                 a.wait_for('添加 · 完成', timeout=30)
                 a.capture(f'add-{fmt}', '添加 · 完成')
                 if mouse:

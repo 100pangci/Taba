@@ -213,7 +213,17 @@ def desktop(work, out, mode, trace, click, control, key, write, wait, capture):
     wait('depth=1', 'field=-', 'busy=false')
     capture('paste')
     boundary = trace.stat().st_size
-    button('Apply', 'Right', 'Return')
+    button('Confirm', 'Right', 'Return')
+    wait('depth=2', 'busy=false', after=boundary)
+    capture('paste-confirm')
+    verify(work, False)
+    boundary = trace.stat().st_size
+    button('Confirm', 'Right', 'Return')
+    wait('depth=1', 'busy=false', 'loading=false', after=boundary)
+    capture('paste-result')
+    verify(work, True)
+    boundary = trace.stat().st_size
+    button('Ok', 'Escape')
     view(3, boundary)
     capture('pasted')
     commands = trace.read_text(errors='replace').splitlines()
@@ -279,7 +289,12 @@ def audit(folder, gui, mouse, flow, checks):
             sequence = ['OpenArchive', 'OpenWith', 'Edits', 'Append', 'Append', 'CopyFiles', 'PasteFiles']
             if [cmd for cmd in commands if cmd in COMMANDS] != sequence or not view('clipboard-exit'):
                 return False
-            if not all(any(line.startswith('TABA_UI files ' + key + ' ') for line in lines) for key in ('published', 'read')):
+            if not all(map(view, ('paste-confirm', 'paste-result'))):
+                return False
+            if not any(line.startswith('TABA_UI files published ') for line in lines):
+                return False
+            resolved = 'TABA_UI files archive-selection resolved'
+            if lines.count(resolved) != 1 or lines.index(resolved) <= lines.index('TABA_UI command PasteFiles'):
                 return False
         return (all(map(view, stages)) and checks == dict.fromkeys(COMMANDS, True)
                 and record == {'dest': 'outer' if gui else 'disk', 'verified_sha256': [
