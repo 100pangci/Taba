@@ -25,6 +25,7 @@ range_bench.py replay.html replay.js replay.py requirements.txt route1.py
 task_routes.py terminal_edges.py test-replay.cjs test_manual.py verify.ps1
 association.py verify_integration.py verify_integration_windows.py verify_integration_gui.py
 desktop_linux.py isolated-kde.sh verify_explorer.py fixtures/explorer_receiver.rs
+verify_integration_pty.py verify_viewer_pty.py pty_linux.py read_x_selection.py test_private_display.py
 """
 OTHER = """
 .gitattributes .gitignore

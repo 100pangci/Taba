@@ -242,6 +242,7 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_task_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/tasks" xvfb
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_integration_gui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/integration" xvfb
           /usr/bin/python3 -I scripts/verify_tab_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
+          /usr/bin/python3 -I scripts/verify_integration_pty.py "$unpack/taba"
           /usr/bin/python3 -I scripts/verify_packing_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
           for route in keyboard mouse; do
             env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_edit_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" "$route"

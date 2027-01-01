@@ -14,6 +14,8 @@ Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CL
 
 ## 系统集成复验
 
+在 Linux 隔离终端用 `python -I scripts/verify_integration_pty.py "$exe"` 复验真实按键、鼠标、确认前取消、安装和撤销后的 CLI 读回，以及退出后终端属性恢复。需要本文 PTY 与查看器复验使用的 pyte 和 Pillow。
+
 完整包从“选项 → 系统集成”或 `integration` 子命令管理。操作、脚本、升级和卸载见[系统集成](integration.md)。验收只使用全新的用户数据和合成归档。普通用户的默认应用和现有菜单都不应参与测试。
 
 - 在 Linux 安装发行版的 `desktop-file-utils`。运行 `python3 -I scripts/verify_integration.py "$exe"`，复验旧版登记迁移、并发锁、第三方接管、程序移动及中断保护。运行 `python3 -I scripts/verify_integration_gui.py "$exe" "$lab/integration-x11" x11`，再以新目录和 `wayland` 重测。脚本使用本文的隔离 KWin 环境和 Python Xlib，核对面板操作、转发清单、新窗口、五种表单的取消和实际产物。界面截图只保留不含真实路径的面板和确认页。CI 的 Xvfb 只覆盖 X11。

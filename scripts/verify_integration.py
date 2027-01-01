@@ -113,6 +113,15 @@ def main():
         with lock.open("rb") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             op("install", ok=3)
+        # A substituted lock must not redirect writes, even before the first
+        # registration file is created.
+        record = state.read_bytes()
+        lock.unlink()
+        lock.symlink_to(defaults)
+        assert op("install", ok=1)["code"] == "io"
+        assert lock.is_symlink() and state.read_bytes() == record
+        assert not desktop.exists() and not service.exists()
+        lock.unlink()
         op("install")
         raw = state.read_bytes()
         state.write_bytes(raw[:-1])
