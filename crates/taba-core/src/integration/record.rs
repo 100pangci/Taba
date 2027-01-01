@@ -95,6 +95,16 @@ impl Ledger {
     pub fn tracked(&self) -> impl Iterator<Item = &Registration> {
         std::iter::once(&self.owned).chain(&self.pending)
     }
+    pub fn removal_scope(&self) -> Selection {
+        let mut scope = self.owned.selection.clone();
+        if let Some(next) = &self.pending {
+            scope
+                .extensions
+                .extend(next.selection.extensions.iter().cloned());
+            scope.actions.extend(next.selection.actions.iter().copied());
+        }
+        scope
+    }
     pub fn parents(&self) -> BTreeSet<String> {
         self.tracked()
             .flat_map(|r| r.created.iter().cloned())

@@ -23,6 +23,13 @@ pub struct Status {
 }
 
 impl Status {
+    /// Registration choices which may still have live entries. The pending
+    /// target alone is empty during removal. Actual writes require a fresh
+    /// value and ownership check, even after the user reviews this scope.
+    pub fn removal_scope(&self) -> Selection {
+        self.revision.0.removal_scope()
+    }
+
     pub fn partial(&self) -> bool {
         !self.foreign.is_empty() || self.refresh_failed
     }
@@ -30,7 +37,9 @@ impl Status {
         language.text(self.message()).into()
     }
     pub fn message(&self) -> &'static str {
-        if self.interrupted {
+        if self.interrupted && !self.registered {
+            "integration.removing"
+        } else if self.interrupted {
             "integration.interrupted"
         } else if !self.foreign.is_empty() {
             "integration.kept"
@@ -256,6 +265,8 @@ fn execute(
         // A retry may encounter both old and new values. Only carry forward
         // exact previously recorded matches, never a third party's value.
         let mut transaction = Ledger::new(platform, ledger.owned.clone());
+        // A second interruption must not forget choices from the first intent.
+        transaction.owned.selection = ledger.removal_scope();
         transaction.owned.marks = fingerprints(&check.owned);
         transaction.owned.created = parents;
         transaction.pending = Some(after);

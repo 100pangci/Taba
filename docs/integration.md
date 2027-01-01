@@ -36,13 +36,17 @@ Taba 只添加当前用户的候选打开方式，初次启动不登记。要更
 3. 删除程序前运行 `uninstall`。只撤销仍与记录一致的值，只尝试清理自己新建且仍空的目录或键。若有其他程序接管，保留这些条目。不要手动删除整个注册表分支、桌面目录或状态目录。
 4. 查看退出码和 JSON。参数错误为 2，冲突或状态已变化为 3。部分完成为 4，检查 `data.foreign` 及 `refresh_failed`，刷新桌面缓存或重新打开文件管理器。检查失败时不要用其他文件覆盖登记。意外中断后先查看状态，再修复或撤销。
 
-用户状态文件为 Linux 的 `$XDG_STATE_HOME/taba/integration.json`（缺省 `~/.local/state/taba`）或 Windows 的 `%LOCALAPPDATA%\taba\integration.json`。其中包含程序路径、选择和登记摘要，不包含口令或编辑副本。卸载后保留空登记记录和锁以区分旧版迁移，用户设置、队列和编辑副本原样保留。程序不会接管无凭据的同名登记。
+撤销中断时，在面板选择“撤销登记”核对范围，确认后继续。范围合并中断前和原计划的扩展名及菜单，包含可能已经移除的项。程序会再次检查每个值，只移除仍归 Taba 的登记。脚本里的 `status` 保持显示原计划，撤销计划的选择为空，`interrupted` 为真时不能据此判断已经清空。此时不带新选择的 `repair` 会继续撤销。
+
+用户状态文件为 Linux 的 `$XDG_STATE_HOME/taba/integration.json`（缺省 `~/.local/state/taba`）或 Windows 的 `%LOCALAPPDATA%\taba\integration.json`。其中包含程序路径、选择和登记摘要，不包含口令或编辑副本。卸载后保留空登记记录和锁以区分旧版迁移，用户设置、队列和编辑副本原样保留。程序不会接管无凭据的同名登记。写入记录时遇到强制退出，状态目录可能保留带暂存说明的私有 `.taba-…` 子目录。请先核对登记状态及备份，勿将暂存文件当成安装脚本。
 
 ## Linux
 
 在 `$XDG_DATA_HOME`（缺省 `~/.local/share`）登记 `applications/taba.desktop`、`kio/servicemenus/taba.desktop` 和 `nautilus/scripts/Taba/` 下选定的动作。候选由系统的 MIME 类型匹配，共用一个 MIME 的扩展名可能同时显示。桌面应用需要能访问安装目录。安装路径含百分号时还需要可执行的 `/usr/bin/setsid`。使用标准桌面数据库工具刷新缓存。
 
 Dolphin 在“操作 → Taba”提供服务菜单。Nautilus 在“脚本 → Taba”中列出动作。不同版本可能需要重开窗口。适用本地文件，远程 URI 请先复制到本地。Dolphin 使用独立的文件参数。Nautilus 脚本只调用固定程序和动作，文件名来自系统传入的 URI，并与原始本地路径清单逐字节核对。文件名中含换行、空格或百分号时也保留边界。系统可能在启动前因参数或环境过大而拒绝请求，请分批选择。
+
+从源码目录用 `python3 -I scripts/verify_integration_pty.py 程序路径 --interrupt` 可在私有目录复测撤销确认、取消及多次中断恢复。测试需要 pyte、Pillow 和支持系统调用故障注入的 strace。
 
 ## Windows
 

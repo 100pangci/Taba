@@ -1626,8 +1626,9 @@
   "integration.working": "Updating registration. Cancellation waits for a safe stopping point…",
   "integration.cancel": "Cancellation requested. Checking completed changes…",
   "integration.confirm": "{operation} · {extensions} extensions and {menus} menu items selected. Unchecked Taba entries will be removed.",
-  "integration.remove": "Remove Taba’s entries for {extensions} extensions and {menus} menu items. Entries taken over by others will stay.",
+  "integration.remove": "Check {extensions} extensions and {menus} menu items. Only entries still owned by Taba will be removed.",
   "integration.deployment": "Classic actions work without package identity. The modern menu also requires a signed, registered identity package.",
   "integration.file_managers": "Selections apply to both Dolphin service menus and Nautilus scripts.",
-  "integration.adapter": "Restore taba_explorer.dll from this full package before registering Explorer actions."
+  "integration.adapter": "Restore taba_explorer.dll from this full package before registering Explorer actions.",
+  "integration.removing": "Uninstall was interrupted. Select Uninstall to review and continue."
 }

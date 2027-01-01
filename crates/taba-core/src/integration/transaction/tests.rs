@@ -36,8 +36,10 @@ fn interrupted_move_then_repair_or_uninstall_respects_ownership() {
     let exe = std::env::current_exe().unwrap();
     let root = crate::queue::integration_root(true).unwrap();
     let stale = request(Operation::Status).unwrap();
+    assert_eq!(stale.removal_scope(), Selection::default());
     let initial = request(Operation::Install).unwrap();
     assert!(initial.installed);
+    assert_eq!(initial.removal_scope(), initial.selection);
     assert_eq!(
         manage_if(
             Operation::Uninstall,
@@ -80,7 +82,13 @@ fn interrupted_move_then_repair_or_uninstall_respects_ownership() {
     drop(record);
     let service = home.join("data/kio/servicemenus/taba.desktop");
     fs::write(&service, b"taken over").unwrap();
+    let deleting = request(Operation::Status).unwrap();
+    assert_eq!(deleting.message(), "integration.removing");
+    assert_eq!(deleting.selection, Selection::default());
+    assert_eq!(deleting.removal_scope(), initial.selection);
+    assert_eq!(deleting.foreign, ["kio/servicemenus/taba.desktop"]);
     let undo = request(Operation::Repair).unwrap();
+    assert_eq!(undo.removal_scope(), Selection::default());
     assert!(undo.partial() && !undo.installed && !undo.registered && !undo.interrupted);
     assert_eq!(undo.foreign, ["kio/servicemenus/taba.desktop"]);
     assert_eq!(fs::read(&service).unwrap(), b"taken over");

@@ -50,6 +50,7 @@ fn selected(form: &Dialog) -> Selection {
 }
 
 fn editable(info: Status) -> Dialog {
+    let removing = info.interrupted && !info.registered;
     let selection = if !info.registered && !info.interrupted {
         Selection::all()
     } else {
@@ -63,8 +64,11 @@ fn editable(info: Status) -> Dialog {
             Button::Install
         });
     }
-    if info.registered || info.interrupted {
-        buttons.extend([Button::RepairIntegration, Button::Uninstall]);
+    if info.registered {
+        buttons.push(Button::RepairIntegration);
+    }
+    if info.registered || removing {
+        buttons.push(Button::Uninstall);
     }
     buttons.extend([Button::Refresh, Button::Close]);
     let message = info.message();
@@ -80,6 +84,9 @@ fn editable(info: Status) -> Dialog {
     form.message(Message::text(message));
     form.message(summary);
     form.message(Message::text("integration.default"));
+    if removing {
+        return form;
+    }
     form.message(Message::text(if cfg!(windows) {
         "integration.deployment"
     } else {
@@ -264,7 +271,7 @@ impl Ui {
                     _ => return Ok(true),
                 };
                 let selection = if op == Operation::Uninstall {
-                    info.selection.clone()
+                    info.removal_scope()
                 } else {
                     selected(form)
                 };

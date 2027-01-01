@@ -1626,8 +1626,9 @@
   "integration.working": "正在更新登记，取消会等当前操作安全结束…",
   "integration.cancel": "已请求取消，正在核对已写入的更改…",
   "integration.confirm": "{operation} · 选中 {extensions} 个扩展名、{menus} 个菜单项。未选中的 Taba 登记将移除。",
-  "integration.remove": "仅撤销 Taba 仍持有的 {extensions} 个扩展名和 {menus} 个菜单项。已被接管的内容保留。",
+  "integration.remove": "核对 {extensions} 个扩展名、{menus} 个菜单项。只移除 Taba 仍持有的登记。",
   "integration.deployment": "无需包身份即可用经典菜单。新版菜单另需已签名并注册的身份包。",
   "integration.file_managers": "Dolphin 服务菜单和 Nautilus 脚本均按所选动作安装。",
-  "integration.adapter": "找不到可用的 taba_explorer.dll，请从同一完整包恢复后再登记菜单"
+  "integration.adapter": "找不到可用的 taba_explorer.dll，请从同一完整包恢复后再登记菜单",
+  "integration.removing": "撤销中断，请选择“撤销登记”核对并继续。"
 }
