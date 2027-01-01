@@ -305,12 +305,22 @@ impl Scene {
         }
         self.put(0, y, w, bar, Bar, "", Target::Background, false);
         let mut x = if t { 0 } else { 4 };
+        let action_w = if t && w < 80 { 9 } else { 10 * u };
+        let menu_cells = MENUS
+            .iter()
+            .map(|id| lang.text(id).width() as i32)
+            .sum::<i32>();
+        let padding = (w - 2 * action_w - menu_cells) / MENUS.len() as i32;
         for (i, label) in MENUS.iter().enumerate() {
             let hot = ui.menu == Some(crate::Menu::Main(i))
                 || (ui.focus == Focus::Menu && ui.menu.is_none() && ui.active == i);
             let title = lang.text(label);
             let width = if t && w < 80 {
-                (w - 16) / MENUS.len() as i32
+                if menu_cells <= w - 2 * action_w {
+                    title.width() as i32 + padding.min(2)
+                } else {
+                    (w - 2 * action_w) / MENUS.len() as i32
+                }
             } else {
                 (title.width() as i32 + 2).max(7) * u
             };
@@ -326,7 +336,6 @@ impl Scene {
             );
             x += width;
         }
-        let action_w = if t && w < 80 { 8 } else { 10 * u };
         self.put(
             w - 2 * action_w,
             y,
@@ -909,6 +918,9 @@ impl Scene {
                 details.push(format!("{}/{}", b.pos.cursor, b.count()));
             }
             status = details.join("   ");
+        }
+        if t && status.width() > w as usize {
+            status = status.split_whitespace().collect::<Vec<_>>().join(" ");
         }
         let stats_width = if t || compact {
             w

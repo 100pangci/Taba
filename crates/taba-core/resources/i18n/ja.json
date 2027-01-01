@@ -134,7 +134,7 @@
   "nav.running": "タスクを実行中、クリックして進行状況を表示",
   "nav.read": "読み込み中…",
   "nav.edit": "Enter 移動   Esc 元に戻す   Ctrl+V 内部貼り付け",
-  "nav.mouse": "m メニュー  Enter 開く  Space 選択  ↑↓ 移動  Ctrl+G マウス入力を解放",
+  "nav.mouse": "m メニュー  Space 選択  Ctrl+G マウス入力を解放",
   "nav.keyboard": "キーボードモード · m メニュー · Ctrl+G マウス入力を取得",
   "nav.small": "ターミナルを 57 × 15 に広げてください。操作状態は保持されています",
   "session_only": "設定を保存できませんでした。このセッションでのみ有効です",

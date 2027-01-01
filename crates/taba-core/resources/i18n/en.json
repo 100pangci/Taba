@@ -134,7 +134,7 @@
   "nav.running": "Task running · View progress",
   "nav.read": "Reading…",
   "nav.edit": "Enter Go   Esc Restore   Ctrl+V Paste",
-  "nav.mouse": "m Menu  Enter Open  Space Select  ↑↓ Move  Ctrl+G Release mouse",
+  "nav.mouse": "m Menu  Space Select  Ctrl+G Release mouse",
   "nav.keyboard": "Keyboard · m Menu · Ctrl+G Capture mouse",
   "nav.small": "Resize to 57 × 15. State preserved.",
   "session_only": "Session only. Could not save settings",

@@ -134,7 +134,7 @@
   "nav.running": "任务进行中，点击查看进度",
   "nav.read": "正在读取…",
   "nav.edit": "Enter 转到   Esc 还原   Ctrl+V 内部粘贴",
-  "nav.mouse": "m 菜单  Enter 打开  Space 标记  ↑↓ 移动  Ctrl+G 关闭鼠标",
+  "nav.mouse": "m 菜单  Space 标记  Ctrl+G 关闭鼠标",
   "nav.keyboard": "键盘模式 · m 菜单 · Ctrl+G 恢复鼠标",
   "nav.small": "请调整终端至 57 × 15，操作状态已保留",
   "session_only": "仅本次会话生效，未能保存",

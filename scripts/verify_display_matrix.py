@@ -59,6 +59,26 @@ with tempfile.TemporaryDirectory(prefix='taba-display-',dir='/tmp') as temp, lab
               out/(tag+'-settings.png'))
         t.key('Escape')
         t.frame('depth=0','marked=2')
+        if scale == 1:
+            # The isolated work directory contains synthetic names only.
+            # Record the actual viewport before exporting any full frame.
+            for i in range(42):
+                (t.work / f'{i:02}-驱动ドライバ-release-notes.log').write_bytes(b'x' * i)
+            t.key('F5')
+            t.frame('rows=44 ',kind='layout')
+            t.frame('marked=2')
+            t.key('Escape')
+            t.frame('marked=0')
+            t.key('Home','Down','space','Down','space')
+            t.frame('marked=2')
+            for width,height in [(900,600),(1280,800)]:
+                t.win.configure(x=0,y=0,width=width,height=height)
+                t.d.sync()
+                t.frame(f'viewport={width}x{height}', 'scale=1 ', 'rows=44 ',kind='layout')
+                assert t.win.get_geometry().x == t.win.get_geometry().y == 0
+                t.capture(f'{tag}-{width}x{height}',f'{width}x{height}+0+0')
+            for path in t.work.glob('*.log'):
+                path.unlink()
         t.quit()
         env = dict(t.env, TERM='xterm-256color')
         for var in ('DISPLAY','WAYLAND_DISPLAY','DBUS_SESSION_BUS_ADDRESS'):
