@@ -14,9 +14,9 @@ with tempfile.TemporaryDirectory(prefix='taba-restore-') as tmp:
     master,slave=pty.openpty()
     try:
         old=termios.tcgetattr(slave)
-        p=sp.run([Path(bins[0]).resolve(),'console_scope_restores_on_panic_and_error','--ignored','--nocapture'],cwd=tmp,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp,TERM='xterm-256color'),stdin=slave,stdout=slave,stderr=slave,timeout=12)
+        p=sp.run([Path(bins[0]).resolve(),'tui::console_scope_','--ignored','--nocapture','--test-threads=1'],cwd=tmp,env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp,TERM='xterm-256color'),stdin=slave,stdout=slave,stderr=slave,timeout=12)
         result=os.read(master,8192)
-        assert p.returncode==0 and b'Taba RESTORE PASS unix' in result and termios.tcgetattr(slave)==old,result
+        assert p.returncode==0 and b'3 passed' in result and b'Taba RESTORE PASS unix' in result and termios.tcgetattr(slave)==old,result
         print('独立 PTY：错误、panic 后 termios 恢复通过')
     finally:
         os.close(master);os.close(slave)

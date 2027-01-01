@@ -111,9 +111,8 @@ mod tests {
     use taba_classic::{Cmd, Focus, Preferences};
     #[test]
     fn release_and_repeated_actions_do_not_submit_or_duplicate() {
-        let path = std::path::Path::new("../../qa");
-        std::fs::create_dir_all(path).unwrap();
-        let mut app = Ui::new(path, true, Preferences::default());
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Ui::new(root.path(), true, Preferences::default());
         app.execute(Cmd::Address);
         let scene = Scene::build(&mut app, 80, 24);
         handle(&mut app, &scene, Event::Paste("m q\r\n中文\x1b[3~".into()));
