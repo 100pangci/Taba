@@ -21,8 +21,8 @@ check_partial.py common.ps1 console_probes.py console_restore_child.py cross.py
 desktop_bench.py disconnect.py distribution.py evidence.py export_source.py extra_routes.py
 fixtures.py gpui_data.py interactive.py list_probe.py manual.ps1 manual.py
 measurements.py notices.py package.ps1 parity.py pe_audit.py pty_test.py
-range_bench.py replay.html replay.js replay.py requirements.txt route1.py
-task_routes.py terminal_edges.py test-replay.cjs test_manual.py verify.ps1
+range_bench.py requirements.txt route1.py
+task_routes.py terminal_edges.py test_manual.py verify.ps1
 association.py verify_integration.py verify_integration_windows.py verify_integration_gui.py
 desktop_linux.py isolated-kde.sh verify_explorer.py fixtures/explorer_receiver.rs
 verify_integration_pty.py verify_viewer_pty.py pty_linux.py read_x_selection.py test_private_display.py
@@ -30,8 +30,8 @@ verify_integration_pty.py verify_viewer_pty.py pty_linux.py read_x_selection.py 
 OTHER = """
 .gitattributes .gitignore
 .github/engine.sha256 evidence/verified.json
-evidence/terminal-replay.html evidence/accept/package.json
-evidence/accept/evidence.log evidence/accept/replay.log evidence/accept/replay-check.log
+evidence/accept/package.json
+evidence/accept/evidence.log
 tests/samples/conflict.json tests/samples/missing-entry.json tests/samples/success.json
 crates/taba-core/tests/data/libarchive/COPYING
 crates/taba-core/tests/data/libarchive/README.md

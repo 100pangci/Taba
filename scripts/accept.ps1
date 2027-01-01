@@ -68,8 +68,6 @@ try {
   Copy-Item -LiteralPath "qa/ind-$id/casts/routes.json" -Destination "$log/independent.json" -Force
   Invoke-TabaLogged "$log/independent-crypto.log" python @('scripts/check_crypto.py',$exe)
   Invoke-TabaLogged "$log/evidence.log" python @('scripts/evidence.py','record')
-  Invoke-TabaLogged "$log/replay.log" python @('scripts/replay.py')
-  Invoke-TabaLogged "$log/replay-check.log" python @('scripts/replay.py','--check')
   $machine.finished=[DateTime]::UtcNow.ToString('o')
   $machine|ConvertTo-Json -Depth 8|Set-Content -LiteralPath "$log/package.json" -Encoding utf8NoBOM
   Write-Host "便携部署自动化通过。记录 $log，交互宿主为 GPUI TestPlatform 与 ConPTY。实机输入另见 docs/manual.md。"
