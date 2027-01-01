@@ -38,6 +38,8 @@ def translation(reference, catalog):
         assert value.strip() and placeholders(value) == placeholders(reference[key]), key
         if key.endswith(".one"):
             assert key[:-4] + ".other" in catalog, key
+        if key.endswith(".other"):
+            assert key[:-6] + ".one" in catalog, key
 
 
 def theme(roles, palette):
@@ -74,6 +76,7 @@ def reject_invalid_resources(roles):
         lambda: translation({"action": "Open"}, {}),
         lambda: translation({"scope": "Open {name}"}, {"scope": "Open {size}"}),
         lambda: translation({"a.one": "one"}, {"a.one": "one"}),
+        lambda: translation({"a.other": "many"}, {"a.other": "many"}),
         lambda: theme(roles, {"text": "ffffff"}),
         lambda: contrast(dict.fromkeys(roles, "dddddd")),
     ]:
@@ -98,7 +101,7 @@ def check():
     labels = read(LOCALES / "zh-CN.json")
     registry = (LOCALES.parents[1] / "src/locale.rs").read_text(encoding="utf8")
     tags = re.findall(r'^    \w+ => \("([\w-]+)", "[^"]+"\),', registry, re.M)
-    assert len(tags) == len(set(tags)) and "en" in tags
+    assert len(tags) == len(set(tags)) and {"en", "zh-TW", "ja"} <= set(tags)
     assert set(tags) | {"zh-CN"} == {p.stem for p in LOCALES.glob("*.json")}
     for locale in sorted(LOCALES.glob("*.json")):
         catalog = read(locale)

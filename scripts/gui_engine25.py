@@ -441,7 +441,7 @@ with workspace(exe, 'taba-x-') as tmp:
                 capture('running-en')
                 prefs=json.loads(config.read_bytes())
                 assert (prefs['theme'],prefs['language'])==('dark','en')
-                key('F12','F12');wait_frame('depth=1','language=Chinese','dark=true')
+                key('F12','F12','F12','F12');wait_frame('depth=1','language=Chinese','dark=true')
                 key('F11','F11');wait_frame('dark=false')
                 assert observe_job()==(job,['running'])
             if scenario=='141':
@@ -1461,7 +1461,11 @@ with workspace(exe, 'taba-x-') as tmp:
             ctrl=d.keysym_to_keycode(XK.string_to_keysym('Control_L'))
             xtest.fake_input(d,X.KeyPress,ctrl);key('a');xtest.fake_input(d,X.KeyRelease,ctrl);d.sync()
             write_path('delivery')
-            key('F11','F12','F11','F12','F11','F12')
+            for language in ('Traditional', 'Japanese'):
+                key('F11','F12')
+                wait_frame('language='+language,'field=path','marked=2')
+                capture('form-'+language)
+            key('F11','F12','F12','F12')
             wait_frame('dark=true','language=English','field=path','marked=2')
             capture('form')
             boundary=trace.stat().st_size;key('Return')
@@ -1472,7 +1476,7 @@ with workspace(exe, 'taba-x-') as tmp:
                    for p in work.rglob('*') if p.is_file() and p!=work/fixture.name}
             assert files==expected and (work/fixture.name).read_bytes()==fixture.read_bytes()
             key('Escape','F8');wait_frame('language=English','depth=1');capture('tasks')
-            key('F12','F12');wait_frame('language=Chinese','depth=1');capture('tasks-zh')
+            key('F12','F12','F12','F12');wait_frame('language=Chinese','depth=1');capture('tasks-zh')
             key('Escape','F9',*['Down']*8,'Return')
             assert app.wait(timeout=5)==0
             prefs=json.loads(config.read_bytes())

@@ -118,15 +118,7 @@ impl Default for Preferences {
 }
 impl Preferences {
     pub fn path() -> PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(dir) = xdg_config_home() {
-                return dir.join("taba").join("settings.json");
-            }
-        }
-        std::env::current_exe()
-            .unwrap_or_default()
-            .with_file_name("taba.settings.json")
+        taba_core::rar::settings_path().unwrap_or_default()
     }
     fn read(path: &Path) -> Result<(Self, Option<Stamp>)> {
         use std::io::Read;

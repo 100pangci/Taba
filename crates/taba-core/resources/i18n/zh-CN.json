@@ -1630,5 +1630,15 @@
   "integration.deployment": "无需包身份即可用经典菜单。新版菜单另需已签名并注册的身份包。",
   "integration.file_managers": "Dolphin 服务菜单和 Nautilus 脚本均按所选动作安装。",
   "integration.adapter": "找不到可用的 taba_explorer.dll，请从同一完整包恢复后再登记菜单",
-  "integration.removing": "撤销中断，请选择“撤销登记”核对并继续。"
+  "integration.removing": "撤销中断，请选择“撤销登记”核对并继续。",
+  "settings.search": "搜索设置后按确定",
+  "settings.file": "设置文件路径",
+  "settings.operation": "确定时执行",
+  "settings.export": "导出已保存的偏好",
+  "settings.import": "导入并应用偏好",
+  "settings.reset_appearance": "重置外观与语言",
+  "settings.reset_archive": "重置压缩与解压",
+  "settings.reset_layout": "重置文件列表",
+  "settings.reset_all": "恢复默认，保留预设和记录",
+  "settings.not_found": "未找到可编辑的匹配设置"
 }

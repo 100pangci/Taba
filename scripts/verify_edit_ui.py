@@ -108,7 +108,7 @@ def launch_editor(t):
     t.wait_for('终端编辑器')
     t.key('f11', 'f12', 'f12')
     t.wait_for('terminal editor')
-    t.key('f12', 'f11')
+    t.key('f12', 'f12', 'f12', 'f11')
     choose(t, '确定', ['enter'])
     t.wait_for('Hello', timeout=12)
     assert 'Taba' not in t.text_screen()

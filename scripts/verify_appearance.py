@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -29,6 +30,23 @@ def fingerprints(folder):
 def expected():
     with zipfile.ZipFile(FIXTURE) as src:
         return {name: digest(src.read('Drivers/x64/' + name)) for name in ('打印机.inf', '打印机.cat')}
+
+
+def portable(exe, cfg, env, root):
+    home = root / 'portable'
+    home.mkdir()
+    shutil.copy2(exe, home / 'taba')
+    cfg.write_text('{"language":"zh-CN"}')
+    (home / 'taba.settings.json').write_text('{"language":"en"}')
+    def help_text(path, **extra):
+        return subprocess.check_output([path / 'taba', 'extract', '--help'], cwd=root,
+                                       env=dict(env, **extra), timeout=15).decode()
+    assert '提取' in help_text(home, TABA_PORTABLE='0')
+    assert 'Extract' in help_text(home, TABA_PORTABLE='1')
+    moved = home.rename(root / '移动后的程序')
+    assert 'Extract' in help_text(moved, TABA_PORTABLE='1')
+    assert '提取' in help_text(moved, TABA_PORTABLE='0')
+    assert cfg.read_text() == '{"language":"zh-CN"}'
 
 
 def cli(exe, cfg, env, work):
@@ -248,7 +266,11 @@ def terminal(exe, cfg, root, work, output):
         t.wait_for('Destination')
         t.key('ctrl-a')
         t.paste('delivery')
-        t.key('f11', 'f12', 'f11', 'f12', 'f11', 'f12')
+        t.key('f11', 'f12')
+        assert 'delivery' in t.capture('form-tw', '已選 2 項')
+        t.key('f11', 'f12')
+        assert 'delivery' in t.capture('form-ja', '2 項目を選択中')
+        t.key('f11', 'f12', 'f12', 'f12')
         t.capture('form', 'delivery')
         t.key('enter')
         t.wait_for('Completed')
@@ -258,7 +280,7 @@ def terminal(exe, cfg, root, work, output):
         t.key('esc', 'f8')
         task = t.capture('tasks', 'Completed')
         job = re.search(r'#\d+', task)[0]
-        t.key('f12', 'f12')
+        t.key('f12', 'f12', 'f12', 'f12')
         assert job in t.capture('tasks-zh', '完成')
         t.key('esc')
         quit_clean(t)
@@ -346,6 +368,8 @@ def main():
                    XDG_STATE_HOME=str(root / 'state'), XDG_RUNTIME_DIR=str(root / 'run'))
         for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL'):
             env.pop(key, None)
+        env.pop('TABA_PORTABLE', None)
+        portable(exe, cfg, env, root)
         result['cli'] = cli(exe, cfg, env, root)
         # Keep worker sockets, state and process groups private to this test.
         qenv = dict(env, XDG_RUNTIME_DIR=str(root / 'worker-runtime'),
