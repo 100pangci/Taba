@@ -1294,7 +1294,8 @@ impl Scene {
                 .filter(|f| matches!(f.value, Value::Link(Button::Browse | Button::ChooseFile)))
                 .count() as i32
         };
-        let nf = d.fields.len() as i32 - inline;
+        let packing = matches!(d.sheet, Sheet::Add { .. });
+        let nf = d.fields.iter().filter(|f| d.visible_field(f)).count() as i32 - inline;
         // Preserve the logical Tab order even when action labels require a
         // second line. Chinese task actions fit the normal single-row layout.
         let min_button = match (t, lang != Language::Chinese) {
@@ -1317,7 +1318,12 @@ impl Scene {
         };
         // Never put confirmation, cancellation or errors below the viewport.
         // Scroll the field rows separately from the preview and help text.
-        let chrome = top + gap * 2 + line + r * button_rows + if t { 1 } else { 12 };
+        let chrome = if packing { r } else { 0 }
+            + top
+            + gap * 2
+            + line
+            + r * button_rows
+            + if t { 1 } else { 12 };
         let capacity = ((height - 2 * gap - chrome - 2 * line) / r).max(1);
         let all_rows = nf;
         let nf = all_rows.min(capacity);
@@ -1594,6 +1600,37 @@ impl Scene {
                 true,
             );
         }
+        if packing {
+            let pages = [
+                "pack.general",
+                "pack.advanced",
+                "compact.pack.files",
+                "pack.backup",
+                "compact.pack.time",
+                "pack.comment",
+            ];
+            let width = inner / 6;
+            for (i, key) in pages.iter().enumerate() {
+                let role = if i == d.pack_page {
+                    Role::Active
+                } else if i >= 4 {
+                    Role::Off
+                } else {
+                    Role::Button
+                };
+                self.put(
+                    left + i as i32 * width,
+                    field_y,
+                    width,
+                    r,
+                    role,
+                    lang.text(key),
+                    Target::PackPage(i),
+                    true,
+                );
+            }
+            field_y += r;
+        }
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
             if !(d.first_field_row..d.first_field_row + nf as usize).contains(&d.field_rows[i]) {
@@ -1658,8 +1695,12 @@ impl Scene {
             let fh = if t { 1 } else { r - 2 };
             let fy = if t { field_y } else { field_y + 1 };
             if let Some(why) = f.disabled {
+                let repeated = d.fields[..i]
+                    .iter()
+                    .any(|prev| d.visible_field(prev) && prev.disabled == Some(why));
                 let why = lang.text(why);
                 let label = match f.value {
+                    _ if repeated => format!("– {field_label}"),
                     Value::Option(_, _) => format!("– {field_label}  {value}  ·  {why}"),
                     _ => format!("– {field_label}  ·  {why}"),
                 };
@@ -1728,7 +1769,7 @@ impl Scene {
                     false,
                 );
             }
-            let action = if matches!(f.value, Value::Edit(_)) {
+            let action = if matches!(f.value, Value::Edit(_)) && !packing {
                 Some((
                     if t { 6 } else { 7 } * u,
                     Target::ClearField(i),

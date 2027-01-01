@@ -147,6 +147,7 @@ pub enum Button {
     ImportPreset,
     ExportPreset,
     Advanced,
+    SetPassword,
     Apply,
     Ok,
     Close,
@@ -225,6 +226,7 @@ impl Button {
             Self::SavePreset => "button.save",
             Self::ImportPreset => "preset.import",
             Self::ExportPreset => "preset.export",
+            Self::SetPassword => "form.setpass",
             Self::Advanced => "button.advanced",
             Self::Apply => "button.apply",
             Self::Ok => "button.ok",
@@ -429,6 +431,7 @@ pub enum Sheet {
         sources: Vec<PathBuf>,
     },
     Advanced,
+    SetPassword,
     Delete {
         arc: Arc<Archive>,
         req: DeleteRequest,
@@ -634,6 +637,8 @@ pub struct Dialog {
     pub options: Option<usize>,
     pub option_cursor: usize,
     pub copy_text: Option<String>,
+    pub(crate) pack_page: usize,
+    pub(crate) pack_focus: [usize; 4],
     pub(crate) automatic_name: String,
     pub(crate) active_writer: Option<(Format, Level)>,
     pub(crate) writer_drafts: Vec<(Format, Level, Vec<Field>)>,
@@ -847,6 +852,8 @@ impl Dialog {
             options: None,
             option_cursor: 0,
             copy_text: None,
+            pack_page: 0,
+            pack_focus: [0; 4],
             automatic_name: String::new(),
             active_writer: None,
             writer_drafts: Vec::new(),
@@ -889,11 +896,30 @@ impl Dialog {
     pub fn has_details(&self) -> bool {
         self.error.width() > 56
     }
+    pub(crate) fn visible_field(&self, f: &Field) -> bool {
+        if !matches!(self.sheet, Sheet::Add { .. }) {
+            return true;
+        }
+        match f.id {
+            "name" | "path" | "browse" | "preset" => true,
+            "delete_sources" | "test_after" => self.pack_page == 3,
+            "include" | "exclude" | "import_preset" | "export_preset" => self.pack_page == 2,
+            "volume" | "unit" => self.pack_page == 0 && f.disabled.is_none(),
+            "dict" | "algorithm" | "threads" | "solid" | "recovery" | "rev" | "cache" | "sfx" => {
+                self.pack_page == 1
+            }
+            _ => self.pack_page == 0,
+        }
+    }
     pub(crate) fn layout_fields(&mut self, terminal: bool, visible: usize) {
         self.field_rows.clear();
         self.visible_field_rows = visible;
         let mut count = 0usize;
         for field in &self.fields {
+            if !self.visible_field(field) {
+                self.field_rows.push(usize::MAX);
+                continue;
+            }
             if terminal
                 || !matches!(
                     field.value,
@@ -905,7 +931,9 @@ impl Dialog {
             self.field_rows.push(count.saturating_sub(1));
         }
         self.first_field_row = self.first_field_row.min(count.saturating_sub(visible));
-        if let Some(&row) = self.field_rows.get(self.focus) {
+        if let Some(&row) = self.field_rows.get(self.focus)
+            && row != usize::MAX
+        {
             self.first_field_row = self
                 .first_field_row
                 .min(row)
@@ -913,7 +941,12 @@ impl Dialog {
         }
     }
     pub(crate) fn scroll_fields(&mut self, delta: isize) -> bool {
-        let count = self.field_rows.last().map_or(0, |n| n + 1);
+        let count = self
+            .field_rows
+            .iter()
+            .rev()
+            .find(|n| **n != usize::MAX)
+            .map_or(0, |n| n + 1);
         let first = self
             .first_field_row
             .saturating_add_signed(delta)
@@ -960,11 +993,9 @@ impl Dialog {
     pub fn tab(&mut self, delta: isize) {
         for _ in 0..self.n() {
             self.focus = (self.focus as isize + delta).rem_euclid(self.n() as isize) as usize;
-            if self
-                .fields
-                .get(self.focus)
-                .is_none_or(|f| f.disabled.is_none() && !matches!(f.value, Value::Line(_)))
-            {
+            if self.fields.get(self.focus).is_none_or(|f| {
+                self.visible_field(f) && f.disabled.is_none() && !matches!(f.value, Value::Line(_))
+            }) {
                 break;
             }
         }

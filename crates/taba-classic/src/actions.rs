@@ -677,6 +677,7 @@ impl Ui {
                     Field::line("method", "form.method", ""),
                     Field::link("advanced", Button::Advanced),
                     preset_field(&self.prefs),
+                    Field::link("set_password", Button::SetPassword),
                     #[cfg(any(windows, target_os = "linux"))]
                     Field::check("background", "form.bg", false),
                 ];
@@ -930,6 +931,15 @@ impl Ui {
             }
             Sheet::BatchEdit if focus == Some("member") => self.populate_batch_edit(),
             Sheet::Add { .. } => {
+                if let Some(f) = d.fields.get(d.focus)
+                    && let Some(target) = d.advanced.iter_mut().find(|a| a.id == f.id)
+                {
+                    target.value = f.value.clone();
+                    if f.id == "volume" && !d.get("volume").is_empty() {
+                        set_choice(&mut d.advanced, "split", 4);
+                    }
+                    set_choice(&mut d.fields, "preset", 0);
+                }
                 let preset_index = d.index("preset");
                 if focus == Some("preset") && preset_index > 0 {
                     if let Some(preset) = self.prefs.presets.get(preset_index - 1).cloned() {
@@ -973,7 +983,29 @@ impl Ui {
                 }
                 let (format, level) = format_and_level(d);
                 d.active_writer = Some((format, level));
-                if matches!(focus, Some("format" | "preset")) && d.get("name") == d.automatic_name {
+                if let Some(link) = d.fields.iter_mut().find(|f| f.id == "set_password") {
+                    link.disabled = if format == Format::Tar || format.tar_stream() {
+                        Some("model.tar_password")
+                    } else if format == Format::Rar
+                        && self
+                            .rar_probe
+                            .as_ref()
+                            .is_some_and(|p| p["password"] == false)
+                    {
+                        Some("rar.encryption_disabled")
+                    } else {
+                        None
+                    };
+                }
+                if matches!(focus, Some("format" | "preset" | "sfx"))
+                    && d.get("name") == d.automatic_name
+                {
+                    let extension = CreateOptions {
+                        format,
+                        sfx: d.advanced.iter().any(|f| f.id == "sfx" && f.index() == 1),
+                        ..Default::default()
+                    }
+                    .output_extension();
                     let mut name = PathBuf::from(d.get("name"));
                     if Format::for_path(&name).is_some_and(Format::tar_stream)
                         && name.file_stem().is_some_and(|stem| {
@@ -984,14 +1016,30 @@ impl Ui {
                     {
                         name.set_extension("");
                     }
-                    if name.extension().is_some() && Format::for_path(&name).is_none() {
-                        name.as_mut_os_string()
-                            .push(format!(".{}", format.output_extension()));
+                    if name.extension().is_some()
+                        && Format::for_path(&name).is_none()
+                        && !name.extension().is_some_and(|e| e == "sfx" || e == "exe")
+                    {
+                        name.as_mut_os_string().push(format!(".{}", extension));
                     } else {
-                        name.set_extension(format.output_extension());
+                        name.set_extension(extension);
                     }
                     d.automatic_name = name.display().to_string();
                     d.set("name", d.automatic_name.clone())
+                }
+                writer_controls(&mut d.advanced, format, level, self.rar_probe.as_ref());
+                for field in &d.advanced {
+                    if matches!(
+                        field.id,
+                        "pass" | "again" | "show" | "headers" | "encrypted" | "cache_browse"
+                    ) {
+                        continue;
+                    }
+                    if let Some(f) = d.fields.iter_mut().find(|f| f.id == field.id) {
+                        *f = field.clone();
+                    } else {
+                        d.fields.push(field.clone());
+                    }
                 }
                 let method = selected_method(&d.advanced, format, level);
                 if let Some(f) = d.fields.iter_mut().find(|v| v.id == "method") {
@@ -1195,111 +1243,41 @@ impl Ui {
                 })?;
                 self.persist(prefs, SaveGroup::Presets(self.prefs.presets.clone()))?;
             }
-            (Sheet::Add { .. }, Button::Advanced) => {
+            (Sheet::Add { .. }, Button::Advanced | Button::SetPassword) => {
+                let password = b == Button::SetPassword;
                 let (format, level) = format_and_level(d);
                 let mut adv = Dialog::named(
-                    Sheet::Advanced,
-                    "form.advanced",
+                    if password {
+                        Sheet::SetPassword
+                    } else {
+                        Sheet::Advanced
+                    },
+                    if password {
+                        "form.setpass"
+                    } else {
+                        "form.advanced"
+                    },
                     &[Button::Ok, Button::Close],
                 );
                 adv.directory = d.directory.clone();
                 adv.fields = d.advanced.clone();
                 adv.browse_key = "cache";
                 let caps = format.capabilities(level);
-                let has_recovery = !adv.get("recovery").is_empty();
-                let has_password = !adv.get("pass").is_empty();
-                let adv_no_encryption = adv.index("encrypted") == 0 && adv.get("again").is_empty();
-                let unsupported = |name: &str| {
-                    format == Format::Rar
-                        && self.rar_probe.as_ref().is_some_and(|p| p[name] == false)
-                };
-                let sfx_reason = if format != Format::Rar {
-                    Some("model.sfx")
-                } else if self.rar_probe.is_none() {
-                    Some("rar.detect")
-                } else {
-                    sfx_disabled(self.rar_probe.as_ref())
-                };
-                for field in &mut adv.fields {
-                    let empty = !matches!(&field.value, Value::Edit(edit) if !edit.text.is_empty());
-                    field.disabled = match field.id {
-                        "sfx" if field.index() == 0 => sfx_reason,
-                        "dict" if unsupported("dictionary") && field.index() == 0 => {
-                            Some("rar.dictionary")
-                        }
-                        "threads"
-                            if unsupported("threads")
-                                && !matches!(&field.value, Value::Edit(e) if !e.text.is_empty()) =>
-                        {
-                            Some("rar.threads")
-                        }
-                        "threads"
-                            if (format == Format::Tar || level == Level::Store)
-                                && field.index() == 0
-                                && !matches!(&field.value, Value::Edit(edit) if !edit.text.is_empty()) =>
-                        {
-                            Some("model.threads")
-                        }
-                        "algorithm" if format.algorithms(level).len() == 1 => {
-                            Some("model.algorithm")
-                        }
-                        "pass" | "again" | "show" | "encrypted"
-                            if (format == Format::Tar || format.tar_stream())
-                                && !has_password
-                                && adv_no_encryption =>
-                        {
-                            Some("model.tar_password")
-                        }
-                        "rev" if unsupported("recovery_volumes") && empty => {
-                            Some("form.rev_unavailable")
-                        }
-                        "pass" if unsupported("password") && !has_password => {
-                            Some("rar.encryption_disabled")
-                        }
-                        "solid" if unsupported("solid") && field.index() == 0 => {
-                            Some("rar.solid_disabled")
-                        }
-                        "headers" if unsupported("encrypt_names") && field.index() == 0 => {
-                            Some("rar.headers_disabled")
-                        }
-                        "recovery" if unsupported("recovery_record") && !has_recovery => {
-                            Some("rar.recovery_disabled")
-                        }
-                        "split" | "volume" | "unit"
-                            if unsupported("volumes") && field.index() == 0 =>
-                        {
-                            Some("rar.split_disabled")
-                        }
-                        "dict" if !caps.dictionary && field.index() == 0 => {
-                            Some(if format == Format::Rar {
-                                "form.dictionary_rar"
-                            } else {
-                                "form.dictionary_7z"
-                            })
-                        }
-                        "split" if !caps.volumes && field.index() == 0 => Some("form.split_format"),
-                        "volume" | "unit" if !caps.volumes => Some("form.split_format"),
-                        "headers" if !caps.header_encryption && field.index() == 0 => {
-                            Some("form.header_format")
-                        }
-                        "solid"
-                            if !matches!(format, Format::Rar | Format::Seven)
-                                && field.index() == 0 =>
-                        {
-                            Some("form.solid_format")
-                        }
-                        "recovery" | "cache" | "cache_browse" | "rev"
-                            if format != Format::Rar && empty =>
-                        {
-                            Some("form.recovery_format")
-                        }
-                        _ => None,
-                    };
+                writer_controls(&mut adv.fields, format, level, self.rar_probe.as_ref());
+                if password {
+                    adv.fields.retain(|field| {
+                        matches!(
+                            field.id,
+                            "pass" | "again" | "show" | "headers" | "encrypted"
+                        )
+                    });
                 }
                 if adv.fields[0].disabled.is_some() {
                     adv.tab(1);
                 }
-                adv.message(advanced_summary(&adv.fields, format, level));
+                if !password {
+                    adv.message(advanced_summary(&adv.fields, format, level));
+                }
                 adv.message(Message::text(
                     if format == Format::Tar || format.tar_stream() {
                         "form.advanced_tar"
@@ -1312,12 +1290,33 @@ impl Ui {
                     },
                 ));
                 adv.message(Message::text("form.password_note"));
-                adv.message(Message::text("form.pattern_hint"));
+                if !password {
+                    adv.message(Message::text("form.pattern_hint"));
+                }
                 if format == Format::Rar {
                     adv.message(self.rar_status());
                     adv.rar_pending = self.rar_pending.is_some();
                 }
                 self.push(adv)
+            }
+            (Sheet::SetPassword, Button::Ok) => {
+                let parent = &self.dialogs[self.dialogs.len() - 2];
+                let (format, level) = format_and_level(parent);
+                let mut fields = parent.advanced.clone();
+                for field in &mut fields {
+                    if field.id != "show"
+                        && let Some(updated) = d.fields.iter().find(|f| f.id == field.id)
+                    {
+                        *field = updated.clone();
+                    }
+                }
+                advanced_options(&fields, format, level, &parent.directory)?;
+                self.pop();
+                let parent = self.dialogs.last_mut().unwrap();
+                parent.advanced = fields;
+                set_choice(&mut parent.fields, "preset", 0);
+                parent.focus_button(Button::Ok);
+                self.changed()
             }
             (Sheet::Advanced, Button::Ok) => {
                 let parent = &self.dialogs[self.dialogs.len() - 2];
@@ -2028,4 +2027,95 @@ pub(super) fn delete_plan(
         d.set_message(row, message);
     }
     Ok(d)
+}
+
+fn writer_controls(
+    fields: &mut [Field],
+    format: Format,
+    level: Level,
+    probe: Option<&serde_json::Value>,
+) {
+    let caps = format.capabilities(level);
+    let get = |id: &str| {
+        fields
+            .iter()
+            .find_map(|f| match &f.value {
+                Value::Edit(e) if f.id == id => Some(e.text.as_str()),
+                _ => None,
+            })
+            .unwrap_or("")
+    };
+    let has_recovery = !get("recovery").is_empty();
+    let has_password = !get("pass").is_empty();
+    let adv_no_encryption = fields
+        .iter()
+        .find(|f| f.id == "encrypted")
+        .map_or(0, Field::index)
+        == 0
+        && get("again").is_empty();
+    let unsupported = |name: &str| format == Format::Rar && probe.is_some_and(|p| p[name] == false);
+    let sfx_reason = if format != Format::Rar {
+        Some("model.sfx")
+    } else if probe.is_none() {
+        Some("rar.detect")
+    } else {
+        sfx_disabled(probe)
+    };
+    for field in fields {
+        let empty = !matches!(&field.value, Value::Edit(edit) if !edit.text.is_empty());
+        field.disabled = match field.id {
+            "sfx" if field.index() == 0 => sfx_reason,
+            "dict" if unsupported("dictionary") && field.index() == 0 => Some("rar.dictionary"),
+            "threads"
+                if unsupported("threads")
+                    && !matches!(&field.value, Value::Edit(e) if !e.text.is_empty()) =>
+            {
+                Some("rar.threads")
+            }
+            "threads"
+                if (format == Format::Tar || level == Level::Store)
+                    && field.index() == 0
+                    && !matches!(&field.value, Value::Edit(edit) if !edit.text.is_empty()) =>
+            {
+                Some("model.threads")
+            }
+            "algorithm" if format.algorithms(level).len() == 1 => Some("model.algorithm"),
+            "pass" | "again" | "show" | "encrypted"
+                if (format == Format::Tar || format.tar_stream())
+                    && !has_password
+                    && adv_no_encryption =>
+            {
+                Some("model.tar_password")
+            }
+            "rev" if unsupported("recovery_volumes") && empty => Some("form.rev_unavailable"),
+            "pass" if unsupported("password") && !has_password => Some("rar.encryption_disabled"),
+            "solid" if unsupported("solid") && field.index() == 0 => Some("rar.solid_disabled"),
+            "headers" if unsupported("encrypt_names") && field.index() == 0 => {
+                Some("rar.headers_disabled")
+            }
+            "recovery" if unsupported("recovery_record") && !has_recovery => {
+                Some("rar.recovery_disabled")
+            }
+            "split" | "volume" | "unit" if unsupported("volumes") && field.index() == 0 => {
+                Some("rar.split_disabled")
+            }
+            "dict" if !caps.dictionary && field.index() == 0 => Some(if format == Format::Rar {
+                "form.dictionary_rar"
+            } else {
+                "form.dictionary_7z"
+            }),
+            "split" if !caps.volumes && field.index() == 0 => Some("form.split_format"),
+            "volume" | "unit" if !caps.volumes => Some("form.split_format"),
+            "headers" if !caps.header_encryption && field.index() == 0 => {
+                Some("form.header_format")
+            }
+            "solid" if !matches!(format, Format::Rar | Format::Seven) && field.index() == 0 => {
+                Some("form.solid_format")
+            }
+            "recovery" | "cache" | "cache_browse" | "rev" if format != Format::Rar && empty => {
+                Some("form.recovery_format")
+            }
+            _ => None,
+        };
+    }
 }

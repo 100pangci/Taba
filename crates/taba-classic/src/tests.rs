@@ -410,11 +410,26 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                                 "method",
                                 "advanced",
                                 "preset",
+                                "set_password",
                                 #[cfg(any(windows, target_os = "linux"))]
                                 "background",
                                 "delete_sources",
                                 "import_preset",
                                 "export_preset",
+                                "dict",
+                                "split",
+                                "volume",
+                                "unit",
+                                "solid",
+                                "recovery",
+                                "cache",
+                                "algorithm",
+                                "threads",
+                                "rev",
+                                "include",
+                                "exclude",
+                                "test_after",
+                                "sfx",
                             ],
                         );
                         if mouse {
@@ -5966,5 +5981,41 @@ fn writer_drafts_preserve_custom_names_and_writer_options() {
             assert_eq!(edit.text.as_str(), expected);
             edit.set(new);
         }
+    }
+}
+
+#[test]
+fn pack_pages_keep_focus_and_cancel_password_edits() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Add);
+        click(&mut ui, Target::PackPage(2));
+        let index = ui.dialogs[0]
+            .fields
+            .iter()
+            .position(|f| f.id == "include")
+            .unwrap();
+        click(&mut ui, Target::Field(index));
+        ui.dialogs[0].set("include", "*.txt");
+        ui.changed();
+        ui.key("ctrl-pagedown", false);
+        assert_eq!(ui.dialogs[0].pack_page, 3);
+        ui.key("ctrl-pageup", false);
+        assert_eq!(ui.dialogs[0].focus, index);
+        assert_eq!(ui.dialogs[0].get("include"), "*.txt");
+        click(&mut ui, Target::PackPage(0));
+        ui.press(Button::SetPassword);
+        ui.dialogs
+            .last_mut()
+            .unwrap()
+            .set("pass", std::process::id().to_string());
+        ui.key("escape", false);
+        let Review::Add { encrypted, .. } = ui.review().unwrap() else {
+            panic!()
+        };
+        assert!(!encrypted);
+        assert_eq!(ui.dialogs.len(), 1);
     }
 }

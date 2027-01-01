@@ -98,6 +98,25 @@ with tempfile.TemporaryDirectory(prefix='taba-display-', dir='/tmp') as temp, la
 
     app.key('Home', 'Down', 'F2')
     app.frame('depth=1', 'field=name')
+    def capture_dialog(tag):
+        layout = app.frame('modal=', 'Ok@', kind='layout')
+        x, y, width, height = map(int, layout.split('modal=')[1].split()[0].split(','))
+        assert 0 <= x < x + width <= 1000 and 0 <= y < y + height <= 660
+        assert app.win.get_geometry().x == app.win.get_geometry().y == 0
+        app.capture(tag, f'{width}x{height}+{x}+{y}')
+
+    capture_dialog('08-general')
+    app.key('Control_L+Page_Down')
+    app.frame('field=algorithm')
+    capture_dialog('08-advanced')
+    app.key('Control_L+Page_Up')
+    app.frame('field=name')
+    focus_field('set_password')
+    app.key('Return')
+    app.frame('depth=2', 'field=pass')
+    capture_dialog('08-password-empty')
+    app.key('Escape')
+    app.frame('depth=1')
     focus_field('advanced')
     app.key('Return')
     app.frame('depth=2')
