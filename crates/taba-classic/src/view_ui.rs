@@ -69,6 +69,7 @@ pub(crate) struct Panel {
 
 pub(super) struct Work {
     pub(super) owner: Option<u64>,
+    wrap: bool,
     job: Action,
 }
 enum Action {
@@ -175,7 +176,11 @@ impl Work {
                     view: view.clone(),
                     pos,
                 });
-                let d = display(source, Options::initial(terminal), c, terminal)?;
+                let mut options = Options::initial(terminal);
+                if !self.wrap {
+                    options.wrap = None;
+                }
+                let d = display(source, options, c, terminal)?;
                 snapshot.verify(c)?;
                 d
             }
@@ -582,7 +587,11 @@ impl Ui {
             .last()
             .filter(|d| d.viewer.is_some())
             .map(|d| d.token);
-        self.run(Operation::View(Box::new(Work { owner, job })));
+        self.run(Operation::View(Box::new(Work {
+            owner,
+            job,
+            wrap: self.prefs.viewer_wrap,
+        })));
     }
 
     pub(super) fn install_view(&mut self, d: Dialog) {

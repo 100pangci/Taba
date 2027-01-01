@@ -254,7 +254,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                 a.wait_for('F8 Manager')
                 prefs=json.loads(cfg.read_bytes())
                 assert (prefs['terminal_theme'],prefs['language'])==('dark','en')
-                a.key('f12','f12');a.wait_for('后台任务 · F8')
+                a.key('f12','f12','f12','f12');a.wait_for('后台任务 · F8')
                 assert observe_job()==(job,['running'])
             if scenario=='141':
                 if mouse:a.click_button('任务管理操作');a.click_button('暂停')
@@ -668,9 +668,13 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             if mouse:
                 a.click_text('Options',max_y=2)
                 a.click_text('Switch language',max_x=45)
+                for menu, action in [('選項', '切換語言'), ('オプション', '言語を切り替え')]:
+                    a.wait_for(menu)
+                    a.click_text(menu,max_y=2)
+                    a.click_text(action,max_x=45)
                 a.wait_for('选项')
                 a.menu(True,3,5,'切换语言')
-            else:a.key('f12','f12')
+            else:a.key('f12','f12','f12','f12')
             a.wait_for('文件')
             assert json.loads(cfg.read_bytes())['language']=='zh-CN'
             a.menu(mouse,3,3,'捕获鼠标');a.wait_for('鼠标已关闭');a.capture('mouse-off','鼠标已关闭')

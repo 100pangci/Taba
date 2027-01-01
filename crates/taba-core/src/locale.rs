@@ -52,6 +52,8 @@ macro_rules! languages {
 }
 languages! {
     English => ("en", "English"),
+    Traditional => ("zh-TW", "繁體中文"),
+    Japanese => ("ja", "日本語"),
 }
 
 fn lookup<'a>(catalog: &'a Catalog, id: &'a str) -> &'a str {
@@ -196,6 +198,19 @@ impl Language {
             .unwrap_or_default()
             .replace('_', "-");
         let base = tag.split('-').next().unwrap_or_default();
+        if base.eq_ignore_ascii_case("zh") {
+            let mut regional = Self::Chinese;
+            for part in tag.split('-').skip(1) {
+                match part.to_ascii_lowercase().as_str() {
+                    "hans" => return Self::Chinese,
+                    "hant" => return Self::Traditional,
+                    "tw" | "hk" | "mo" => regional = Self::Traditional,
+                    _ if part.len() == 1 => break,
+                    _ => {}
+                }
+            }
+            return regional;
+        }
         let available = &Self::ALL[1..];
         available
             .iter()
@@ -392,6 +407,14 @@ fn resolves_locales_and_preserves_parameters() {
         assert_eq!(System.resolve(s), English);
         assert_eq!(Chinese.resolve(s), Chinese);
     }
+    for tag in ["zh_TW.UTF-8", "zh-Hant-CN", "zh_HK", "zh-MO", "ZH-hant"] {
+        assert_eq!(System.resolve(tag).tag(), "zh-TW", "{tag}");
+        assert_eq!(English.resolve(tag), English);
+    }
+    for tag in ["ja_JP.UTF-8", "ja", "JA-jp"] {
+        assert_eq!(System.resolve(tag).tag(), "ja");
+    }
+    assert_eq!(System.resolve("zh-Hans-TW"), Chinese);
     assert_eq!(English.count("files", 1), "1 file");
     assert_eq!(English.count("files", 3), "3 files");
     assert_eq!(
@@ -475,7 +498,7 @@ fn opaque_protocol_values_and_parameter_order() {
     )
     .at("刷新");
     let wire = serde_json::to_value(&err).unwrap();
-    for lang in [Language::Chinese, Language::English] {
+    for &lang in Language::ALL {
         let s = lang.diagnostic(&err);
         assert!(s.contains(raw) && s.ends_with(" · 刷新"));
         for name in [

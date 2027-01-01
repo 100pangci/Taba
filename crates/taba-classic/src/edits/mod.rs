@@ -551,6 +551,7 @@ impl Ui {
             engine: None,
         };
         if explicit
+            || !self.prefs.editor.is_empty()
             || self.terminal
             || r.encrypted
             || b.archive().is_some_and(|a| edit::protected_chain(a))
@@ -604,7 +605,9 @@ impl Ui {
         } else {
             "edit.desktop_hint"
         }));
-        let app = if self.terminal {
+        let app = if !self.prefs.editor.is_empty() {
+            self.prefs.editor.clone()
+        } else if self.terminal {
             std::env::var("VISUAL")
                 .or_else(|_| std::env::var("EDITOR"))
                 .unwrap_or_else(|_| "vim".into())

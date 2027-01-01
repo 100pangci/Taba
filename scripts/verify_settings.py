@@ -122,7 +122,11 @@ def concurrent():
         a.wait_for('Another window changed')
         a.key('f1')
         detail(a, 'Save failed. Draft retained. Esc discards the preview.')
-        # The same typed diagnostic stays open through both languages.
+        # The same typed diagnostic stays open through all four languages.
+        a.key('f12')
+        detail(a,'其他視窗已修改同一設定，請重新開啟設定後再儲存')
+        a.key('f12')
+        detail(a,'別のウィンドウで同じ設定が変更されました')
         a.key('f12')
         detail(a,'其他窗口已修改同一设置，请重新打开设置后再保存')
         a.key('f12', 'f12')

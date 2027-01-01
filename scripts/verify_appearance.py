@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,22 +32,39 @@ def expected():
         return {name: digest(src.read('Drivers/x64/' + name)) for name in ('打印机.inf', '打印机.cat')}
 
 
+def portable(exe, cfg, env, root):
+    home = root / 'portable'
+    home.mkdir()
+    shutil.copy2(exe, home / 'taba')
+    cfg.write_text('{"language":"zh-CN"}')
+    (home / 'taba.settings.json').write_text('{"language":"en"}')
+    def help_text(path, **extra):
+        return subprocess.check_output([path / 'taba', 'extract', '--help'], cwd=root,
+                                       env=dict(env, **extra), timeout=15).decode()
+    assert '提取' in help_text(home, TABA_PORTABLE='0')
+    assert 'Extract' in help_text(home, TABA_PORTABLE='1')
+    moved = home.rename(root / '移动后的程序')
+    assert 'Extract' in help_text(moved, TABA_PORTABLE='1')
+    assert '提取' in help_text(moved, TABA_PORTABLE='0')
+    assert cfg.read_text() == '{"language":"zh-CN"}'
+
+
 def cli(exe, cfg, env, work):
     def run(*args):
         return subprocess.run([exe, *args], capture_output=True, timeout=15, cwd=work, env=env)
     snapshots = []
     features = json.loads(run('--build-features').stdout)
     usage = [
-        (['test'], '缺少必填参数', 'Missing required arguments'),
-        (['test', 'file.zip', '--typo'], '无法识别的参数', 'Unknown argument'),
-        (['test', 'file.zip', '--password-stdin', '--password-stdin'], '重复指定参数', 'specified more than once'),
-        (['create', 'a.zip', 'file', '--format', 'none'], '参数值无效', 'Invalid value'),
-        (['test', 'file.zip', '--password=synthetic'], '禁止在参数中传入密码', 'Passwords cannot'),
-        (['extract', 'file.zip', '--entry', '--dest'], '--entry 缺少名称', 'Missing --entry'),
-        (['--gui', 'a', 'b'], '只接受一个路径', 'takes one path') if features['gui'] else
-        (['--gui'], '不包含桌面界面', 'no desktop interface'),
-        (['--tui', '--'], '后缺少路径', 'Missing path') if features['tui'] else
-        (['--tui'], '不包含全屏终端', 'no terminal interface'),
+        (['test'], '缺少必填参数', 'Missing required arguments', '缺少必填引數', '必須の引数がありません'),
+        (['test', 'file.zip', '--typo'], '无法识别的参数', 'Unknown argument', '無法識別的引數', '認識できない引数'),
+        (['test', 'file.zip', '--password-stdin', '--password-stdin'], '重复指定参数', 'specified more than once', '重複指定引數', '引数が重複'),
+        (['create', 'a.zip', 'file', '--format', 'none'], '参数值无效', 'Invalid value', '引數值無效', '引数の値が無効'),
+        (['test', 'file.zip', '--password=synthetic'], '禁止在参数中传入密码', 'Passwords cannot', '禁止在引數中傳入密碼', 'パスワードを引数で渡すことはできません'),
+        (['extract', 'file.zip', '--entry', '--dest'], '--entry 缺少名称', 'Missing --entry', '--entry 缺少名稱', '--entry の名前がありません'),
+        (['--gui', 'a', 'b'], '只接受一个路径', 'takes one path', '只接受一個路徑', '指定できるパスは 1 つ') if features['gui'] else
+        (['--gui'], '不包含桌面界面', 'no desktop interface', '不包含桌面介面', 'デスクトップ画面が含まれていません'),
+        (['--tui', '--'], '后缺少路径', 'Missing path', '後缺少路徑', 'の後にパスがありません') if features['tui'] else
+        (['--tui'], '不包含全屏终端', 'no terminal interface', '不包含全屏終端', '全画面ターミナルが含まれていません'),
     ]
     payload = work / 'payload.txt'
     payload.write_bytes(b'taba-cli' * 200)
@@ -55,12 +73,17 @@ def cli(exe, cfg, env, work):
     with zipfile.ZipFile(opaque, 'w') as archive:
         for name in names:
             archive.writestr(name, name.encode())
-    for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
+    for index, (lang, label, theme, missing, method, extension) in enumerate([
+        ('zh-CN', '提取', 'light', '找不到压缩包', '实际方法', '扩展名应为 .zip'),
+        ('en', 'Extract', 'dark', 'Archive not found', 'Actual method', 'end in .zip'),
+        ('zh-TW', '提取', 'light', '找不到壓縮檔', '實際方法', '副檔名應為 .zip'),
+        ('ja', '展開', 'dark', 'アーカイブが見つかりません', '実際の圧縮方式', '拡張子を .zip'),
+    ]):
         cfg.write_text(json.dumps(dict(language=lang, theme=theme, terminal_theme=theme)))
         assert label in run('extract', '--help').stdout.decode()
         error = run('test', 'missing.zip')
         assert error.returncode and 'missing.zip' in error.stderr.decode()
-        assert ('Archive not found' if lang == 'en' else '找不到压缩包') in error.stderr.decode()
+        assert missing in error.stderr.decode()
         for command in ('list', 'test', 'create', 'extract', 'update', 'edit', 'repair', 'jobs', 'batch', 'engines'):
             help_text = run(command, '--help')
             assert not help_text.returncode and b'--help' in help_text.stdout, command
@@ -84,9 +107,9 @@ def cli(exe, cfg, env, work):
         assert not extracted.returncode and fingerprints(copied) == {n: digest(n.encode()) for n in names}
         docs.append(json.loads(extracted.stdout))
         copied.rename(work / ('opaque-' + lang))
-        for args, zh, en in usage:
+        for args, *messages in usage:
             failure = run(*args)
-            assert failure.returncode == 2 and (zh if lang == 'zh-CN' else en) in failure.stderr.decode()
+            assert failure.returncode == 2 and messages[index] in failure.stderr.decode()
             assert b'synthetic' not in failure.stdout + failure.stderr
             if args[0] in ('test', 'extract', 'create'):
                 record = run(*args, '--json')
@@ -109,8 +132,8 @@ def cli(exe, cfg, env, work):
             if structured:
                 docs.extend((item.returncode, json.loads(item.stdout)) for item in (created, invalid))
             else:
-                assert ('Actual method' if lang == 'en' else '实际方法') in created.stdout.decode()
-                assert ('end in .zip' if lang == 'en' else '扩展名应为 .zip') in invalid.stderr.decode()
+                assert method in created.stdout.decode()
+                assert extension in invalid.stderr.decode()
         target = work / 'output'
         result = run('extract', FIXTURE, '--base', 'Drivers/x64', '--entry', '打印机.inf',
                      '--entry', '打印机.cat', '--dest', target, '--json')
@@ -118,7 +141,7 @@ def cli(exe, cfg, env, work):
         docs.append(json.loads(result.stdout))
         target.rename(work / lang)
         snapshots.append(docs)
-    assert snapshots[0] == snapshots[1], 'JSON changed with language'
+    assert all(snapshot == snapshots[0] for snapshot in snapshots[1:]), 'JSON changed with language'
     return ['help', 'diagnostic', 'usage', 'list', 'test', 'missing', 'create', 'invalid_extension', 'extract', 'exit_codes', 'sha256']
 
 
@@ -248,7 +271,11 @@ def terminal(exe, cfg, root, work, output):
         t.wait_for('Destination')
         t.key('ctrl-a')
         t.paste('delivery')
-        t.key('f11', 'f12', 'f11', 'f12', 'f11', 'f12')
+        t.key('f11', 'f12')
+        assert 'delivery' in t.capture('form-tw', '已選 2 項')
+        t.key('f11', 'f12')
+        assert 'delivery' in t.capture('form-ja', '2 項目を選択中')
+        t.key('f11', 'f12', 'f12', 'f12')
         t.capture('form', 'delivery')
         t.key('enter')
         t.wait_for('Completed')
@@ -258,7 +285,7 @@ def terminal(exe, cfg, root, work, output):
         t.key('esc', 'f8')
         task = t.capture('tasks', 'Completed')
         job = re.search(r'#\d+', task)[0]
-        t.key('f12', 'f12')
+        t.key('f12', 'f12', 'f12', 'f12')
         assert job in t.capture('tasks-zh', '完成')
         t.key('esc')
         quit_clean(t)
@@ -346,6 +373,8 @@ def main():
                    XDG_STATE_HOME=str(root / 'state'), XDG_RUNTIME_DIR=str(root / 'run'))
         for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'LC_ALL'):
             env.pop(key, None)
+        env.pop('TABA_PORTABLE', None)
+        portable(exe, cfg, env, root)
         result['cli'] = cli(exe, cfg, env, root)
         # Keep worker sockets, state and process groups private to this test.
         qenv = dict(env, XDG_RUNTIME_DIR=str(root / 'worker-runtime'),

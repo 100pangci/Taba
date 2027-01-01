@@ -956,7 +956,7 @@ impl Ui {
         };
         self.queue_manager_open = true;
         self.queue_rows.clear();
-        d.title(Message::text("queue.manager"));
+        d.title(self.prefs.bindings.hint("queue.manager"));
         d.lines.clear();
         d.messages.clear();
         d.buttons = vec![

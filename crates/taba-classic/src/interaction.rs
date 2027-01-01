@@ -272,6 +272,7 @@ impl Ui {
         } else if self.can_launch()
             && edit::candidate(&r.id)
             && (!self.terminal
+                || !self.prefs.editor.is_empty()
                 || ["EDITOR", "VISUAL"]
                     .iter()
                     .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())))
@@ -531,7 +532,7 @@ impl Ui {
                         &[Button::Ok, Button::Close],
                     );
                     d.lines.push(source.display().to_string());
-                    d.message(Message::text("task.test"));
+                    d.message(self.prefs.bindings.hint("task.test"));
                     d.fields = vec![Field::check("background", "form.bg", false)];
                     d.focus_button(Button::Ok);
                     d.binding.source = b.snapshot(false);
@@ -568,7 +569,7 @@ impl Ui {
                     self.events
                         .header(self.terminal, self.mouse, self.language()),
                 );
-                d.message(Message::new("help.appearance", []));
+                d.message(self.prefs.bindings.hint("help.appearance"));
                 d.message(Message::new("help.right", []));
                 let (tx, rx) = mpsc::channel();
                 d.backend_lookup = Some((d.lines.len(), rx));
@@ -578,19 +579,19 @@ impl Ui {
                     let _ = tx.send((path.is_file(), path));
                 });
                 for id in ["help.open", "help.keys", "help.extract", "tabs.help"] {
-                    d.message(Message::new(id, []));
+                    d.message(self.prefs.bindings.hint(id));
                 }
                 if cmd == Help && !self.terminal {
-                    d.message(Message::text("transfer.batch_hint"));
+                    d.message(self.prefs.bindings.hint("transfer.batch_hint"));
                 }
                 if cmd == Help {
                     #[cfg(any(target_os = "linux", windows))]
                     {
-                        d.message(Message::text("help.jobs"));
+                        d.message(self.prefs.bindings.hint("help.jobs"));
                         d.message(Message::text("help.job_actions"));
                     }
                     for &command in COMMANDS {
-                        if command.displayed_keys(self.terminal).is_empty()
+                        if self.shortcut(command).is_empty()
                             || !self.terminal && command == Mouse
                             || self.terminal && command == DetachTab
                         {
@@ -598,8 +599,8 @@ impl Ui {
                         }
                         let key = if self.terminal && command == Cmd::Exit {
                             "F10 / q".to_owned()
-                        } else if command.hint().is_empty() {
-                            command.displayed_keys(self.terminal)
+                        } else if self.custom_key(command) || command.hint().is_empty() {
+                            self.shortcut(command)
                         } else {
                             command.hint().to_owned()
                         };
@@ -904,7 +905,11 @@ impl Ui {
         if self.confirm_transfer_exit() {
             return;
         }
-        if !self.terminal && self.last_open.is_some() && self.last_open != self.prefs.last {
+        if !self.terminal
+            && self.prefs.remember_directory
+            && self.last_open.is_some()
+            && self.last_open != self.prefs.last
+        {
             self.prefs.last = self.last_open.clone();
             if let Err(e) = self.persist(self.prefs.clone(), SaveGroup::Recent) {
                 self.fail(e);
@@ -1518,7 +1523,7 @@ impl Ui {
         // Preserve that surface and its current selection in this case.
         if let Some(cmd) = [Cmd::CycleTheme, Cmd::CycleLanguage]
             .into_iter()
-            .find(|cmd| cmd.keys().contains(&k))
+            .find(|cmd| self.bound(*cmd, k))
         {
             if self.menu.is_some() || !self.dialogs.is_empty() {
                 self.cycle_appearance(cmd == Cmd::CycleTheme);
@@ -1691,7 +1696,7 @@ impl Ui {
         }
         if let Some(&cmd) = COMMANDS
             .iter()
-            .find(|cmd| cmd.menu() == 5 && cmd.keys().contains(&k))
+            .find(|cmd| cmd.menu() == 5 && self.bound(**cmd, k))
             && !(self.focus == Focus::Address
                 && matches!(k, "ctrl-shift-left" | "ctrl-shift-right"))
         {
@@ -1803,7 +1808,7 @@ impl Ui {
         // mouse capture, so Ctrl+G must not answer with an error either.
         if let Some(command) = COMMANDS.iter().find(|cmd| {
             !matches!(cmd, Cmd::CopyFiles | Cmd::PasteFiles)
-                && cmd.keys().contains(&k)
+                && self.bound(**cmd, k)
                 && !(**cmd == Cmd::Mouse && !self.terminal)
         }) {
             self.execute(*command);

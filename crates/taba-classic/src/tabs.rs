@@ -230,13 +230,7 @@ impl Ui {
 
     pub fn navigation_tip(&self, target: &Target) -> Option<String> {
         let lang = self.language();
-        let command = |cmd: Cmd| {
-            format!(
-                "{}  {}",
-                cmd.localized(lang),
-                cmd.displayed_keys(self.terminal)
-            )
-        };
+        let command = |cmd: Cmd| format!("{}  {}", cmd.localized(lang), self.shortcut(cmd));
         let tip = match *target {
             Target::Tab(id) => {
                 let index = self.tabs.order.iter().position(|&n| n == id)? + 1;

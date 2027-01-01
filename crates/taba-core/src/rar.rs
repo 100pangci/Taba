@@ -103,20 +103,29 @@ fn stage_dir(stage: &Stage) -> Result<PathBuf> {
 }
 
 /// 设置文件位置。Windows 便携设置与可执行文件放在一起。
-fn settings_path() -> Option<PathBuf> {
+/// Resolve the same preferences file for the engine, UI and CLI language.
+pub fn settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        let base = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
-        Some(base.join("taba/settings.json"))
+        if env::var_os("TABA_PORTABLE").is_none_or(|flag| flag != "1")
+            && let Some(base) = env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| {
+                    env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                        .map(|p| p.join(".config"))
+                })
+        {
+            return Some(base.join("taba/settings.json"));
+        }
     }
-    #[cfg(windows)]
-    {
-        let exe = env::current_exe().ok()?;
-        Some(exe.parent()?.join("taba.settings.json"))
-    }
+    Some(
+        env::current_exe()
+            .ok()?
+            .with_file_name("taba.settings.json"),
+    )
 }
 
 pub(crate) fn settings() -> Option<Value> {

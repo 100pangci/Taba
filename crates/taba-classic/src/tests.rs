@@ -508,6 +508,17 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "solid",
                             "theme",
                             "language",
+                            "remember_directory",
+                            "start_tree",
+                            "viewer_wrap",
+                            "external_editor",
+                            "task_order",
+                            "settings_query",
+                            "settings_file",
+                            "binding_cmd",
+                            "binding_key",
+                            "binding_op",
+                            "settings_action",
                         ],
                     ),
                     Layout => fields(
@@ -3569,6 +3580,27 @@ fn menu_rejects_replaced_sources_and_changed_selection_before_release() {
 }
 
 #[test]
+fn settings_search_preserves_draft_and_reports_no_match() {
+    for terminal in [false, true] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        ui.execute(Cmd::Settings);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("rar", "unsaved");
+        d.set("settings_query", "no-such-field");
+        ui.press(Button::Ok);
+        let d = ui.dialogs.last_mut().unwrap();
+        assert!(!d.error.is_empty());
+        d.set("settings_query", "语言");
+        ui.press(Button::Ok);
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.fields[d.focus].id, "language");
+        assert_eq!(d.get("rar"), "unsaved");
+        assert!(ui.prefs.rar_engine.is_none());
+    }
+}
+
+#[test]
 fn appearance_preview_does_not_commit_settings_or_discard_draft_fields() {
     for terminal in [true, false] {
         let dir = sandbox();
@@ -5671,5 +5703,121 @@ fn viewer_prompts_before_plaintext_and_never_reopens_a_dismissed_result() {
             "late completion reopened a closed viewer"
         );
         assert_eq!(fs::read(&source).unwrap(), original);
+    }
+}
+
+#[test]
+fn custom_theme_preview_is_scoped_to_the_draft_and_carrier() {
+    for terminal in [true, false] {
+        let root = sandbox();
+        let path = root.path().join("colors.json");
+        let mut ui = run(root.path(), terminal);
+        ui.prefs = Preferences::read(&Preferences::write_path()).unwrap().0;
+        let old = ui.theme();
+        let other = ui.prefs.theme_for(!terminal);
+        let preview = |ui: &mut Ui| {
+            let d = ui.dialogs.last_mut().unwrap();
+            d.set("settings_file", path.display().to_string());
+            let field = d
+                .fields
+                .iter_mut()
+                .find(|f| f.id == "settings_action")
+                .unwrap();
+            let Value::Option(choices, choice) = &mut field.value else {
+                panic!()
+            };
+            *choice = choices
+                .iter()
+                .position(|k| k == "theme.preview_file")
+                .unwrap();
+            ui.press(Button::Ok);
+            settle(ui);
+        };
+        ui.execute(Cmd::Settings);
+        fs::write(&path, "{}").unwrap();
+        preview(&mut ui);
+        assert_eq!(ui.theme(), old);
+        assert!(ui.dialogs.last().unwrap().preview_theme.is_none());
+        fs::write(&path, include_str!("../resources/themes/dark.json")).unwrap();
+        preview(&mut ui);
+        assert!(matches!(ui.theme(), ThemeChoice::Custom(_)));
+        assert_eq!(ui.prefs.theme_for(terminal), old);
+        ui.key("escape", false);
+        assert_eq!(ui.theme(), old);
+        ui.execute(Cmd::Settings);
+        preview(&mut ui);
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert!(ui.dialogs.is_empty());
+        assert!(matches!(
+            ui.prefs.theme_for(terminal),
+            ThemeChoice::Custom(_)
+        ));
+        assert_eq!(ui.prefs.theme_for(!terminal), other);
+    }
+}
+
+#[test]
+fn remapped_keys_follow_command_context_and_clear_without_rebinding_text() {
+    for terminal in [false, true] {
+        let root = sandbox();
+        let mut ui = run(root.path(), terminal);
+        assert!(ui.prefs.bindings.change(Cmd::Settings, "F6").is_err());
+        assert!(ui.prefs.bindings.change(Cmd::Settings, "Ctrl+C").is_err());
+        ui.prefs.bindings.change(Cmd::Extract, "").unwrap();
+        ui.prefs.bindings.change(Cmd::Settings, "F6").unwrap();
+        assert_eq!(ui.shortcut(Cmd::Settings), "F6");
+        assert_eq!(ui.shortcut(Cmd::Extract), "");
+        ui.key("f6", false);
+        assert!(matches!(ui.dialogs.last().unwrap().sheet, Sheet::Settings));
+        ui.key("escape", false);
+        assert!(ui.prefs.bindings.restore(Cmd::Extract).is_err());
+        ui.prefs.bindings.restore(Cmd::Settings).unwrap();
+        ui.prefs.bindings.restore(Cmd::Extract).unwrap();
+        assert_eq!(ui.shortcut(Cmd::Extract), "F6");
+    }
+}
+
+#[test]
+fn privacy_opt_out_stops_late_recent_writes_and_keeps_editor_local() {
+    let root = sandbox();
+    let path = root.path().join("private.json");
+    let base = Preferences::default();
+    let mut private = base.clone();
+    private.remember_directory = false;
+    private.editor = "local-editor".into();
+    private
+        .save_at(&path, SaveGroup::Settings(Box::new(base.clone())))
+        .unwrap();
+    let mut stale = base;
+    stale.last = Some(root.path().to_owned());
+    stale.save_at(&path, SaveGroup::Recent).unwrap();
+    let current = Preferences::read(&path).unwrap().0;
+    assert!(current.last.is_none());
+    let export = root.path().join("safe.json");
+    current
+        .save_at(&path, SaveGroup::ExportSettings(export.clone()))
+        .unwrap();
+    assert!(!fs::read_to_string(export).unwrap().contains("local-editor"));
+}
+
+#[test]
+fn help_does_not_advertise_a_reassigned_extract_key() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    ui.prefs.bindings.change(Cmd::Extract, "Alt+J").unwrap();
+    ui.execute(Cmd::Help);
+    let d = ui.dialogs.last().unwrap();
+    for &lang in Language::ALL {
+        let rows = d
+            .messages
+            .iter()
+            .map(|(_, m)| m.render(lang))
+            .collect::<Vec<_>>();
+        assert!(!rows.iter().any(|s| s.contains("F6")));
+        assert!(
+            rows.iter()
+                .any(|s| s.contains("Alt+J") && s.contains(Cmd::Extract.localized(lang)))
+        );
     }
 }

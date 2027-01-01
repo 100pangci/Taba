@@ -337,11 +337,11 @@ impl Scene {
                 Menu
             },
             if ui.busy() || ui.nav.is_some() {
-                lang.text("nav.busy")
+                lang.text("nav.busy").to_owned()
             } else if !t {
-                lang.text("nav.task")
+                lang.text("nav.task").to_owned()
             } else {
-                lang.text("nav.taskkey")
+                ui.prefs.bindings.hint("nav.taskkey").render(lang)
             },
             Target::Command(Cmd::Tasks),
             true,
@@ -890,6 +890,7 @@ impl Scene {
             lang.format(
                 "transfer.progress",
                 &[
+                    ("tasks", &ui.shortcut(Cmd::Tasks)),
                     ("stage", p.localized_stage(lang)),
                     ("bytes", &size(p.bytes)),
                 ],
@@ -900,10 +901,11 @@ impl Scene {
             let p = n.control.snapshot();
             if t {
                 format!(
-                    "{}   {}  ·  {}  F8",
+                    "{}   {}  ·  {}  {}",
                     lang.text("nav.read"),
                     p.localized_stage(lang),
-                    lang.text("task.progress_link")
+                    lang.text("task.progress_link"),
+                    ui.shortcut(Cmd::Tasks)
                 )
             } else {
                 format!("{}   {}", lang.text("nav.read"), p.localized_stage(lang))
@@ -959,7 +961,11 @@ impl Scene {
             let count = FOOTER.len() as i32;
             for (i, cmd) in FOOTER.into_iter().enumerate() {
                 let disabled = ui.reason(cmd).is_some();
-                let label = cmd.footer(lang);
+                let label = if ui.custom_key(cmd) {
+                    format!("{} {}", ui.shortcut(cmd), cmd.localized(lang))
+                } else {
+                    cmd.footer(lang)
+                };
                 let start = i as i32 * w / count;
                 self.put(
                     start,
@@ -995,7 +1001,7 @@ impl Scene {
             .map(|(i, cmd)| {
                 let right = ui.menu_reasons[i]
                     .clone()
-                    .unwrap_or_else(|| cmd.displayed_keys(self.terminal));
+                    .unwrap_or_else(|| ui.shortcut(*cmd));
                 ui.menu_label(menu, *cmd).width() + right.width() + 8
             })
             .max()
@@ -1023,7 +1029,7 @@ impl Scene {
             let hint = if menu == Menu::Context && *cmd == Cmd::Actions {
                 String::new()
             } else {
-                cmd.displayed_keys(self.terminal)
+                ui.shortcut(*cmd)
             };
             let label = format!(
                 "{} {}  {}",
@@ -1227,6 +1233,14 @@ impl Scene {
         let title = if matches!(d.sheet, Sheet::Settings) && !t {
             let group = match d.fields.get(d.focus).map(|f| f.id) {
                 Some("theme" | "language") => "settings.group_theme",
+                Some("binding_cmd" | "binding_key" | "binding_op") => "key.command",
+                Some(
+                    "start_tree" | "remember_directory" | "viewer_wrap" | "external_editor"
+                    | "task_order",
+                ) => "settings.group_session",
+                Some("settings_file" | "settings_query" | "settings_action") => {
+                    "settings.operation"
+                }
                 Some("rar" | "cache" | "recovery" | "solid") => "settings.group_engine",
                 Some(_) => "settings.group_format",
                 None => "settings.group",
@@ -1444,6 +1458,20 @@ impl Scene {
                     visible_label = lang.format("settings.show", &[("column", lang.text(column))]);
                     &visible_label
                 }
+                (_, "background" | "theme" | "language")
+                    if matches!(
+                        f.label.as_str(),
+                        "form.bg" | "theme.label" | "language.label"
+                    ) =>
+                {
+                    let id = match f.label.as_str() {
+                        "theme.label" => "theme.label",
+                        "language.label" => "language.label",
+                        _ => "form.bg",
+                    };
+                    visible_label = ui.prefs.bindings.hint(id).render(lang);
+                    &visible_label
+                }
                 (Sheet::Settings, "rar") => lang.text("settings.engine_short"),
                 (Sheet::Settings, "recovery") => lang.text("settings.recovery_short"),
                 _ => lang.text(&f.label),
@@ -1648,12 +1676,14 @@ impl Scene {
             && let Some(id) = d.fields.get(d.focus).map(|f| f.id)
             && matches!(id, "rar" | "theme" | "language")
         {
-            lang.text(match id {
-                "rar" => "settings.engine_hint",
-                "theme" => "settings.theme_hint",
-                _ => "settings.language_hint",
-            })
-            .to_owned()
+            ui.prefs
+                .bindings
+                .hint(match id {
+                    "rar" => "settings.engine_hint",
+                    "theme" => "settings.theme_hint",
+                    _ => "settings.language_hint",
+                })
+                .render(lang)
         } else if t && !d.fields.is_empty() {
             lang.text("hint.dialog").into()
         } else {

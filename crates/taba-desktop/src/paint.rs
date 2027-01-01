@@ -129,7 +129,7 @@ impl Desktop {
             let tip = if let Some(reason) = self.ui.reason(cmd) {
                 format!("{name}  ·  {}", reason)
             } else {
-                format!("{}  {}", name, cmd.displayed_keys(false))
+                format!("{}  {}", name, self.ui.shortcut(cmd))
             };
             return node
                 .id(cmd.id())
@@ -429,7 +429,7 @@ impl Desktop {
             let tip = format!(
                 "{}  {}  {}",
                 i.localized(self.language),
-                i.displayed_keys(false),
+                self.ui.shortcut(i),
                 reason
             );
             return node
