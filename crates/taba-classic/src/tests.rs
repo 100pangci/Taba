@@ -6098,6 +6098,18 @@ fn destination_choices_preserve_an_explicit_smart_parent_and_selection() {
             ui.dialogs.last().unwrap().sheet,
             Sheet::Destinations(_)
         ));
+        ui.press(Button::Go);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.picker_job.is_some() {
+            ui.poll_picker();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let d = ui.dialogs.last().unwrap();
+        assert_eq!(d.get("path"), parent.to_string_lossy());
+        if !terminal {
+            assert!(d.lines[d.chosen].starts_with("[-]"));
+        }
         ui.key("escape", false);
         assert_eq!(ui.dialogs[0].get("path"), initial);
         let toggle = |ui: &mut Ui| {

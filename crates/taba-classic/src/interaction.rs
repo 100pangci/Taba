@@ -1153,13 +1153,24 @@ impl Ui {
                 let mut places = Dialog::named(
                     Sheet::Destinations(choices),
                     "extract.locations",
-                    &[Button::Close, Button::Ok],
+                    &[Button::Close, Button::Ok, Button::Go],
                 );
                 places.lines = lines;
                 places.focus = 1;
                 let base = d.directory.clone();
                 let input = expand_path_text(d.get("path"));
                 self.complete_destination(base, input, places);
+            }
+            Go if matches!(d.sheet, Sheet::Destinations(_)) => {
+                let Sheet::Destinations(paths) = &d.sheet else {
+                    unreachable!()
+                };
+                let path = paths
+                    .get(d.chosen)
+                    .ok_or_else(|| Error::option("nav.history_pick"))?
+                    .clone();
+                self.pop();
+                self.picker(path, false);
             }
             Go | Up | Roots | New | OpenFolder => {
                 if let Sheet::Directory { dir: folder, paths } = &d.sheet {

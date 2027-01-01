@@ -1367,6 +1367,7 @@ impl Scene {
         .max(1) as usize;
         let window = d.windowed().then(|| d.page(lang, width, max_lines));
         let mut comparison = None;
+        let mut progress_row = None;
         let rendered;
         let lines = if let Some(page) = &window {
             &page.lines
@@ -1382,7 +1383,12 @@ impl Scene {
                 .filter(|(i, _)| !packing || t || d.pack_page == 2 || d.space_row() != Some(*i))
                 .flat_map(|(i, line)| {
                     let translated = localized_line(lang, d, i, line);
-                    if packing && i == 0 && translated.width() > width {
+                    if matches!(d.sheet, Sheet::Progress) && i == 2 {
+                        progress_row = Some(row);
+                    }
+                    if (packing && i == 0 || matches!(d.sheet, Sheet::Progress) && i == 1)
+                        && translated.width() > width
+                    {
                         return vec![history_label(&translated, width)];
                     }
                     if let Some(start) = paired_at
@@ -1627,7 +1633,7 @@ impl Scene {
             let selected = (directory || records) && d.chosen == i;
             let role = if selected {
                 Role::Active
-            } else if matches!(d.sheet, Sheet::Progress) && i == 2 {
+            } else if progress_row == Some(i) {
                 Role::Progress
             } else {
                 Role::Text
@@ -2150,6 +2156,9 @@ impl Scene {
             }
             if b == Button::OpenFolder && d.delivery.is_some() {
                 label = "extract.open";
+            }
+            if b == Button::Go && matches!(d.sheet, Sheet::Destinations(_)) {
+                label = "cmd.Tree";
             }
             if b == Button::Roots && matches!(d.sheet, Sheet::Extract { .. }) {
                 label = "extract.places";

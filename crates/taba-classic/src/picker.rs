@@ -1,8 +1,9 @@
-//! Terminal directory picker. A new request owns its receiver, so a late
+//! Shared directory picker. A new request owns its receiver, so a late
 //! result cannot select an item in a later sheet (including after Escape).
 use crate::*;
 
 struct Listing {
+    current: usize,
     labels: Vec<String>,
     paths: Vec<PathBuf>,
     dir: PathBuf,
@@ -11,7 +12,14 @@ pub(super) struct Picker {
     pub(super) control: Control,
     rx: mpsc::Receiver<Result<Listing>>,
 }
-fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Result<Listing> {
+fn list_choices(
+    mut dir: PathBuf,
+    open: bool,
+    initial: bool,
+    tree: bool,
+    c: &Control,
+) -> Result<Listing> {
+    let mut current = 0;
     let mut paths = Vec::new();
     let mut labels = Vec::new();
     if dir.as_os_str().is_empty() {
@@ -30,8 +38,23 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             }
         }
         let rows = std::fs::read_dir(&dir).map_err(|e| Error::io(e, &dir))?;
-        labels.push("..".into());
-        paths.push(dir.parent().map(Path::to_owned).unwrap_or_default());
+        let indent = if tree {
+            paths.extend(dir.ancestors().map(Path::to_owned));
+            paths.reverse();
+            current = paths.len() - 1;
+            for (depth, path) in paths.iter().enumerate() {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                labels.push(format!("[-] {}{name}", "  ".repeat(depth.min(8))));
+            }
+            "  ".repeat((current + 1).min(9))
+        } else {
+            labels.push("..".into());
+            paths.push(dir.parent().map(Path::to_owned).unwrap_or_default());
+            String::new()
+        };
         let mut items = Vec::new();
         for row in rows {
             c.check()?;
@@ -57,7 +80,7 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             items.push((
                 !meta.is_dir(),
                 name.to_lowercase(),
-                format!("{kind} {name}"),
+                format!("{kind} {indent}{name}"),
                 path,
             ));
         }
@@ -67,7 +90,12 @@ fn list_choices(mut dir: PathBuf, open: bool, initial: bool, c: &Control) -> Res
             paths.push(path)
         }
     }
-    Ok(Listing { labels, paths, dir })
+    Ok(Listing {
+        current,
+        labels,
+        paths,
+        dir,
+    })
 }
 impl Ui {
     pub(super) fn picker(&mut self, path: PathBuf, replace: bool) {
@@ -79,6 +107,11 @@ impl Ui {
             self.pop();
         }
         let open = self.dialogs.iter().any(|d| matches!(d.sheet, Sheet::Open));
+        let tree = !self.terminal
+            && self
+                .dialogs
+                .iter()
+                .any(|d| matches!(d.sheet, Sheet::Extract { .. }));
         let mut d = Dialog::named(
             Sheet::Directory {
                 dir: path.clone(),
@@ -118,7 +151,7 @@ impl Ui {
                 } else {
                     path
                 };
-                list_choices(path, open, !replace, &control)
+                list_choices(path, open, !replace, tree, &control)
             })();
             let _ = tx.send(result);
         });
@@ -163,7 +196,7 @@ impl Ui {
                     };
                     d.clear_problem();
                     d.top = 0;
-                    d.chosen = 0;
+                    d.chosen = v.current;
                 }
                 Err(e) => {
                     d.focus = 0;
