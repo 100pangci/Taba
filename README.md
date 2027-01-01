@@ -21,7 +21,9 @@ Windows PowerShell 将 `./taba` 换成 `.\taba.exe`。Windows 目前采用控制
 
 ### 用户级打开方式和升级
 
-在源码目录用 Python 运行 `python -I scripts/association.py install --exe "完整程序路径"`。可把 `install` 换成 `status` 或 `uninstall`。保留登记文件，移动程序前先撤销。该操作添加候选打开方式，保留原默认程序。旧快捷方式改指向 `taba --gui` 或 `taba.exe --gui`，文件参数放在 `--` 后。升级前退出程序并备份设置和任务目录，解包时保留它们。覆盖升级可能留下旧的 `taba-desktop`，程序不会自动清理它。
+在完整包的“选项 → 系统集成”逐项选择扩展名、右键菜单，核对后安装。也可使用 `taba integration status --json` 查看登记，移动或升级后从新位置运行 `taba integration repair`，删除程序前用 `taba integration uninstall` 撤销。默认程序由系统设置决定。遇到其他程序接管会保留对方的登记。详见[系统集成、菜单和卸载](docs/integration.md)。
+
+桌面快捷方式请传 `--gui`，文件参数放在 `--` 后。可用 `--new-tab` 或 `--new-window` 选择新标签或独立窗口。升级前退出程序并备份设置和任务目录，解包时保留它们。覆盖升级可能留下旧的 `taba-desktop`，程序不会自动清理它。
 
 ### 在压缩包里工作
 
@@ -210,7 +212,7 @@ else { $result.data }
 
 ## 文件和开发说明
 
-便携版面向 Windows 11 x64，桌面需要可用的 D3D11 设备和中文字形。单一 `taba.exe` 共用旁边的 [7-Zip 26.06 引擎与源码](engine/README.md)，不查找系统 7-Zip。无需安装 Python、Rust 或另一个 Taba 程序。可只携带 `taba.exe` 与完整的引擎和许可目录。默认不注册文件关联、右键菜单或后台服务；可选地把 Taba 登记为压缩包的候选打开方式，并用登记文件完整撤销，见 `scripts/association.py`。
+便携版面向 Windows 11 x64，桌面需要可用的 D3D11 设备和中文字形。单一 `taba.exe` 共用旁边的 [7-Zip 26.06 引擎与源码](engine/README.md)，不查找系统 7-Zip。无需安装 Python、Rust 或另一个 Taba 程序。请保留完整的引擎和许可目录。程序不会自动登记关联、菜单或服务。Explorer 菜单还需保留同目录的转发组件 `taba_explorer.dll`。普通便携包提供经典菜单，新式菜单另需具备身份的签名包和系统注册。
 
 [命令对照](docs/parity.md) · [架构](docs/architecture.md) · [构建与复验](docs/manual.md) · [第三方组件](third-party/README.md)。验收脚本将本轮结果写入本地 `evidence/`。
 

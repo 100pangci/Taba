@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev zstd strace python3-pyte
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev libssl-dev libasound2-dev libudev-dev libclang-dev libzstd-dev zstd strace python3-pyte desktop-file-utils
       - &cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -113,6 +113,7 @@ jobs:
           python3 -I scripts/verify_edit_restart.py target/debug/taba
           python3 -I scripts/verify_edit_encodings.py target/debug/taba
           python3 -I scripts/verify_viewer.py target/debug/taba
+          python3 -I scripts/verify_integration.py target/debug/taba
           python3 -I scripts/verify_smart_update.py target/debug/taba
           python3 -I scripts/verify_smart_worker.py target/debug/taba
           python3 -I scripts/verify_task_center.py target/debug/taba
@@ -148,6 +149,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'Viewer readback failed' }
           python -I scripts/verify_worker_windows.py "$out/taba.exe"
           if ($LASTEXITCODE) { throw 'Windows task worker verification failed' }
+          if ((Get-FileHash "$out/taba_explorer.dll").Hash -ne (Get-FileHash target/release/taba_explorer.dll).Hash) { throw 'Explorer DLL mismatch' }
+          python -I scripts/verify_integration_windows.py "$out/taba.exe"
+          if ($LASTEXITCODE) { throw 'Isolated user registration and Explorer verification failed' }
+          python -I scripts/verify_explorer.py "$out/taba_explorer.dll"
+          if ($LASTEXITCODE) { throw 'Explorer COM argument delivery failed' }
           python -I scripts/verify_smart_update.py "$out/taba.exe"
           if ($LASTEXITCODE) { throw 'Smart layout or update verification failed' }
           python -I scripts/verify_compression.py "$out/taba.exe"
@@ -223,15 +229,18 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: 独立显示下复验 GPUI 选提、嵌套写回与取消替换
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb xkb-data x11-xkb-utils dbus dbus-x11 python3-xlib python3-pyte python3-pil vim fonts-noto-cjk fonts-dejavu-core libvulkan1 mesa-vulkan-drivers imagemagick
+          sudo apt-get install -y --no-install-recommends xvfb desktop-file-utils xkb-data x11-xkb-utils dbus dbus-x11 python3-xlib python3-pyte python3-pil vim fonts-noto-cjk fonts-dejavu-core libvulkan1 mesa-vulkan-drivers imagemagick
           /usr/bin/python3 -I scripts/test_private_display.py
           name=$(python3 -I scripts/distribution.py --stem full)
           unpack=$(mktemp -d)
           tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"
+          cmp docs/integration.md "$unpack/docs/integration.md"
+          python3 -I scripts/verify_integration.py "$unpack/taba"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_viewer_gui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/viewer" xvfb
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_viewer_pty.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_task_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/tasks" xvfb
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_integration_gui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/integration" xvfb
           /usr/bin/python3 -I scripts/verify_tab_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
           /usr/bin/python3 -I scripts/verify_packing_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views" tui
           for route in keyboard mouse; do
@@ -248,6 +257,7 @@ jobs:
             ${{ runner.temp }}/taba-views/tasks/*.png
             ${{ runner.temp }}/taba-views/tasks/*.txt
             ${{ runner.temp }}/taba-views/tasks/task-ui.json
+            ${{ runner.temp }}/taba-views/integration/*.png
             ${{ runner.temp }}/taba-views/tab-ui-tui.json
             ${{ runner.temp }}/taba-views/packing-tui.json
             ${{ runner.temp }}/taba-views/viewer-pty.json
