@@ -67,6 +67,11 @@ pub enum Focus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub remember_directory: bool,
+    pub start_tree: bool,
+    pub viewer_wrap: bool,
+    pub editor: String,
+    pub task_order: u8,
     pub bindings: Bindings,
     pub theme: ThemeChoice,
     pub terminal_theme: ThemeChoice,
@@ -95,6 +100,11 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            remember_directory: true,
+            start_tree: false,
+            viewer_wrap: true,
+            editor: String::new(),
+            task_order: 0,
             bindings: Bindings::default(),
             theme: ThemeChoice::System,
             terminal_theme: ThemeChoice::System,
@@ -121,6 +131,13 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn task_sort(&self) -> queue_ui::QueueSort {
+        match self.task_order {
+            1 => queue_ui::QueueSort::Status,
+            2 => queue_ui::QueueSort::Size,
+            _ => queue_ui::QueueSort::Time,
+        }
+    }
     pub fn path() -> PathBuf {
         taba_core::rar::settings_path().unwrap_or_default()
     }
@@ -150,6 +167,7 @@ impl Preferences {
         if v.version == 1
             && v.navigation.valid()
             && v.valid_presets()
+            && v.task_order < 3
             && v.bindings.valid()
             && v.widths.iter().all(|&n| (6..=128).contains(&n))
             && v.visible[0]
@@ -492,7 +510,11 @@ impl Ui {
             return Self::new(&path, false, prefs);
         }
         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        match prefs.last.clone().filter(|p| p.is_absolute() && p != &home) {
+        match prefs
+            .last
+            .clone()
+            .filter(|p| prefs.remember_directory && p.is_absolute() && p != &home)
+        {
             Some(path) => Self::initial_view(&path, false, prefs, OpenFrom::Recent { home }),
             None => Self::new(&home, false, prefs),
         }
@@ -513,10 +535,13 @@ impl Ui {
         s
     }
     fn empty(terminal: bool, prefs: Preferences) -> Self {
+        let mut sidebar = sidebar::Sidebar::default();
+        sidebar.visible = prefs.start_tree;
+        let queue_sort = prefs.task_sort();
         Self {
             browser: Browser::default(),
             tabs: tabs::Tabs::default(),
-            sidebar: sidebar::Sidebar::default(),
+            sidebar,
             focus: Focus::List,
             terminal,
             mouse: true,
@@ -576,7 +601,7 @@ impl Ui {
             queue_parallelism: 2,
             queue_invalid_records: 0,
             queue_completion: None,
-            queue_sort: queue_ui::QueueSort::Time,
+            queue_sort,
             queue_read: None,
             queue_write: None,
             queue_export_read: None,

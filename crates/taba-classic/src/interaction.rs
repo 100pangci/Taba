@@ -272,6 +272,7 @@ impl Ui {
         } else if self.can_launch()
             && edit::candidate(&r.id)
             && (!self.terminal
+                || !self.prefs.editor.is_empty()
                 || ["EDITOR", "VISUAL"]
                     .iter()
                     .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())))
@@ -904,7 +905,11 @@ impl Ui {
         if self.confirm_transfer_exit() {
             return;
         }
-        if !self.terminal && self.last_open.is_some() && self.last_open != self.prefs.last {
+        if !self.terminal
+            && self.prefs.remember_directory
+            && self.last_open.is_some()
+            && self.last_open != self.prefs.last
+        {
             self.prefs.last = self.last_open.clone();
             if let Err(e) = self.persist(self.prefs.clone(), SaveGroup::Recent) {
                 self.fail(e);

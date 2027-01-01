@@ -121,6 +121,7 @@ jobs:
           python3 -I scripts/verify_zip_records.py target/debug/taba
           /usr/bin/python3 -I scripts/verify_edit_soak.py target/debug/taba --seconds 12
           python3 -I scripts/verify_appearance.py --cli-only target/debug/taba "$RUNNER_TEMP/appearance"
+          /usr/bin/python3 -I scripts/verify_preferences.py target/debug/taba
       - name: Windows 中文 ZIP 与 JSON 契约
         if: runner.os == 'Windows'
         shell: pwsh

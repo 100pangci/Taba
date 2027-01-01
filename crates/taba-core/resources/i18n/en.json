@@ -1653,5 +1653,10 @@
   "key.clear": "Clear this binding",
   "key.restore": "Restore this binding",
   "key.defaults": "Restore all shortcuts",
-  "key.conflict": "Key in use, reserved or invalid. Try a free Alt+letter or function key."
+  "key.conflict": "Key in use, reserved or invalid. Try a free Alt+letter or function key.",
+  "settings.remember": "Remember and reopen desktop folder",
+  "settings.tree": "Show folder tree at startup",
+  "settings.tasks": "Default task order",
+  "settings.probe": "Detect saved RAR engine again",
+  "settings.reset_session": "Reset navigation, viewer, editor and tasks"
 }

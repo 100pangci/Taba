@@ -55,16 +55,16 @@ def cli(exe, cfg, env, work):
     snapshots = []
     features = json.loads(run('--build-features').stdout)
     usage = [
-        (['test'], '缺少必填参数', 'Missing required arguments'),
-        (['test', 'file.zip', '--typo'], '无法识别的参数', 'Unknown argument'),
-        (['test', 'file.zip', '--password-stdin', '--password-stdin'], '重复指定参数', 'specified more than once'),
-        (['create', 'a.zip', 'file', '--format', 'none'], '参数值无效', 'Invalid value'),
-        (['test', 'file.zip', '--password=synthetic'], '禁止在参数中传入密码', 'Passwords cannot'),
-        (['extract', 'file.zip', '--entry', '--dest'], '--entry 缺少名称', 'Missing --entry'),
-        (['--gui', 'a', 'b'], '只接受一个路径', 'takes one path') if features['gui'] else
-        (['--gui'], '不包含桌面界面', 'no desktop interface'),
-        (['--tui', '--'], '后缺少路径', 'Missing path') if features['tui'] else
-        (['--tui'], '不包含全屏终端', 'no terminal interface'),
+        (['test'], '缺少必填参数', 'Missing required arguments', '缺少必填引數', '必須の引数がありません'),
+        (['test', 'file.zip', '--typo'], '无法识别的参数', 'Unknown argument', '無法識別的引數', '認識できない引数'),
+        (['test', 'file.zip', '--password-stdin', '--password-stdin'], '重复指定参数', 'specified more than once', '重複指定引數', '引数が重複'),
+        (['create', 'a.zip', 'file', '--format', 'none'], '参数值无效', 'Invalid value', '引數值無效', '引数の値が無効'),
+        (['test', 'file.zip', '--password=synthetic'], '禁止在参数中传入密码', 'Passwords cannot', '禁止在引數中傳入密碼', 'パスワードを引数で渡すことはできません'),
+        (['extract', 'file.zip', '--entry', '--dest'], '--entry 缺少名称', 'Missing --entry', '--entry 缺少名稱', '--entry の名前がありません'),
+        (['--gui', 'a', 'b'], '只接受一个路径', 'takes one path', '只接受一個路徑', '指定できるパスは 1 つ') if features['gui'] else
+        (['--gui'], '不包含桌面界面', 'no desktop interface', '不包含桌面介面', 'デスクトップ画面が含まれていません'),
+        (['--tui', '--'], '后缺少路径', 'Missing path', '後缺少路徑', 'の後にパスがありません') if features['tui'] else
+        (['--tui'], '不包含全屏终端', 'no terminal interface', '不包含全屏終端', '全画面ターミナルが含まれていません'),
     ]
     payload = work / 'payload.txt'
     payload.write_bytes(b'taba-cli' * 200)
@@ -73,12 +73,17 @@ def cli(exe, cfg, env, work):
     with zipfile.ZipFile(opaque, 'w') as archive:
         for name in names:
             archive.writestr(name, name.encode())
-    for lang, label, theme in [('zh-CN', '提取', 'light'), ('en', 'Extract', 'dark')]:
+    for index, (lang, label, theme, missing, method, extension) in enumerate([
+        ('zh-CN', '提取', 'light', '找不到压缩包', '实际方法', '扩展名应为 .zip'),
+        ('en', 'Extract', 'dark', 'Archive not found', 'Actual method', 'end in .zip'),
+        ('zh-TW', '提取', 'light', '找不到壓縮檔', '實際方法', '副檔名應為 .zip'),
+        ('ja', '展開', 'dark', 'アーカイブが見つかりません', '実際の圧縮方式', '拡張子を .zip'),
+    ]):
         cfg.write_text(json.dumps(dict(language=lang, theme=theme, terminal_theme=theme)))
         assert label in run('extract', '--help').stdout.decode()
         error = run('test', 'missing.zip')
         assert error.returncode and 'missing.zip' in error.stderr.decode()
-        assert ('Archive not found' if lang == 'en' else '找不到压缩包') in error.stderr.decode()
+        assert missing in error.stderr.decode()
         for command in ('list', 'test', 'create', 'extract', 'update', 'edit', 'repair', 'jobs', 'batch', 'engines'):
             help_text = run(command, '--help')
             assert not help_text.returncode and b'--help' in help_text.stdout, command
@@ -102,9 +107,9 @@ def cli(exe, cfg, env, work):
         assert not extracted.returncode and fingerprints(copied) == {n: digest(n.encode()) for n in names}
         docs.append(json.loads(extracted.stdout))
         copied.rename(work / ('opaque-' + lang))
-        for args, zh, en in usage:
+        for args, *messages in usage:
             failure = run(*args)
-            assert failure.returncode == 2 and (zh if lang == 'zh-CN' else en) in failure.stderr.decode()
+            assert failure.returncode == 2 and messages[index] in failure.stderr.decode()
             assert b'synthetic' not in failure.stdout + failure.stderr
             if args[0] in ('test', 'extract', 'create'):
                 record = run(*args, '--json')
@@ -127,8 +132,8 @@ def cli(exe, cfg, env, work):
             if structured:
                 docs.extend((item.returncode, json.loads(item.stdout)) for item in (created, invalid))
             else:
-                assert ('Actual method' if lang == 'en' else '实际方法') in created.stdout.decode()
-                assert ('end in .zip' if lang == 'en' else '扩展名应为 .zip') in invalid.stderr.decode()
+                assert method in created.stdout.decode()
+                assert extension in invalid.stderr.decode()
         target = work / 'output'
         result = run('extract', FIXTURE, '--base', 'Drivers/x64', '--entry', '打印机.inf',
                      '--entry', '打印机.cat', '--dest', target, '--json')
@@ -136,7 +141,7 @@ def cli(exe, cfg, env, work):
         docs.append(json.loads(result.stdout))
         target.rename(work / lang)
         snapshots.append(docs)
-    assert snapshots[0] == snapshots[1], 'JSON changed with language'
+    assert all(snapshot == snapshots[0] for snapshot in snapshots[1:]), 'JSON changed with language'
     return ['help', 'diagnostic', 'usage', 'list', 'test', 'missing', 'create', 'invalid_extension', 'extract', 'exit_codes', 'sha256']
 
 

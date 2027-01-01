@@ -778,6 +778,20 @@ impl Ui {
                     Field::check("solid", "settings.solid", base.solid),
                     base.theme_field(self.terminal),
                     base.language_field(),
+                    Field::check(
+                        "remember_directory",
+                        "settings.remember",
+                        base.remember_directory,
+                    ),
+                    Field::check("start_tree", "settings.tree", base.start_tree),
+                    Field::check("viewer_wrap", "viewer.wrap", base.viewer_wrap),
+                    Field::text("external_editor", "edit.app", base.editor.clone()),
+                    Field::choice(
+                        "task_order",
+                        "settings.tasks",
+                        ["queue.sort_time", "queue.sort_status", "queue.sort_size"],
+                        base.task_order as usize,
+                    ),
                     Field::text("settings_query", "settings.search", ""),
                     Field::text("settings_file", "settings.file", ""),
                     Field::choice(
@@ -814,6 +828,9 @@ impl Ui {
                             "settings.reset_layout",
                             "settings.reset_all",
                             "theme.preview_file",
+                            "settings.probe",
+                            "cmd.Integration",
+                            "settings.reset_session",
                         ],
                         0,
                     ),
@@ -1575,6 +1592,28 @@ impl Ui {
                     self.invalidate_input();
                     return Ok(true);
                 }
+                if operation == 8 {
+                    self.reset_rar();
+                    self.spawn_rar(|c| rar::probe_info(c, true));
+                    let d = self.dialogs.last_mut().unwrap();
+                    d.rar_pending = true;
+                    if let Some(Field {
+                        value: Value::Option(_, n),
+                        ..
+                    }) = d.fields.iter_mut().find(|f| f.id == "settings_action")
+                    {
+                        *n = 0;
+                    }
+                    return Ok(true);
+                }
+                if operation == 9 {
+                    if let Some(reason) = self.reason(Cmd::Integration) {
+                        self.dialogs.last_mut().unwrap().error = reason;
+                        return Ok(true);
+                    }
+                    self.execute(Cmd::Integration);
+                    return Ok(true);
+                }
                 if operation != 0 {
                     let mut draft = base.clone();
                     let defaults = Preferences::default();
@@ -1613,6 +1652,12 @@ impl Ui {
                         draft.visible = defaults.visible;
                         draft.sort = defaults.sort;
                     }
+                    if matches!(operation, 6 | 10) {
+                        draft.start_tree = false;
+                        draft.task_order = 0;
+                        draft.editor.clear();
+                        draft.viewer_wrap = true;
+                    }
                     if operation == 6 {
                         draft.bindings = Bindings::default();
                         draft.rar_engine = None;
@@ -1622,6 +1667,11 @@ impl Ui {
                     return Ok(true);
                 }
                 let mut prefs = base.clone();
+                prefs.remember_directory = d.index("remember_directory") == 1;
+                prefs.start_tree = d.index("start_tree") == 1;
+                prefs.viewer_wrap = d.index("viewer_wrap") == 1;
+                prefs.editor = d.get("external_editor").trim().to_owned();
+                prefs.task_order = d.index("task_order") as u8;
                 let cmd = *COMMANDS
                     .iter()
                     .filter(|c| c.configurable())

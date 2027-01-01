@@ -508,6 +508,11 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "solid",
                             "theme",
                             "language",
+                            "remember_directory",
+                            "start_tree",
+                            "viewer_wrap",
+                            "external_editor",
+                            "task_order",
                             "settings_query",
                             "settings_file",
                             "binding_cmd",
@@ -5771,4 +5776,27 @@ fn remapped_keys_follow_command_context_and_clear_without_rebinding_text() {
         ui.prefs.bindings.restore(Cmd::Extract).unwrap();
         assert_eq!(ui.shortcut(Cmd::Extract), "F6");
     }
+}
+
+#[test]
+fn privacy_opt_out_stops_late_recent_writes_and_keeps_editor_local() {
+    let root = sandbox();
+    let path = root.path().join("private.json");
+    let base = Preferences::default();
+    let mut private = base.clone();
+    private.remember_directory = false;
+    private.editor = "local-editor".into();
+    private
+        .save_at(&path, SaveGroup::Settings(Box::new(base.clone())))
+        .unwrap();
+    let mut stale = base;
+    stale.last = Some(root.path().to_owned());
+    stale.save_at(&path, SaveGroup::Recent).unwrap();
+    let current = Preferences::read(&path).unwrap().0;
+    assert!(current.last.is_none());
+    let export = root.path().join("safe.json");
+    current
+        .save_at(&path, SaveGroup::ExportSettings(export.clone()))
+        .unwrap();
+    assert!(!fs::read_to_string(export).unwrap().contains("local-editor"));
 }

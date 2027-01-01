@@ -1653,5 +1653,10 @@
   "key.clear": "清除此命令的绑定",
   "key.restore": "还原此命令的绑定",
   "key.defaults": "还原所有快捷键",
-  "key.conflict": "按键已占用、保留或无效。请尝试空闲的 Alt+字母或功能键。"
+  "key.conflict": "按键已占用、保留或无效。请尝试空闲的 Alt+字母或功能键。",
+  "settings.remember": "桌面记住并恢复上次目录",
+  "settings.tree": "启动时显示目录树",
+  "settings.tasks": "任务默认排序",
+  "settings.probe": "重新检测已保存的 RAR 引擎",
+  "settings.reset_session": "重置导航、查看、编辑与任务"
 }

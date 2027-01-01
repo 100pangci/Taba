@@ -55,7 +55,10 @@ with lab.Desktop(*sys.argv[1:4]) as t:
             t.key('F11', 'F12')
             dark = count % 24 == 0
             if not dark:
+                t.frame('language=Traditional')
                 t.key('F11', 'F12')
+                t.frame('language=Japanese')
+                t.key('F12', 'F12')
             t.frame('dark=true' if dark else 'dark=false', 'language=English' if dark else 'language=Chinese')
             if count < 24:
                 t.capture('dark-en' if dark else 'light-zh')

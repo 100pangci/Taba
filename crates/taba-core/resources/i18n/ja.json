@@ -1653,5 +1653,10 @@
   "key.clear": "割り当てを解除",
   "key.restore": "このキーを初期化",
   "key.defaults": "すべてのキーを初期化",
-  "key.conflict": "使用中、予約済み、または無効なキーです。空いている Alt+英字かファンクションキーを指定してください。"
+  "key.conflict": "使用中、予約済み、または無効なキーです。空いている Alt+英字かファンクションキーを指定してください。",
+  "settings.remember": "前回のフォルダーを記憶して再開",
+  "settings.tree": "起動時にツリーを表示",
+  "settings.tasks": "タスクの初期表示順",
+  "settings.probe": "保存済みの RAR エンジンを再検出",
+  "settings.reset_session": "ナビゲーション、表示、編集、タスクを初期化"
 }

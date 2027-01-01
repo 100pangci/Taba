@@ -46,7 +46,7 @@ macro_rules! transferable {
 }
 
 transferable! {
-    bindings:Bindings, language: Language, theme: ThemeChoice, terminal_theme: ThemeChoice,
+    start_tree:bool, viewer_wrap:bool, task_order:u8, bindings:Bindings, language: Language, theme: ThemeChoice, terminal_theme: ThemeChoice,
     format: Format, level: Level, conflict: Conflict, solid: bool,
     recovery_percent: Option<u8>, widths: [usize; 6], visible: [bool; 6],
     resized: [bool; 6], sort: Sort,
@@ -146,6 +146,11 @@ impl Preferences {
                     )+ };
                 }
                 merge!(
+                    remember_directory,
+                    start_tree,
+                    viewer_wrap,
+                    task_order,
+                    editor,
                     bindings,
                     widths,
                     visible,
@@ -191,7 +196,11 @@ impl Preferences {
                 latest.visible = self.visible;
                 latest.sort = self.sort;
             }
-            SaveGroup::Recent => latest.last.clone_from(&self.last),
+            SaveGroup::Recent => {
+                if latest.remember_directory {
+                    latest.last.clone_from(&self.last)
+                }
+            }
             SaveGroup::Navigation(base) => {
                 if before.is_some()
                     && latest.navigation != **base
@@ -202,7 +211,8 @@ impl Preferences {
                 latest.navigation.clone_from(&self.navigation);
             }
         }
-        if !latest.bindings.valid()
+        if latest.task_order > 2
+            || !latest.bindings.valid()
             || !actions::levels(latest.format).contains(&latest.level)
             || !latest.format.writable()
             || latest
@@ -425,6 +435,14 @@ impl Ui {
                         }
                         SaveGroup::Settings(_) | SaveGroup::ImportSettings(..) => {
                             let changed = self.prefs.rar_engine != merged.rar_engine;
+                            if self.prefs.task_order != merged.task_order {
+                                self.queue_sort = merged.task_sort();
+                            }
+                            if self.prefs.start_tree != merged.start_tree
+                                && self.sidebar.visible != merged.start_tree
+                            {
+                                self.toggle_tree();
+                            }
                             self.prefs = merged;
                             self.queue_sync_dialog();
                             if changed {
