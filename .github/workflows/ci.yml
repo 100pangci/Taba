@@ -56,7 +56,6 @@ jobs:
         run: |
           python3 -I scripts/parity.py --check
           python3 -I scripts/check_resources.py
-          python3 -I scripts/test_matrix26.py "$RUNNER_TEMP" CommandRegistry
           python3 -I -m compileall -q scripts
           for script in scripts/*.sh; do bash -n "$script"; done
           git diff --exit-code

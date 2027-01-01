@@ -4,7 +4,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import runpy
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +94,39 @@ def check_legacy_labels(reference, catalog):
         assert legacy.setdefault(source, catalog[key]) == catalog[key], key
 
 
+# Independent of the generated command table and the Rust registry.
+COMMANDS = frozenset("""
+About Actions Add Address All Anchor Append
+Back Clear CloseTab CopyFiles CopyToTab CutFiles CycleLanguage
+CycleTheme Delete DetachTab DuplicateTab Edits Enter Exit
+Extract Favorite Favorites Filter Find Help History
+Info Integration Invert Layout Locate Mouse MoveToTab
+NewTab Next NextTab Open OpenArchive OpenWith PasteFiles
+PrevTab Preview Range Refresh Rename ReopenTab Repair
+Reset RestoreSession Salvage SaveSession Select Settings TabLeft
+TabRight Tasks Test Tree Unfilter Up
+""".split())
+
+
+def audit_registry(shared, documented):
+    for source, commands in [('Rust', shared), ('parity.md', documented)]:
+        if len(commands) != len(COMMANDS) or set(commands) != COMMANDS:
+            raise ValueError(f'{source} 命令定义重复或不同 {sorted(set(commands) ^ COMMANDS)}')
+
+
+def check_registry_failures():
+    valid = sorted(COMMANDS)
+    for name in valid:
+        missing = [cmd for cmd in valid if cmd != name]
+        for invalid in (missing, missing + [missing[0]], missing + ['Unregistered']):
+            for pair in ((invalid, valid), (valid, invalid)):
+                try:
+                    audit_registry(*pair)
+                except ValueError:
+                    continue
+                raise AssertionError(f'未检测到命令表错误 {name}')
+
+
 def check():
     if not __debug__:
         raise RuntimeError("resource checks require assertions")
@@ -109,10 +141,10 @@ def check():
         check_legacy_labels(labels, catalog)
     commands = re.findall(r'^    (\w+),\d,"', (CLASSIC / "src/command.rs").read_text(encoding="utf8"), re.M)
     assert {"cmd." + cmd for cmd in commands} == {k for k in labels if k.startswith("cmd.")}
-    routes = runpy.run_path(str(ROOT / "scripts/routes30.py"))
+    check_registry_failures()
     documented = re.findall(r'^\| `([A-Za-z0-9_]+)` \|',
                             (ROOT / "docs/parity.md").read_text(encoding="utf8"), re.M)
-    routes['audit_registry'](commands, documented)
+    audit_registry(commands, documented)
     for path in (ROOT / "crates").glob("taba-*/src/**/*.rs"):
         rust = path.read_text(encoding="utf8")
         refs = re.findall(r'(?:\.(?:text|format)|Message::new|Argument::Text)\(\s*"([\w.]+)"', rust)
