@@ -86,6 +86,13 @@ fn record() -> Result<(), Box<dyn Error>> {
     let directory = executable
         .parent()
         .ok_or_else(|| io::Error::other("fixture has no parent directory"))?;
+    // Count every start, including a second receiver which loses the publish
+    // race or exits before reading a complete frame.
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("invocations.bin"))?
+        .write_all(&std::process::id().to_le_bytes())?;
     let arguments = env::args_os()
         .map(|argument| {
             argument

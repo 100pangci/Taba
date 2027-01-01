@@ -6,9 +6,9 @@ Only synthetic files and a recording-only taba.exe are used in a fresh temporary
 directory. Every worker and receiver belongs to a kill-on-close Windows job.
 The fixture is never a release artifact. This verifies direct COM activation and
 stdin delivery, not Explorer menu installation, MSIX identity or the real GUI.
-Workers have a 120-second deadline. An invocation job must contain exactly its
-Python worker and one receiver. On failure, all job processes are terminated and
-reaped before temporary files are removed. Pipe stress queries the actual stdin
+Workers have a 120-second deadline. After shell setup, each invocation must
+start exactly one process and record exactly one receiver PID. On failure, the
+job is terminated and reaped before cleanup. Pipe stress queries the actual stdin
 buffer capacity in the Windows fixture and requires a larger complete message.
 Use --self-test for the platform-independent verifier regression tests.
 """
@@ -81,6 +81,13 @@ def verify_capture(arguments: bytes, frame: bytes, executable: str, action: str,
     require(frame == encode_frame(paths), "receiver TABAPTH1 bytes differ")
 
 
+def verify_receiver(starts: bytes, worker: int, before: int, total: int) -> None:
+    require(len(starts) == 4, f"expected one receiver PID, got {len(starts)} bytes")
+    require(struct.unpack("<I", starts)[0] not in (0, worker), "invalid receiver PID")
+    require(before >= 1 and total == before + 1,
+            f"expected one new job process during COM execution, before={before} total={total}")
+
+
 def make_selection(directory: Path, action: str) -> list[str]:
     samples = directory / "samples"
     samples.mkdir()
@@ -143,6 +150,18 @@ def bind(library, name, result, arguments):
     return function
 
 
+def accounting_snapshot(handle=None):
+    # A null handle selects the calling process's immediate job, including
+    # when the runner already placed the parent in an outer Windows job.
+    query = bind(ctypes.WinDLL("kernel32", use_last_error=True), "QueryInformationJobObject",
+                 ctypes.c_int32, [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p,
+                                   ctypes.c_uint32, ctypes.c_void_p])
+    accounting = Accounting()
+    if not query(handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return accounting
+
+
 class WindowsJob:
     def __init__(self):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -152,8 +171,6 @@ class WindowsJob:
         self.close_handle = bind(kernel, "CloseHandle", ctypes.c_int32, [pointer])
         self.assign_process = bind(kernel, "AssignProcessToJobObject", ctypes.c_int32, [pointer, pointer])
         self.terminate_processes = bind(kernel, "TerminateJobObject", ctypes.c_int32, [pointer, integer])
-        self.query = bind(kernel, "QueryInformationJobObject", ctypes.c_int32,
-                          [pointer, ctypes.c_int32, pointer, integer, pointer])
         configure = bind(kernel, "SetInformationJobObject", ctypes.c_int32,
                          [pointer, ctypes.c_int32, pointer, integer])
         require(ctypes.sizeof(ExtendedLimits) == 144, "unexpected 64-bit Job Object layout")
@@ -171,17 +188,12 @@ class WindowsJob:
         if not self.assign_process(self.handle, int(process._handle)):
             raise ctypes.WinError(ctypes.get_last_error())
 
-    def wait_empty(self, expected_processes=None):
+    def wait_empty(self):
         deadline = time.monotonic() + 5
         while True:
-            accounting = Accounting()
-            if not self.query(self.handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
-                raise ctypes.WinError(ctypes.get_last_error())
+            accounting = accounting_snapshot(self.handle)
             if accounting.ActiveProcesses == 0:
-                if expected_processes is not None:
-                    require(accounting.TotalProcesses == expected_processes,
-                            f"expected {expected_processes} job processes, got {accounting.TotalProcesses}")
-                return
+                return accounting
             require(time.monotonic() < deadline, "worker left a live receiver or compiler process")
             time.sleep(0.05)
 
@@ -212,8 +224,12 @@ def run_worker(arguments: list[str], environment: dict[str, str], directory: Pat
                 f"{arguments[0]} worker exited {process.returncode}\n"
                 + errors.decode("utf-8", errors="replace")[:4000]
                 + output.decode("utf-8", errors="replace")[:4000])
-        job.wait_empty(expected_processes=2 if arguments[0] == "invoke" else None)
+        accounting = job.wait_empty()
         result = json.loads(output)
+        if arguments[0] == "invoke":
+            require(accounting.TotalTerminatedProcesses == 0, "job forcibly terminated a process")
+            verify_receiver((directory / "invocations.bin").read_bytes(), process.pid,
+                            result["setup_processes"], accounting.TotalProcesses)
         completed = True
         return result
     finally:
@@ -249,7 +265,7 @@ def check_hresult(result, operation):
     require(result == 0, f"{operation} returned HRESULT 0x{result & 0xffffffff:08x}")
 
 
-def invoke_com(directory: Path, action: str, paths: list[str]) -> None:
+def invoke_com(directory: Path, action: str, paths: list[str]) -> int:
     pointer = ctypes.c_void_p
     output_pointer = ctypes.POINTER(pointer)
     hresult = ctypes.c_int32
@@ -268,6 +284,21 @@ def invoke_com(directory: Path, action: str, paths: list[str]) -> None:
     factory, command, array = pointer(), pointer(), pointer()
     pidls = []
     try:
+        for path in paths:
+            pidl = pointer()
+            result = parse(path, None, ctypes.byref(pidl), 0, None)
+            pidls.append(pidl)
+            check_hresult(result, "SHParseDisplayName")
+            require(bool(pidl.value), "SHParseDisplayName returned a null PIDL")
+        pidl_array = (pointer * len(pidls))(*(pidl.value for pidl in pidls))
+        check_hresult(create_array(len(pidls), pidl_array, ctypes.byref(array)),
+                      "SHCreateShellItemArrayFromIDLists")
+        count = ctypes.c_uint32()
+        check_hresult(com_method(array, 7, hresult, [ctypes.POINTER(ctypes.c_uint32)])(
+            array, ctypes.byref(count)), "IShellItemArray.GetCount")
+        require(count.value == len(paths), "native shell array item count differs")
+        setup = accounting_snapshot()
+        require(setup.ActiveProcesses == 1, f"setup left {setup.ActiveProcesses} active job processes")
         library = ctypes.WinDLL(str(directory / "taba_explorer.dll"), winmode=0x900)
         get_class = bind(library, "DllGetClassObject", hresult,
                          [ctypes.POINTER(Guid), ctypes.POINTER(Guid), output_pointer])
@@ -285,25 +316,13 @@ def invoke_com(directory: Path, action: str, paths: list[str]) -> None:
         check_hresult(com_method(command, 6, hresult, [ctypes.POINTER(Guid)])(
             command, ctypes.byref(canonical)), "GetCanonicalName")
         require(bytes(canonical) == bytes(class_id), "command CLSID differs")
-        for path in paths:
-            pidl = pointer()
-            result = parse(path, None, ctypes.byref(pidl), 0, None)
-            pidls.append(pidl)
-            check_hresult(result, "SHParseDisplayName")
-            require(bool(pidl.value), "SHParseDisplayName returned a null PIDL")
-        pidl_array = (pointer * len(pidls))(*(pidl.value for pidl in pidls))
-        check_hresult(create_array(len(pidls), pidl_array, ctypes.byref(array)),
-                      "SHCreateShellItemArrayFromIDLists")
-        count = ctypes.c_uint32()
-        check_hresult(com_method(array, 7, hresult, [ctypes.POINTER(ctypes.c_uint32)])(
-            array, ctypes.byref(count)), "IShellItemArray.GetCount")
-        require(count.value == len(paths), "native shell array item count differs")
         check_hresult(com_method(command, 8, hresult, [pointer, pointer])(
             command, array, None), "IExplorerCommand.Invoke")
         release(array)
         release(command)
         release(factory)
         check_hresult(can_unload(), "final DllCanUnloadNow")
+        return setup.TotalProcesses
     finally:
         release(array)
         release(command)
@@ -328,7 +347,7 @@ def verify_invocation(directory: Path, action: str) -> dict:
         require(sum(len(path.encode("utf-16-le")) // 2 + 1 for path in paths) > 32_767,
                 "selection does not exceed the Windows command-line limit")
         require(len(frame) > 65_536, "selection is too small for the pipe regression")
-    invoke_com(directory, action, paths)
+    setup = invoke_com(directory, action, paths)
     arguments_path, input_path = directory / "argv.bin", directory / "stdin.bin"
     deadline = time.monotonic() + 10
     while not (arguments_path.is_file() and input_path.is_file()):
@@ -336,7 +355,8 @@ def verify_invocation(directory: Path, action: str) -> dict:
         time.sleep(0.02)
     verify_capture(arguments_path.read_bytes(), input_path.read_bytes(),
                    str(directory / "taba.exe"), action, paths)
-    return {"action": action, "items": len(paths), "bytes": len(frame), "pipe_stress": stress}
+    return {"action": action, "items": len(paths), "bytes": len(frame),
+            "pipe_stress": stress, "setup_processes": setup}
 
 
 def pe_machine(path: Path) -> int:
@@ -392,7 +412,8 @@ def verify(dll: Path) -> None:
                 worker_environment["TABA_EXPLORER_PIPE_STRESS"] = "1"
             result = run_worker(["invoke", str(directory), action], worker_environment, directory, 120)
             require(result.get("action") == action, "worker reported another action")
-            print(f"OK {action} items={result['items']} bytes={result['bytes']} pipe_stress={result['pipe_stress']}", flush=True)
+            print(f"OK {action} items={result['items']} bytes={result['bytes']} "
+                  f"pipe_stress={result['pipe_stress']} setup={result['setup_processes']} receivers=1", flush=True)
     print("PASS all six packaged Explorer COM invocations; isolated files and processes cleaned")
 
 
@@ -425,6 +446,17 @@ def self_test() -> None:
     import unittest
 
     class RegressionTests(unittest.TestCase):
+        def test_job_counts_exactly_one_receiver_after_setup(self):
+            pid = struct.pack("<I", 17)
+            verify_receiver(pid, 23, 1, 2)
+            verify_receiver(pid, 23, 3, 4)
+            for record in (b"", pid[:3], pid * 2, bytes(4), struct.pack("<I", 23)):
+                with self.subTest(record=record), self.assertRaises(ValueError):
+                    verify_receiver(record, 23, 1, 2)
+            for before, total in ((0, 1), (1, 1), (1, 4), (3, 5)):
+                with self.subTest(before=before, total=total), self.assertRaises(ValueError):
+                    verify_receiver(pid, 23, before, total)
+
         def test_protocol_preserves_order_and_special_characters(self):
             paths = [r"C:\synthetic\- 中文 🦀 %PATH% & (x)^!.zip", r"C:\a b\two.zip"]
             frame = encode_frame(paths)

@@ -19,7 +19,7 @@ Ubuntu 24.04 和 Windows Server 2025 分开执行 Clippy、工作区测试与 CL
 完整包从“选项 → 系统集成”或 `integration` 子命令管理。操作、脚本、升级和卸载见[系统集成](integration.md)。验收只使用全新的用户数据和合成归档。普通用户的默认应用和现有菜单都不应参与测试。
 
 - 在 Linux 安装发行版的 `desktop-file-utils`。运行 `python3 -I scripts/verify_integration.py "$exe"`，复验旧版登记迁移、并发锁、第三方接管、程序移动及中断保护。运行 `python3 -I scripts/verify_integration_gui.py "$exe" "$lab/integration-x11" x11`，再以新目录和 `wayland` 重测。脚本使用本文的隔离 KWin 环境和 Python Xlib，核对面板操作、转发清单、新窗口、五种表单的取消和实际产物。界面截图只保留不含真实路径的面板和确认页。CI 的 Xvfb 只覆盖 X11。
-- Windows x64 在 64 位 Python 及 MSVC 构建环境中运行 `python -I scripts/verify_integration_windows.py "$out/taba.exe"` 和 `python -I scripts/verify_explorer.py "$out/taba_explorer.dll"`。前者在 `HKCU\Software\TabaIntegrationTest\<随机标识>\Classes` 下核对注册表值、修复、旧登记、第三方接管和撤销。后者在临时目录直接加载 DLL，调用六个 COM 命令，把路径交给独立编译的接收夹具，比对程序参数和长清单。夹具不进发行包。自动检查不代表 Explorer 桌面交互已通过。
+- Windows x64 在 64 位 Python 及 MSVC 构建环境中运行 `python -I scripts/verify_integration_windows.py "$out/taba.exe"` 和 `python -I scripts/verify_explorer.py "$out/taba_explorer.dll"`。前者在 `HKCU\Software\TabaIntegrationTest\<随机标识>\Classes` 下核对注册表值、修复、旧登记、第三方接管和撤销。后者在临时目录构造系统选择列表，再直接加载 DLL，调用六个 COM 命令。每次从加载 DLL 到进程退出只允许新增一个进程，并独立核对接收进程的启动次数、参数和长清单。夹具不进发行包。自动检查不代表 Explorer 桌面交互已通过。
 - 隔离桌面人工复核时，先安装，再移动完整包并修复。分别在 Dolphin、Nautilus、Explorer 中右键多选含空格、中文、百分号、开头短横线的不同归档，逐页核对。Linux 再加入换行和引号。确认先取消不会交付，再执行并独立解包。撤销后检查系统默认和第三方登记原样保留。签名身份包的新式菜单单独验证。
 
 # Linux 构建与复验
