@@ -159,7 +159,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Smart layout or update verification failed' }
           python -I scripts/verify_compression.py "$out/taba.exe"
           if ($LASTEXITCODE) { throw 'Compression verification failed' }
-          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md','docs/recovery.md','docs/container-formats.md') {
+          foreach ($part in 'engine/7z.dll','engine/7z2606-src.tar.xz','engine/License.txt','engine/COPYING.txt','engine/unRarLicense.txt','third-party/cargo-licenses.tsv','third-party/cargo-notices.txt','third-party/rust/COPYRIGHT-library.html','third-party/option-ext-0.2.0.crate','third-party/FLUENT-ICONS.txt','docs/appearance.md','docs/preview.md','docs/recovery.md','docs/container-formats.md') {
             if ((Get-FileHash "$out/$part").Hash -ne (Get-FileHash $part).Hash) { throw "Invalid $part" }
           }
       - name: 保存 Windows 便携包
@@ -235,7 +235,9 @@ jobs:
           name=$(python3 -I scripts/distribution.py --stem full)
           unpack=$(mktemp -d)
           tar -xzf "dist/$name.tar.gz" --strip-components=1 -C "$unpack"
-          cmp docs/integration.md "$unpack/docs/integration.md"
+          for guide in integration appearance manual container-formats recovery preview linux parity; do
+            cmp "docs/$guide.md" "$unpack/docs/$guide.md"
+          done
           python3 -I scripts/verify_integration.py "$unpack/taba"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_display_matrix.py "$unpack/taba" "$RUNNER_TEMP/taba-views/display"

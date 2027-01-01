@@ -41,7 +41,8 @@ package() {
     cp docs/linux.md "$dir/README.md"
     if [[ $kind == full ]]; then
         mkdir "$dir/docs"
-        cp docs/integration.md "$dir/docs/"
+        cp docs/{integration,appearance,manual,container-formats,recovery,preview,linux,parity}.md "$dir/docs/"
+        cp -r docs/assets "$dir/docs/"
     fi
     (cd "$dir"; file taba engine/7z.so; ldd taba; ldd engine/7z.so; sha256sum taba engine/7z.so) >"$work/$name.elf"
     if grep 'not found' "$work/$name.elf"; then exit 1; fi
