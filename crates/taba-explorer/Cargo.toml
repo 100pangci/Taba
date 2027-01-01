@@ -1,0 +1,13 @@
+[package]
+name = "taba-explorer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "taba_explorer"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell"] }
+windows-core = "0.101"
