@@ -265,11 +265,11 @@ impl Scene {
         let tool = if t {
             1
         } else if ui.prefs.show_toolbar {
-            70
+            58
         } else {
             0
         };
-        let addr = if t { 1 } else { 34 };
+        let addr = if t { 1 } else { 32 };
         self.put(0, 0, w, h, Base, "", Target::Background, false);
         if t {
             // The path is clipped from the left by the terminal. Keep the
@@ -419,7 +419,7 @@ impl Scene {
             y += bar;
         }
         self.put(0, y, w, addr, Bar, "", Target::Background, false);
-        let seg = if t { 4 } else { 34 };
+        let seg = if t { 4 } else { 32 };
         for (i, (label, cmd)) in [("←", Cmd::Back), ("→", Cmd::Next), ("↑", Cmd::Up)]
             .into_iter()
             .enumerate()
@@ -531,7 +531,7 @@ impl Scene {
         } else {
             0
         };
-        let mark = if t { 5 } else { 40 };
+        let mark = if t { 5 } else { 32 };
         let sb = if t { 1 } else { 16 };
         let header = if t { 1 } else { 26 };
         let mut columns = vec![];
@@ -621,6 +621,8 @@ impl Scene {
             Head,
             if b.count() > 0 && b.count() == b.pos.marked.len() {
                 "[x]"
+            } else if !b.pos.marked.is_empty() {
+                "[-]"
             } else {
                 "[ ]"
             },
@@ -692,13 +694,8 @@ impl Scene {
             && ui.nav.is_none()
             && ui.message.is_empty()
             && b.view.location.filter.is_none();
-        let footer = if t {
-            3
-        } else if compact {
-            27
-        } else {
-            54
-        };
+        let sh = if t { 1 } else { 24 };
+        let footer = if t { 3 } else { sh };
         let available = (h - y - footer).max(1);
         ui.page = (available / r).max(1) as usize;
         self.list = Rect {
@@ -725,7 +722,9 @@ impl Scene {
             };
             let py = y + n as i32 * r;
             self.put(side, py, w - sb - side, r, bg, "", Target::Row(pos), false);
-            let prefix = if current {
+            let prefix = if !t {
+                ""
+            } else if current {
                 ">"
             } else if is_anchor {
                 "•"
@@ -901,9 +900,24 @@ impl Scene {
             }
             status = details.join("   ");
         }
-        let sh = if t { 1 } else { 27 };
-        self.put(0, y, w, sh, Status, status, Target::Background, false);
-        y += sh;
+        let stats_width = if t || compact {
+            w
+        } else {
+            ((status.width() as i32 + 2) * u).min(w / 2)
+        };
+        self.put(
+            0,
+            y,
+            stats_width,
+            sh,
+            Status,
+            status,
+            Target::Background,
+            false,
+        );
+        if t {
+            y += sh;
+        }
         if compact {
             return;
         }
@@ -971,10 +985,11 @@ impl Scene {
         } else {
             String::new()
         };
+        let hint_x = if t { 0 } else { stats_width };
         self.put(
-            0,
+            hint_x,
             y,
-            w,
+            w - hint_x,
             sh,
             Hint,
             format!(" {message}"),

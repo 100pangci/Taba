@@ -34,11 +34,41 @@ impl Scene {
                 true,
             );
         }
+        let titles = ui
+            .tabs
+            .order
+            .iter()
+            .map(|&id| ui.tab_title(id))
+            .collect::<Vec<_>>();
         let close = 3 * u;
         for (i, &id) in ui.tabs.order.iter().enumerate().skip(start).take(shown) {
             let hot = ui.tab_id() == id;
             let width = ((item_width - close) / u - 5).max(2) as usize;
-            let label = history_label(&ui.tab_title(id), width);
+            let title = &titles[i];
+            let label = if titles.iter().filter(|t| *t == title).count() > 1 {
+                let path = ui.tab_components(id);
+                let shared = ui
+                    .tabs
+                    .order
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i && titles[*j] == *title)
+                    .map(|(_, &other)| ui.tab_components(other))
+                    .filter(|other| *other != path)
+                    .map(|other| {
+                        path.iter()
+                            .rev()
+                            .zip(other.iter().rev())
+                            .take_while(|(a, b)| a == b)
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let start = path.len().saturating_sub(shared + 1);
+                history_label(&path[start..].join("/"), width)
+            } else {
+                history_label(title, width)
+            };
             let role = if hot { Role::Active } else { Role::Menu };
             let prefix = if hot && self.terminal { ">" } else { " " };
             self.put(

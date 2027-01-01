@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='taba-display-',dir='/tmp') as temp, lab
         t.frame('marked=2')
         frame = t.capture(tag+'-source',f'{int(1000*scale)}x{int(660*scale)}+0+0',private=True)
         t.run('magick' if shutil.which('magick') else 'convert',frame,'-strip',
-              '-fill','#323943','-draw',f'rectangle 0,{int(98*scale)-1} {int(1000*scale)},{int(132*scale)+1}',
+              '-fill','#323943','-draw',f'rectangle 0,{int(86*scale)-1} {int(1000*scale)},{int(118*scale)+1}',
               out/(tag+'-main.png'))
         t.key('F9','Right','Right','Right','Return')
         t.frame('depth=1','field=format')

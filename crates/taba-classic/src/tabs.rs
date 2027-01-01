@@ -257,6 +257,30 @@ impl Ui {
         Some(safe_text(&tip))
     }
 
+    pub(super) fn tab_components(&self, id: u64) -> Vec<String> {
+        let Some(browser) = self.page_browser(id) else {
+            return Vec::new();
+        };
+        let place = browser.place();
+        let mut parts = place
+            .source
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        for layer in place.chain.iter().chain(std::iter::once(&place.base)) {
+            parts.extend(
+                layer
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        if parts.is_empty() {
+            parts.push(self.tab_title(id));
+        }
+        parts
+    }
+
     pub(super) fn tab_title(&self, id: u64) -> String {
         let Some(b) = self.page_browser(id) else {
             return String::new();
