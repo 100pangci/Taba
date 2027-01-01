@@ -1659,5 +1659,10 @@
   "settings.tasks": "Default task order",
   "settings.probe": "Detect saved RAR engine again",
   "settings.reset_session": "Reset navigation, viewer, editor and tasks",
-  "settings.group_session": "Startup, navigation and work preferences"
+  "settings.group_session": "Startup, navigation and work preferences",
+  "layout.tools": "Show desktop toolbar",
+  "layout.counts": "Show counts in status bar",
+  "layout.size": "Show sizes in status bar",
+  "layout.position": "Show position in status bar",
+  "layout.motion": "Disable dialog fade"
 }

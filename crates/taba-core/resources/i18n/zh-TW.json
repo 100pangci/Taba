@@ -1659,5 +1659,10 @@
   "settings.tasks": "工作預設排序",
   "settings.probe": "重新偵測已儲存的 RAR 引擎",
   "settings.reset_session": "重設導覽、檢視、編輯與工作",
-  "settings.group_session": "啟動、導覽與工作偏好"
+  "settings.group_session": "啟動、導覽與工作偏好",
+  "layout.tools": "顯示桌面工具列",
+  "layout.counts": "狀態列顯示項目數",
+  "layout.size": "狀態列顯示大小",
+  "layout.position": "狀態列顯示位置",
+  "layout.motion": "關閉對話方塊淡入效果"
 }

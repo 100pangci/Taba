@@ -792,6 +792,11 @@ impl Ui {
                         ["queue.sort_time", "queue.sort_status", "queue.sort_size"],
                         base.task_order as usize,
                     ),
+                    Field::check("reduce_motion", "layout.motion", base.reduce_motion),
+                    Field::check("show_toolbar", "layout.tools", base.show_toolbar),
+                    Field::check("status_counts", "layout.counts", base.status_counts),
+                    Field::check("status_size", "layout.size", base.status_size),
+                    Field::check("status_position", "layout.position", base.status_position),
                     Field::text("settings_query", "settings.search", ""),
                     Field::text("settings_file", "settings.file", ""),
                     Field::choice(
@@ -1647,6 +1652,12 @@ impl Ui {
                         draft.default_preset = None;
                     }
                     if matches!(operation, 5 | 6) {
+                        draft.reduce_motion = false;
+                        draft.show_toolbar = true;
+                        draft.tool_order = defaults.tool_order;
+                        draft.status_counts = true;
+                        draft.status_size = true;
+                        draft.status_position = true;
                         draft.widths = defaults.widths;
                         draft.resized = defaults.resized;
                         draft.visible = defaults.visible;
@@ -1667,6 +1678,11 @@ impl Ui {
                     return Ok(true);
                 }
                 let mut prefs = base.clone();
+                prefs.reduce_motion = d.index("reduce_motion") == 1;
+                prefs.show_toolbar = d.index("show_toolbar") == 1;
+                prefs.status_counts = d.index("status_counts") == 1;
+                prefs.status_size = d.index("status_size") == 1;
+                prefs.status_position = d.index("status_position") == 1;
                 prefs.remember_directory = d.index("remember_directory") == 1;
                 prefs.start_tree = d.index("start_tree") == 1;
                 prefs.viewer_wrap = d.index("viewer_wrap") == 1;

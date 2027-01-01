@@ -67,6 +67,12 @@ pub enum Focus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub reduce_motion: bool,
+    pub show_toolbar: bool,
+    pub tool_order: [u8; 7],
+    pub status_counts: bool,
+    pub status_size: bool,
+    pub status_position: bool,
     pub remember_directory: bool,
     pub start_tree: bool,
     pub viewer_wrap: bool,
@@ -100,6 +106,12 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            reduce_motion: false,
+            show_toolbar: true,
+            tool_order: [0, 1, 2, 3, 4, 5, 6],
+            status_counts: true,
+            status_size: true,
+            status_position: true,
             remember_directory: true,
             start_tree: false,
             viewer_wrap: true,
@@ -131,6 +143,11 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn valid_toolbar(&self) -> bool {
+        let mut order = self.tool_order;
+        order.sort_unstable();
+        order == [0, 1, 2, 3, 4, 5, 6]
+    }
     fn task_sort(&self) -> queue_ui::QueueSort {
         match self.task_order {
             1 => queue_ui::QueueSort::Status,
@@ -167,6 +184,7 @@ impl Preferences {
         if v.version == 1
             && v.navigation.valid()
             && v.valid_presets()
+            && v.valid_toolbar()
             && v.task_order < 3
             && v.bindings.valid()
             && v.widths.iter().all(|&n| (6..=128).contains(&n))

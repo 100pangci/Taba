@@ -1659,5 +1659,10 @@
   "settings.tasks": "タスクの初期表示順",
   "settings.probe": "保存済みの RAR エンジンを再検出",
   "settings.reset_session": "ナビゲーション、表示、編集、タスクを初期化",
-  "settings.group_session": "起動、ナビゲーション、作業の設定"
+  "settings.group_session": "起動、ナビゲーション、作業の設定",
+  "layout.tools": "ツールバーを表示",
+  "layout.counts": "ステータスバーに件数を表示",
+  "layout.size": "ステータスバーにサイズを表示",
+  "layout.position": "ステータスバーに位置を表示",
+  "layout.motion": "ダイアログのフェードを無効化"
 }

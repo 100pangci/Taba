@@ -1659,5 +1659,10 @@
   "settings.tasks": "任务默认排序",
   "settings.probe": "重新检测已保存的 RAR 引擎",
   "settings.reset_session": "重置导航、查看、编辑与任务",
-  "settings.group_session": "启动、导航与工作偏好"
+  "settings.group_session": "启动、导航与工作偏好",
+  "layout.tools": "显示桌面工具栏",
+  "layout.counts": "状态栏显示项目数",
+  "layout.size": "状态栏显示大小",
+  "layout.position": "状态栏显示位置",
+  "layout.motion": "关闭弹窗淡入效果"
 }
