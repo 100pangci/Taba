@@ -19,14 +19,17 @@ mod recover;
 mod schedule;
 const MAX: usize = 8 * 1024 * 1024;
 fn send(s: &mut Stream, bytes: &[u8]) -> Result<()> {
-    if bytes.len() > MAX {
+    send_frame(s, bytes, MAX)
+}
+pub(super) fn send_frame(s: &mut Stream, bytes: &[u8], max: usize) -> Result<()> {
+    if bytes.len() > max {
         return Err(Error::msg(Code::Limit, "service.length"));
     }
     s.write_all(&(bytes.len() as u32).to_be_bytes())?;
     s.write_all(bytes)?;
     Ok(())
 }
-fn recv(s: &mut Stream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn recv(s: &mut Stream, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     let mut len = [0; 4];
     s.read_exact(&mut len)?;
     let size = u32::from_be_bytes(len) as usize;

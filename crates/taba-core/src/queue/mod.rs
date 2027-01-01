@@ -10,6 +10,8 @@ use std::{
 };
 #[cfg(any(windows, target_os = "linux"))]
 pub mod completion;
+#[cfg(feature = "integration")]
+pub mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod journal;
 #[cfg(any(windows, target_os = "linux"))]
@@ -28,6 +30,20 @@ mod windows;
 mod windows_acl;
 #[cfg(any(windows, target_os = "linux"))]
 pub use service::{jobs, jobs_interactive, submit, worker};
+
+#[cfg(feature = "integration")]
+pub(crate) fn integration_root(create: bool) -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    use unix as platform;
+    #[cfg(windows)]
+    use windows as platform;
+
+    let root = platform::state_path()?;
+    if !create && !root.try_exists()? {
+        return Ok(root);
+    }
+    platform::private(root)
+}
 
 /// A hint for opening F8. Never create a directory or start a worker just
 /// to show local history. The worker still verifies the store before use.
