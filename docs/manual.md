@@ -156,7 +156,7 @@ cargo tree --locked -p taba-console --features gui -e normal,build
 - `scripts/interactive.py <新名称> --exe <路径>` 直接启动 Taba 子进程并发送 Windows ConPTY 输入。记录只含输出，遇到口令回显立即失败。`scripts/terminal_edges.py` 覆盖改变尺寸、粘贴、拖动、混合选择和模式恢复。`scripts/console_probes.py` 在子进程发生真实读写后请求 Ctrl+C 取消。`scripts/task_routes.py` 验证解压及完整性测试暂停前后 Windows 进程读入计数。
 - `scripts/check_crypto.py` 在内存中生成一次性口令，检查错误口令、字典、卷尺寸、缺失中间卷、文件名加密及错误参数。`scripts/check_files.py` 覆盖真实 RAR、RAR5、独立 ZIP 读取、冲突竞争、危险名称、空目录、长路径及 SHA-256。
 - `scripts/disconnect.py` 专门启动独立的 ConPTY 测试宿主和样本进程。模拟 TUI 暂停、CLI 建包和 CLI 解压期间宿主退出，核对无半成品。另强制结束一次本脚本创建的 CLI 测试子进程，检查下次打开时的提示、说明文件预览和直接、递归误打包防护。不会操作其他进程。
-- `scripts/replay.py` 根据已核对的输出事件生成 `evidence/terminal-replay.html`。验收脚本会再次用 `--check` 核对离线页面。可选 `node scripts/test-replay.cjs` 验证章节及逐帧操作。
+
 - `scripts/range_bench.py <便携版 taba.exe>` 以 `scripts/gpui_data.py` 生成的十万条样本测量三种解压范围的显示时间，检查快速切换至仅当前项及关闭表单后的磁盘状态。
 - `scripts/desktop_bench.py` 用程序内部的 GPUI 首帧回调测新进程，测试窗口不抢焦点且自行关闭。`scripts/bench.py` 从 ConPTY 首次含目标行的输出测时间。两者均不清系统缓存，首次样本与后续中位数分开记录。需要冷启动值时，重启测试机，首次启动同版未预热的 EXE 单测一次并单列结果。
 - `scripts/check_partial.py <便携版 taba.exe>` 在独立 ConPTY 中中断 2400 个短文件的提取，对比两条输入路线的退出核对清单、CLI 退出码 130 及实际内容。`scripts/extra_routes.py <便携版 taba.exe>` 另测日期字段异常、清单展开、同名建包重试及 F8 回看。
@@ -326,7 +326,7 @@ taba view file.txt --compare 352441c2 --json
 
 在源码目录运行 `python -I scripts/verify_viewer.py <程序路径>` 可复验内容编码、嵌套路径、校验值与图片元数据。Windows 和 Linux 的脚本均用 UTF-8 输出结果和报错，重定向日志时请按 UTF-8 打开。
 
-Linux 在已准备好校验文件的包目录下设置 `TABA_DIST_DIR`，从仓库运行 `bash scripts/verify-linux.sh --phase26 --virtual-kwin --suite ui --scenario 4 --package full`，再以 `--package terminal` 复验独立终端包。此项从十万条记录中查找文档、打开 F4、返回成员目录并提取。桌面核对预览正文截图和提取字节，终端核对完整目录、面包屑、文档路径和正文。单项复验不能替代整套交互矩阵。
+大目录复测见文末的真实 ZIP 示例。查看器还需核对 F4 返回位置和提取内容。
 
 ## 编辑副本与恢复
 
@@ -409,7 +409,7 @@ bash scripts/isolated-kde.sh python -I scripts/verify_gpui_soak.py "$exe" "$lab/
 - `clipboard-ack` 每轮用 50 个独立请求窗口逐块延迟确认，检查所有权及完整字节。另在独立测试用户的新管道为 8192 字节且扩容返回 EPERM 时，运行 `clipboard-constrained` 验证发布前拒绝和空目标目录。拒绝不计入正常传输成功数。
 - `verify_gpui_soak.py` 循环进入 128 项 ZIP、预览编码、打开菜单、返回列表和切换主题与语言。时长含输入间隔和渲染等待，不能当作单帧耗时。每轮记录进程 RSS、内存高水位、线程、文件描述符、子进程、CPU 时间和临时目录字节。结束时要求正常退出且临时目录为空。
 
-交互矩阵通过后仍须核对共享命令。原 96 格和 18 项专项保留独立的 43 项命令表。新增的 18 项标签、导航与文件管理命令另行验收。资源检查会对照两组固定标识、实际注册项和对照表，不能通过减少旧表条目或把菜单可见当成操作成功来补数。第 3 格只在文件夹地址包含大小写完全匹配的 `Drivers\x64` 且返回画面显示样本压缩包的实际大小时，才给 Enter 和 Up 记分。GUI 分别用键盘和鼠标展开地址栏，只匹配包内路径，随后取消地址编辑。双确认粘贴在写入前后分别独立读取外包。60×16 终端须可操作，44×11 必须显示放大提示，恢复后继续核对选区。用 `python -I scripts/test_matrix26.py 完整包证据目录` 检查识别和反例，`TABA_DIST_DIR` 指向同一份下载包目录。把文件夹截图替换为主页时，两条命令都必须保持未测试。
+运行 `python3 -I scripts/check_resources.py` 对照共享命令、翻译与操作表，并注入缺失、重复、未知命令验证检查器。
 
 Linux 文件回收测试在独立进程内验证最后一个句柄关闭后的行为，避免并行测试在 fork 与 exec 之间暂时持有同一把锁。损坏清单用例还会复制锁句柄，核对持锁时跳过且文件保留，释放后明确拒绝回收。可运行 `cargo test --locked -p taba-core --lib`。
 

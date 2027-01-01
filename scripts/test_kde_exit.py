@@ -1,4 +1,4 @@
-"""Exercise both private KDE launchers, including a command that fails."""
+"""Exercise the private KDE launcher, including a command that fails."""
 import os
 from pathlib import Path
 import re
@@ -42,7 +42,6 @@ def check(label, script, args, expected):
 
 
 if __name__ == '__main__':
-    check('matrix', 'verify-linux.sh', ['--phase26', '--virtual-kwin', '--help'], 0)
     check('association', 'isolated-kde.sh', ['gio', 'mime', 'text/plain'], 0)
     check('failure', 'isolated-kde.sh', [sys.executable, '-I', '-c', 'raise SystemExit(23)'], 23)
     check('terminate', 'isolated-kde.sh', [sys.executable, '-I', '-c',

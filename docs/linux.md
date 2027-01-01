@@ -1,6 +1,6 @@
 # Taba · Linux x86_64 操作与部署
 
-Linux 完整包由 `scripts/build-linux.sh` 生成。用 `TABA_TEST_PYTHON=target/p2/pty-env/bin/python scripts/verify-linux.sh --phase26 --suite all --out "$(mktemp -d target/验收.XXXXXXXX)"` 复验，需 pyte、python-xlib、Xwayland、ImageMagick、Tesseract（eng、chi_sim）、7z、系统 rar 和回环 SSH。单格加 `--package full --route gui-keys --scenario 9`，未测项不计通过。
+使用 `scripts/build-linux.sh` 生成 Linux 包。用 `bash scripts/verify-linux.sh <完整包路径>` 验证校验值、功能与无显示运行。
 
 解开后保留 `engine/7z.so` 与程序的相对位置。完整包在 KDE Dolphin 中双击 `taba` 即可打开桌面。如有执行确认，请选「启动」。也可在终端运行 `./taba --gui` 或 `./taba --gui -- /路径`。交互式终端中运行 `./taba`、`./taba tui /路径` 或 `./taba 压缩包路径` 进入全屏终端。全屏终端需要真实 TTY，最小 57×15，建议至少 80×24，中文等宽字体。同一个程序支持 GUI、TUI 和 CLI。无显示会话可运行 TUI 或 CLI，仍需安装 XCB、xkbcommon 和 xkbcommon-x11 运行库。不要以 root 身份运行。仅在可信安装目录使用，不能把随包的引擎目录当作解压目标。
 
@@ -128,7 +128,7 @@ JSON v1 保持 `schema_version / command / status / data / error`。退出 0 成
 
 在 F8 后台任务列表中选择已结束的父任务，进入详情后可用“清除记录…”。默认取消，确认只清除该任务及其子项的历史记录和交付清单，保留源文件和成品。进行中或等待口令、冲突的任务不能清除。
 
-混合输入专项可用 `scripts/verify-linux.sh --phase26 --suite mixed --out <空目录>`，单独记录 GUI 和两个包的 PTY 操作，不计入纯输入成绩。
+跨盘故障专项运行 `.venv/bin/python -I scripts/cross26.py <程序路径>`，需要独立临时盘和至少 128 MiB 的样本空间。
 
 ### 文件清单和管道容量
 
@@ -172,3 +172,5 @@ Wayland 接收端提供的管道容量会随系统负载改变。Taba 在发送�
 完整包附带 `docs/preview.md`、`docs/manual.md`、`docs/appearance.md` 和格式、恢复、集成指南。文档中的源码和测试脚本链接用于开发复验。独立终端包与精简包仅附本指南和运行所需材料。三种程序都叫 `taba`，请解到各自的空目录中，保留原目录直至验证完成。先停写、退出前端并确认后台任务结束，再备份设置和仍待处理的编辑副本。回退前不要让旧版改写新任务或恢复清单。若启用过桌面集成，换路径后用完整包核对登记，再显式修复或撤销。
 
 需要随身保存偏好时用 `TABA_PORTABLE=1 ./taba`，移动时带上同目录的 `taba.settings.json`。配置副本不能替代待写回的文档。跨机器移动前先从 Ctrl+E 另存重要内容，确认目标字节，避免把编辑区和含私有路径的任务日志一起分享。
+
+PR、合并队列与分支推送均须通过 Linux 独立打包、解包和成品交互检查。仅 main 或版本标签推送汇总发行材料。
