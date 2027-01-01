@@ -754,10 +754,18 @@ impl Dialog {
             self.lines.push(base);
         }
     }
+    pub(crate) fn space_row(&self) -> Option<usize> {
+        self.messages.last().and_then(|(row, msg)| {
+            matches!(msg.key, "display.free_space" | "display.shared_space").then_some(*row)
+        })
+    }
     pub(super) fn clear_space_line(&mut self) {
         if let Some((row, msg)) = self.messages.last()
             && *row + 1 == self.lines.len()
-            && matches!(msg.key, "display.free_space" | "display.no_space_info")
+            && matches!(
+                msg.key,
+                "display.free_space" | "display.shared_space" | "display.no_space_info"
+            )
         {
             self.lines.pop();
             self.messages.pop();
@@ -949,17 +957,18 @@ impl Dialog {
             return true;
         }
         match f.id {
-            "name" | "path" | "browse" | "preset" => true,
+            "name" | "path" | "browse" | "preset" => self.pack_page == 0,
+            "advanced" => self.pack_page <= 1,
             "delete_sources" | "test_after" => self.pack_page == 3,
             "include" | "exclude" | "import_preset" | "export_preset" => self.pack_page == 2,
             "volume" | "unit" => self.pack_page == 0 && f.disabled.is_none(),
             "dict" | "algorithm" | "threads" | "solid" | "recovery" | "rev" | "cache" | "sfx" => {
-                self.pack_page == 1
+                self.pack_page == 1 && f.disabled.is_none()
             }
             _ => self.pack_page == 0,
         }
     }
-    pub(crate) fn layout_fields(&mut self, terminal: bool, visible: usize) {
+    pub(crate) fn layout_fields(&mut self, terminal: bool, visible: usize, paired: bool) {
         self.field_rows.clear();
         self.visible_field_rows = visible;
         let mut count = 0usize;
@@ -969,10 +978,11 @@ impl Dialog {
                 continue;
             }
             if terminal
-                || !matches!(
-                    field.value,
-                    Value::Link(Button::Browse | Button::ChooseFile)
-                )
+                || !(paired && matches!(field.id, "level" | "preset"))
+                    && !matches!(
+                        field.value,
+                        Value::Link(Button::Browse | Button::ChooseFile)
+                    )
             {
                 count += 1;
             }

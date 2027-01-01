@@ -274,6 +274,10 @@ impl Ui {
         };
         let Some(rx) = &state.reply else { return };
         let message = match rx.try_recv() {
+            Ok(Ok((target, _))) if state.cache.is_none() => Message::new(
+                "display.shared_space",
+                [("target", Argument::Raw(size(target)))],
+            ),
             Ok(Ok((target, staging))) => Message::new(
                 "display.free_space",
                 [

@@ -1091,14 +1091,19 @@ impl Ui {
                     d.message(Message::text("transfer.parents"));
                 }
                 match &target {
-                    Ok(p) => d.lines.push(format!("{}{}", p.display(), split_suffix)),
+                    Ok(p)
+                        if split
+                            || validation.is_some()
+                            || p.file_name() != Path::new(d.get("name")).file_name() =>
+                    {
+                        d.lines.push(format!("{}{}", p.display(), split_suffix))
+                    }
+                    Ok(_) => (),
                     Err(_) => d.message(Message::text("hint.invalid")),
                 }
-                d.message(
-                    opts.as_ref()
-                        .map(options_message)
-                        .unwrap_or_else(|e| Message::error(e.clone())),
-                );
+                if split && let Ok(options) = &opts {
+                    d.message(options_message(options));
+                }
                 d.rar_pending = false;
                 if let Some(note) = rar_note {
                     d.rar_pending = self.rar_pending.is_some();
@@ -1245,12 +1250,8 @@ impl Ui {
                 let caps = format.capabilities(level);
                 writer_controls(&mut adv.fields, format, level, self.rar_probe.as_ref());
                 if password {
-                    adv.fields.retain(|field| {
-                        matches!(
-                            field.id,
-                            "pass" | "again" | "show" | "headers" | "encrypted"
-                        )
-                    });
+                    adv.fields
+                        .retain(|field| matches!(field.id, "pass" | "again" | "show" | "headers"));
                 }
                 if adv.fields[0].disabled.is_some() {
                     adv.tab(1);

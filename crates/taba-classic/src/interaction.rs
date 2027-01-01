@@ -1407,7 +1407,7 @@ impl Ui {
                 .position(|f| {
                     d.visible_field(f)
                         && f.disabled.is_none()
-                        && !matches!(f.id, "name" | "path" | "browse" | "preset")
+                        && !matches!(f.id, "name" | "path" | "browse" | "preset" | "advanced")
                 })
                 .unwrap_or(0);
         }
