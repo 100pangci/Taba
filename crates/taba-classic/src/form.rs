@@ -1005,7 +1005,7 @@ impl Dialog {
                 continue;
             }
             if terminal
-                || !(paired && matches!(field.id, "level" | "preset" | "unit"))
+                || !(paired && matches!(field.id, "level" | "advanced" | "unit"))
                     && !matches!(
                         field.value,
                         Value::Link(Button::Browse | Button::ChooseFile)

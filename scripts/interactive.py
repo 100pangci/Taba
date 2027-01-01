@@ -497,7 +497,7 @@ def encrypted(c, protected):
     if c.mouse:
         c.label("压缩格式")
         c.label("  7z")
-        c.label("字典、分卷与密码")
+        c.label("更多选项")
         c.wait("自定义容量")
         c.label("字典上限", last=True)
         c.label("  1 MiB")

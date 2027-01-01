@@ -1201,6 +1201,21 @@ impl Ui {
                     Field::text("name", "settings.preset_title", ""),
                     Field::check("include_path", "settings.preset_path", false),
                 ];
+                if d.fields
+                    .iter()
+                    .any(|f| f.id == "set_password" && f.disabled.is_none())
+                {
+                    let required = d.advanced.iter().any(|f| {
+                        matches!(f.id, "encrypted" | "headers") && f.index() == 1
+                            || f.id == "pass"
+                                && matches!(&f.value,Value::Edit(ed) if !ed.text.is_empty())
+                    });
+                    dialog.fields.push(Field::check(
+                        "encrypted",
+                        "form.password_required",
+                        required,
+                    ));
+                }
                 self.push(dialog)
             }
             (Sheet::SavePreset, Button::Ok) => {
@@ -1223,6 +1238,7 @@ impl Ui {
                 prefs.add_preset(Preset {
                     directory,
                     background: parent.index("background") == 1,
+                    encrypted: d.index("encrypted") == 1 || options.encrypt_names,
                     cache_dir: options.cache_dir.clone(),
                     ..Preset::from_options(name, &options)
                 })?;
@@ -1250,8 +1266,10 @@ impl Ui {
                 let caps = format.capabilities(level);
                 writer_controls(&mut adv.fields, format, level, self.rar_probe.as_ref());
                 if password {
-                    adv.fields
-                        .retain(|field| matches!(field.id, "pass" | "again" | "show" | "headers"));
+                    adv.fields.retain(|field| {
+                        matches!(field.id, "pass" | "again" | "show")
+                            || field.id == "headers" && field.disabled.is_none()
+                    });
                 }
                 if adv.fields[0].disabled.is_some() {
                     adv.tab(1);

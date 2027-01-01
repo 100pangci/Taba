@@ -1340,8 +1340,12 @@ impl Scene {
         };
         // Never put confirmation, cancellation or errors below the viewport.
         // Scroll the field rows separately from the preview and help text.
-        let chrome = if packing { r } else { 0 }
-            + top
+        let section_gap = if !t && packing && height >= 500 { 8 } else { 0 };
+        let chrome = if packing {
+            r + section_gap * if d.pack_page == 0 { 3 } else { 1 }
+        } else {
+            0
+        } + top
             + gap * 2
             + line
             + r * button_rows
@@ -1702,7 +1706,7 @@ impl Scene {
             let width = inner / 6;
             for (i, key) in pages.iter().enumerate() {
                 let role = if i == d.pack_page {
-                    Role::Active
+                    if t { Role::Active } else { Role::Head }
                 } else if i >= 4 {
                     Role::Off
                 } else {
@@ -1714,23 +1718,31 @@ impl Scene {
                     width,
                     r,
                     role,
-                    lang.text(key),
+                    if !t && i == d.pack_page {
+                        format!("• {}", lang.text(key))
+                    } else {
+                        lang.text(key).to_owned()
+                    },
                     Target::PackPage(i),
                     true,
                 );
             }
-            field_y += r;
+            field_y += r + section_gap;
         }
+        let inline_save = paired && all_rows == nf;
         let mut dropdown = None;
         for (i, f) in d.fields.iter().enumerate() {
             if !(d.first_field_row..d.first_field_row + nf as usize).contains(&d.field_rows[i]) {
                 continue;
             }
-            let second = paired && matches!(f.id, "level" | "preset" | "unit");
+            if packing && d.pack_page == 0 && matches!(f.id, "format" | "set_password") {
+                field_y += section_gap;
+            }
+            let second = paired && matches!(f.id, "level" | "advanced" | "unit");
             let half = paired
                 && matches!(
                     f.id,
-                    "format" | "level" | "advanced" | "preset" | "volume" | "unit"
+                    "format" | "level" | "advanced" | "method" | "volume" | "unit"
                 );
             let inner = if half { (inner - 12) / 2 } else { inner };
             let left = if second { left + inner + 12 } else { left };
@@ -1771,7 +1783,13 @@ impl Scene {
                     Value::Check(v) => {
                         value = format!("[{}] {field_label}", if *v { "x" } else { " " })
                     }
-                    Value::Line(s) if f.id == "method" => value = lang.text(s).to_owned(),
+                    Value::Line(s) if f.id == "method" => {
+                        value = if paired && s == "form.deflate" {
+                            "Deflate".to_owned()
+                        } else {
+                            lang.text(s).to_owned()
+                        }
+                    }
                     Value::Link(b) => value = lang.text(b.label_id()).into(),
                     _ => (),
                 }
@@ -1895,7 +1913,14 @@ impl Scene {
                     false,
                 );
             }
-            let action = if matches!(f.value, Value::Edit(ref ed) if !ed.text.is_empty())
+            let action = if inline_save && f.id == "preset" {
+                let label = lang.text(Button::SavePreset.label_id());
+                Some((
+                    (label.width() as i32 * u + 32).min(inner / 3),
+                    Target::Button(Button::SavePreset),
+                    label,
+                ))
+            } else if matches!(f.value, Value::Edit(ref ed) if !ed.text.is_empty())
                 && (!packing || f.id == "name")
             {
                 Some((
@@ -1939,7 +1964,11 @@ impl Scene {
                     fy,
                     aw - if t { 0 } else { 2 },
                     fh,
-                    Role::Button,
+                    if inline_save && f.id == "preset" && d.button() == Some(Button::SavePreset) {
+                        Role::Active
+                    } else {
+                        Role::Button
+                    },
                     label,
                     target,
                     true,
@@ -2101,6 +2130,9 @@ impl Scene {
         let mut bx = x + w - inset;
         let manager = matches!(d.sheet, Sheet::Tasks | Sheet::QueueActions { .. });
         for (i, &b) in d.buttons.iter().enumerate().rev() {
+            if inline_save && b == Button::SavePreset {
+                continue;
+            }
             if (i + 1).is_multiple_of(per_row) {
                 bx = x + w - inset;
             }
