@@ -388,6 +388,7 @@
   "usage.see": "請執行 {help} 檢視用法",
   "usage.passarg": "禁止在引數中傳入密碼。請使用 --password-stdin 和重定向的標準輸入。",
   "cli.nodisplay": "無法開啟桌面介面，未檢測到 X11 或 Wayland 圖形工作階段。",
+  "cli.display_connect": "無法連線到顯示伺服器。請檢查圖形工作階段中的 WAYLAND_DISPLAY 或 DISPLAY，或使用終端機模式。",
   "usage.nogui": "此構建不包含桌面介面，請使用完整版。",
   "usage.notui": "此構建不包含全屏終端，請使用終端版或完整版。",
   "usage.missing": "-- 後缺少路徑。",

@@ -136,6 +136,23 @@ impl Inbox {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn check_display() -> taba_core::Result<()> {
+    // GPUI panics if the initial display connection fails. Probe only for a
+    // new instance, in GPUI's backend order. An inherited WAYLAND_SOCKET is
+    // single-use and must be left for GPUI itself.
+    let connected = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        std::env::var_os("WAYLAND_SOCKET").is_some()
+            || wayland_client::Connection::connect_to_env().is_ok()
+    } else {
+        x11rb::xcb_ffi::XCBConnection::connect(None).is_ok()
+    };
+    if !connected {
+        return Err(Error::msg(Code::Io, "cli.display_connect"));
+    }
+    Ok(())
+}
+
 pub(super) fn run(request: Launch) -> taba_core::Result<()> {
     let start = std::time::Instant::now();
     let measure = std::env::var_os("TABA_STARTUP_PROBE").is_some_and(|v| v == "1")
@@ -154,6 +171,8 @@ pub(super) fn run(request: Launch) -> taba_core::Result<()> {
         Instance::Primary(_) => Some(Inbox(recv)),
         Instance::Independent => None,
     };
+    #[cfg(target_os = "linux")]
+    check_display()?;
     let mut ui = Ui::from_launch(request, Preferences::load())?;
     ui.resume_edits();
     super::desktop(ui, measure.then_some(start), inbox);

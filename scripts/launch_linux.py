@@ -69,6 +69,11 @@ def main():
         captured = subprocess.run([exe], cwd=root, env=marked, input=b'',
                                   capture_output=True, timeout=8)
         assert captured.returncode == 0 and captured.stdout == bare.stdout and not captured.stderr
+        for display in [dict(DISPLAY=':65534'), dict(WAYLAND_DISPLAY=str(Path(root) / 'absent'))]:
+            failed = subprocess.run([exe, '--gui'], cwd=root, env=dict(env, **display),
+                                    input=b'', capture_output=True, timeout=8)
+            assert failed.returncode == 1 and not failed.stdout
+            assert b'DISPLAY' in failed.stderr and b'panicked' not in failed.stderr
         # An SSH session can have a forwarded display and no TTY.
         remote = subprocess.run([exe], cwd=root, env=dict(marked, SSH_CONNECTION='synthetic'),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

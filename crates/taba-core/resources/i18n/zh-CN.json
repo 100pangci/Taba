@@ -388,6 +388,7 @@
   "usage.see": "请运行 {help} 查看用法",
   "usage.passarg": "禁止在参数中传入密码。请使用 --password-stdin 和重定向的标准输入。",
   "cli.nodisplay": "无法打开桌面界面，未检测到 X11 或 Wayland 图形会话。",
+  "cli.display_connect": "无法连接显示服务器。请检查图形会话中的 WAYLAND_DISPLAY 或 DISPLAY，或使用终端模式。",
   "usage.nogui": "此构建不包含桌面界面，请使用完整版。",
   "usage.notui": "此构建不包含全屏终端，请使用终端版或完整版。",
   "usage.missing": "-- 后缺少路径。",

@@ -388,6 +388,7 @@
   "usage.see": "See {help}",
   "usage.passarg": "Passwords cannot be passed as arguments. Use --password-stdin with redirected input.",
   "cli.nodisplay": "Cannot open the desktop. No X11 or Wayland session was detected.",
+  "cli.display_connect": "Cannot connect to the display server. Check WAYLAND_DISPLAY or DISPLAY in your graphical session, or use terminal mode.",
   "usage.nogui": "This build has no desktop interface. Use the full build.",
   "usage.notui": "This build has no terminal interface. Use the terminal or full build.",
   "usage.missing": "Missing path after --.",
