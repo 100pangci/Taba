@@ -1703,6 +1703,8 @@ fn two_windows_merge_preferences_and_protect_existing_data() {
     b.save_at(&file, SaveGroup::Recent).unwrap();
     b.visible[2] = false;
     b.widths[1] = 22;
+    b.column_order.swap(1, 2);
+    b.tree_width = 24;
     b.save_at(&file, SaveGroup::Layout(0)).unwrap();
     let (v, _) = Preferences::read(&file).unwrap();
     assert_eq!(
@@ -1712,6 +1714,8 @@ fn two_windows_merge_preferences_and_protect_existing_data() {
     assert_eq!(v.last, b.last);
     assert_eq!(v.visible, b.visible);
     assert_eq!(v.widths, b.widths);
+    assert_eq!(v.column_order, b.column_order);
+    assert_eq!(v.tree_width, 24);
     let bytes = fs::read(&file).unwrap();
     assert_eq!(
         save_sidecar(&file, initial.as_ref(), b"bad")
@@ -5874,6 +5878,37 @@ fn desktop_drag_reorders_without_running_or_changing_terminal() {
     let mut tty = Ui::new(root.path(), true, saved);
     settle(&mut tty);
     assert_eq!(frame(&mut tty).hit(4, 2), Target::Command(Cmd::Add));
+}
+
+#[test]
+fn file_pane_dividers_and_header_order_follow_the_displayed_scene() {
+    let root = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(root.path(), terminal);
+        let scene = frame(&mut ui);
+        let (x, y) = point(&scene, &Target::Header(1));
+        let (end, _) = point(&scene, &Target::Header(2));
+        ui.pointer(&scene, x, y, Pointer::Left, Mods::default());
+        ui.pointer(&scene, end, y, Pointer::Move, Mods::default());
+        ui.pointer(&scene, end, y, Pointer::Up, Mods::default());
+        let after = frame(&mut ui);
+        assert!(point(&after, &Target::Header(2)).0 < point(&after, &Target::Header(1)).0);
+        ui.focus = Focus::Header;
+        ui.active = 0;
+        keys(&mut ui, "right");
+        assert_eq!(ui.active, 2);
+        click(&mut ui, Target::Divider(2));
+        click(&mut ui, Target::Divider(2));
+        assert!(ui.prefs.resized[2]);
+        keys(&mut ui, "alt-d");
+        let scene = frame(&mut ui);
+        let (x, y) = point(&scene, &Target::TreeDivider);
+        let end = x - 3 * scene.unit;
+        ui.pointer(&scene, x, y, Pointer::Left, Mods::default());
+        ui.pointer(&scene, end, y, Pointer::Move, Mods::default());
+        ui.pointer(&scene, end, y, Pointer::Up, Mods::default());
+        assert!(frame(&mut ui).list.x < scene.list.x);
+    }
 }
 
 #[test]

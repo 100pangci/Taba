@@ -87,6 +87,7 @@ pub struct Preferences {
     pub format: Format,
     pub level: Level,
     pub conflict: Conflict,
+    pub column_order: [usize; 6],
     pub widths: [usize; 6],
     pub visible: [bool; 6],
     pub sort: Sort,
@@ -126,6 +127,7 @@ impl Default for Preferences {
             format: Format::Zip,
             level: Level::Normal,
             conflict: Conflict::Ask,
+            column_order: default_columns(),
             widths: [36, 14, 16, 21, 14, 11],
             visible: [true; 6],
             sort: Sort::default(),
@@ -143,6 +145,16 @@ impl Default for Preferences {
             navigation: NavigationSettings::default(),
         }
     }
+}
+fn default_columns() -> [usize; 6] {
+    [0, 1, 2, 3, 4, 5]
+}
+fn valid_columns(mut order: [usize; 6]) -> bool {
+    if order[0] != 0 {
+        return false;
+    }
+    order.sort_unstable();
+    order == default_columns()
 }
 impl Preferences {
     fn valid_toolbar(&self) -> bool {
@@ -187,6 +199,7 @@ impl Preferences {
             && v.navigation.valid()
             && v.valid_presets()
             && v.valid_toolbar()
+            && valid_columns(v.column_order)
             && v.task_order < 3
             && v.bindings.valid()
             && v.widths.iter().all(|&n| (6..=128).contains(&n))

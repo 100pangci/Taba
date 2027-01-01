@@ -620,6 +620,7 @@ impl Ui {
             }
             Reset => {
                 let mut p = self.prefs.clone();
+                p.column_order = default_columns();
                 p.tree_width = 0;
                 p.widths = Preferences::default().widths;
                 p.resized = [false; 6];
@@ -1790,11 +1791,19 @@ impl Ui {
                 _ => 1,
             };
             if k == "left" || k == "right" {
-                for _ in 0..n {
-                    self.active = (self.active + if k == "left" { n - 1 } else { 1 }) % n;
-                    if self.focus != Focus::Header || self.prefs.visible[self.active] {
-                        break;
+                if self.focus == Focus::Header {
+                    let order = self.prefs.column_order;
+                    let mut pos = order.iter().position(|&i| i == self.active).unwrap_or(0);
+                    for _ in 0..order.len() {
+                        pos = (pos + if k == "left" { order.len() - 1 } else { 1 }) % order.len();
+                        let col = order[pos];
+                        if col < n && self.prefs.visible[col] {
+                            self.active = col;
+                            break;
+                        }
                     }
+                } else {
+                    self.active = (self.active + if k == "left" { n - 1 } else { 1 }) % n;
                 }
             } else {
                 match self.focus {
@@ -2072,6 +2081,23 @@ impl Ui {
                 }
             }
             match (&c.target, &hit) {
+                (Target::Header(from), Target::Header(to))
+                    if *from != 0 && *to != 0 && from != to =>
+                {
+                    let order = &mut self.prefs.column_order;
+                    if let (Some(a), Some(b)) = (
+                        order.iter().position(|i| i == from),
+                        order.iter().position(|i| i == to),
+                    ) {
+                        if a < b {
+                            order[a..=b].rotate_left(1);
+                        } else {
+                            order[b..=a].rotate_right(1);
+                        }
+                        self.dirty = true;
+                    }
+                    return;
+                }
                 (Target::Tab(id), Target::Tab(dest) | Target::CloseTab(dest)) => {
                     self.reorder_tab(*id, *dest);
                     return;

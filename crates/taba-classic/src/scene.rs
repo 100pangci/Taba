@@ -585,7 +585,13 @@ impl Scene {
         let max_offset = (width + side + mark + sb - w).max(0);
         if ui.focus == Focus::Header && ui.active < limit {
             let space = (w - side - mark - sb - widths[0]).max(0);
-            let before = (1..ui.active)
+            let before = ui
+                .prefs
+                .column_order
+                .into_iter()
+                .skip(1)
+                .take_while(|&i| i != ui.active)
+                .filter(|&i| i < limit)
                 .filter(|&i| ui.prefs.visible[i])
                 .map(|i| widths[i])
                 .sum::<i32>();
@@ -639,7 +645,7 @@ impl Scene {
             here: false,
             anchor: false,
         });
-        for i in 0..limit {
+        for i in ui.prefs.column_order.into_iter().filter(|&i| i < limit) {
             if !ui.prefs.visible[i] {
                 continue;
             }
