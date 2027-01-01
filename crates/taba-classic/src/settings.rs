@@ -11,6 +11,7 @@ pub(super) enum SaveGroup {
     },
     Settings(Box<Preferences>),
     ExportSettings(PathBuf),
+    PreviewTheme(PathBuf, bool),
     ImportSettings(PathBuf, Box<Preferences>),
     Presets(Vec<Preset>),
     ImportPreset(PathBuf),
@@ -65,6 +66,24 @@ impl Preferences {
         c: &Control,
         publish: impl FnOnce(&Path, Option<&Stamp>, &[u8]) -> Result<()>,
     ) -> Result<Self> {
+        if let SaveGroup::PreviewTheme(input, terminal) = group {
+            use std::io::Read;
+            let before = stamp(input)?;
+            let mut bytes = Vec::new();
+            open_snapshot(input, &before)?
+                .take(16385)
+                .read_to_end(&mut bytes)
+                .map_err(|e| Error::io(e, input))?;
+            if bytes.len() > 16384 || stamp(input)? != before {
+                return Err(Error::option("theme.invalid").at(input));
+            }
+            let palette = serde_json::from_slice(&bytes)
+                .map_err(|_| Error::option("theme.invalid").at(input))?;
+            let mut preview = self.clone();
+            *preview.theme_mut(*terminal) = ThemeChoice::Custom(palette);
+            c.commit()?;
+            return Ok(preview);
+        }
         if let SaveGroup::ExportSettings(output) = group {
             let bytes = serde_json::to_vec_pretty(&Portable::from_settings(self))
                 .map_err(|_| Error::option("settings.encode"))?;
@@ -112,7 +131,9 @@ impl Preferences {
             return Err(Error::msg(Code::ReadOnly, "error.settings_readonly").at(path));
         }
         match group {
-            SaveGroup::ImportSettings(..) | SaveGroup::ExportSettings(_) => unreachable!(),
+            SaveGroup::PreviewTheme(..)
+            | SaveGroup::ImportSettings(..)
+            | SaveGroup::ExportSettings(_) => unreachable!(),
             SaveGroup::Settings(base) => {
                 macro_rules! merge {
                     ($($field:ident),+) => { $(
@@ -373,13 +394,33 @@ impl Ui {
                     }
                     self.invalidate_input();
                 }
+                Ok(merged) if matches!(mode, SaveGroup::PreviewTheme(..)) => {
+                    if let Some(i) = index {
+                        let d = &mut self.dialogs[i];
+                        d.preview_theme = Some(merged.theme_for(self.terminal));
+                        for (n, field) in d.fields.iter_mut().enumerate() {
+                            if field.id == "theme" {
+                                *field = merged.theme_field(self.terminal);
+                                d.focus = n;
+                            } else if field.id == "settings_action"
+                                && let Value::Option(_, choice) = &mut field.value
+                            {
+                                *choice = 0;
+                            }
+                        }
+                        d.set_problem(lang, Message::text("theme.confirm"));
+                    }
+                    self.invalidate_input();
+                }
                 Ok(merged) => {
                     if let Some(i) = index {
                         self.dialogs.remove(i);
                     }
                     self.invalidate_input();
                     match mode {
-                        SaveGroup::Appearance { .. } => unreachable!(),
+                        SaveGroup::PreviewTheme(..) | SaveGroup::Appearance { .. } => {
+                            unreachable!()
+                        }
                         SaveGroup::Settings(_) | SaveGroup::ImportSettings(..) => {
                             let changed = self.prefs.rar_engine != merged.rar_engine;
                             self.prefs = merged;

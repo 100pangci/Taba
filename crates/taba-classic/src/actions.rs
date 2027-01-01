@@ -791,6 +791,7 @@ impl Ui {
                             "settings.reset_archive",
                             "settings.reset_layout",
                             "settings.reset_all",
+                            "theme.preview_file",
                         ],
                         0,
                     ),
@@ -1555,13 +1556,15 @@ impl Ui {
                 if operation != 0 {
                     let mut draft = base.clone();
                     let defaults = Preferences::default();
-                    if matches!(operation, 1 | 2) {
+                    if matches!(operation, 1 | 2 | 7) {
                         let input = d.get("settings_file").trim();
                         if input.is_empty() {
                             return Err(Error::option("settings.file"));
                         }
                         let path = normal(&resolve_input(&d.directory, input))?;
-                        let group = if operation == 1 {
+                        let group = if operation == 7 {
+                            SaveGroup::PreviewTheme(path, self.terminal)
+                        } else if operation == 1 {
                             SaveGroup::ExportSettings(path)
                         } else {
                             SaveGroup::ImportSettings(path, Box::new(draft.clone()))
@@ -1646,7 +1649,7 @@ impl Ui {
                     }
                     Some(normal(&raw)?)
                 };
-                let theme = ThemeChoice::ALL[d.index("theme")];
+                let theme = self.theme();
                 let language = Language::ALL[d.index("language")];
                 prefs.language = language;
                 *prefs.theme_mut(self.terminal) = theme;

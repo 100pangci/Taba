@@ -5697,3 +5697,54 @@ fn viewer_prompts_before_plaintext_and_never_reopens_a_dismissed_result() {
         assert_eq!(fs::read(&source).unwrap(), original);
     }
 }
+
+#[test]
+fn custom_theme_preview_is_scoped_to_the_draft_and_carrier() {
+    for terminal in [true, false] {
+        let root = sandbox();
+        let path = root.path().join("colors.json");
+        let mut ui = run(root.path(), terminal);
+        ui.prefs = Preferences::read(&Preferences::write_path()).unwrap().0;
+        let old = ui.theme();
+        let other = ui.prefs.theme_for(!terminal);
+        let preview = |ui: &mut Ui| {
+            let d = ui.dialogs.last_mut().unwrap();
+            d.set("settings_file", path.display().to_string());
+            let field = d
+                .fields
+                .iter_mut()
+                .find(|f| f.id == "settings_action")
+                .unwrap();
+            let Value::Option(choices, choice) = &mut field.value else {
+                panic!()
+            };
+            *choice = choices
+                .iter()
+                .position(|k| k == "theme.preview_file")
+                .unwrap();
+            ui.press(Button::Ok);
+            settle(ui);
+        };
+        ui.execute(Cmd::Settings);
+        fs::write(&path, "{}").unwrap();
+        preview(&mut ui);
+        assert_eq!(ui.theme(), old);
+        assert!(ui.dialogs.last().unwrap().preview_theme.is_none());
+        fs::write(&path, include_str!("../resources/themes/dark.json")).unwrap();
+        preview(&mut ui);
+        assert!(matches!(ui.theme(), ThemeChoice::Custom(_)));
+        assert_eq!(ui.prefs.theme_for(terminal), old);
+        ui.key("escape", false);
+        assert_eq!(ui.theme(), old);
+        ui.execute(Cmd::Settings);
+        preview(&mut ui);
+        ui.press(Button::Ok);
+        settle(&mut ui);
+        assert!(ui.dialogs.is_empty());
+        assert!(matches!(
+            ui.prefs.theme_for(terminal),
+            ThemeChoice::Custom(_)
+        ));
+        assert_eq!(ui.prefs.theme_for(!terminal), other);
+    }
+}

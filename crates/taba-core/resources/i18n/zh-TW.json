@@ -1640,5 +1640,9 @@
   "settings.reset_archive": "重設壓縮與解壓縮",
   "settings.reset_layout": "重設檔案清單",
   "settings.reset_all": "還原預設值，保留預設組合和記錄",
-  "settings.not_found": "找不到相符的可編輯設定"
+  "settings.not_found": "找不到相符的可編輯設定",
+  "theme.custom": "自訂佈景主題",
+  "theme.preview_file": "從上方路徑預覽佈景主題",
+  "theme.invalid": "佈景主題無效或對比度不足",
+  "theme.confirm": "已預覽佈景主題，確定儲存，Esc 放棄"
 }

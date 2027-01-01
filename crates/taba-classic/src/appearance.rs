@@ -5,6 +5,8 @@ macro_rules! themes {
     ($($variant:ident => ($tag:literal, $label:literal, $dark:literal)),+ $(,)?) => {
         #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
         pub enum ThemeChoice {
+            #[serde(rename = "custom")]
+            Custom(Palette),
             $(#[serde(rename = $tag)] $variant,)+
             #[default]
             #[serde(other, rename = "system")]
@@ -23,6 +25,7 @@ macro_rules! themes {
             pub fn dark(self, system_dark: bool) -> bool {
                 match self {
                     Self::System => system_dark,
+                    Self::Custom(p) => p.is_dark(),
                     $(Self::$variant => $dark,)+
                 }
             }
@@ -30,12 +33,14 @@ macro_rules! themes {
                 match self {
                     Self::System if terminal => "theme.default",
                     Self::System => "theme.auto",
+                    Self::Custom(_) => "theme.custom",
                     $(Self::$variant => $label,)+
                 }
             }
-            pub fn palette(self, system_dark: bool) -> &'static Palette {
+            pub fn palette(&self, system_dark: bool) -> &Palette {
+                if let Self::Custom(p) = self { return p; }
                 match self.resolved(system_dark) {
-                    Self::System => unreachable!(),
+                    Self::System | Self::Custom(_) => unreachable!(),
                     $(Self::$variant => {
                         static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
                             Palette::parse(include_str!(concat!("../resources/themes/", $tag, ".json")))
@@ -71,11 +76,16 @@ impl Preferences {
         }
     }
     pub(crate) fn theme_field(&self, terminal: bool) -> Field {
+        let current = self.theme_for(terminal);
+        let mut choices = ThemeChoice::ALL.to_vec();
+        if matches!(current, ThemeChoice::Custom(_)) {
+            choices.push(current);
+        }
         Field::choice(
             "theme",
             "theme.label",
-            ThemeChoice::ALL.iter().map(|choice| choice.label(terminal)),
-            index(ThemeChoice::ALL, self.theme_for(terminal)),
+            choices.iter().map(|choice| choice.label(terminal)),
+            index(&choices, current),
         )
     }
     pub(crate) fn language_field(&self) -> Field {
@@ -105,7 +115,18 @@ impl Ui {
     pub fn theme(&self) -> ThemeChoice {
         self.settings_preview().map_or_else(
             || self.prefs.theme_for(self.terminal),
-            |d| ThemeChoice::ALL[d.index("theme")],
+            |d| {
+                ThemeChoice::ALL
+                    .get(d.index("theme"))
+                    .copied()
+                    .or(d.preview_theme)
+                    .unwrap_or_else(|| {
+                        d.settings_base
+                            .as_deref()
+                            .unwrap_or(&self.prefs)
+                            .theme_for(self.terminal)
+                    })
+            },
         )
     }
     pub fn language(&self) -> Language {

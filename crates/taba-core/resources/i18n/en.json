@@ -1640,5 +1640,9 @@
   "settings.reset_archive": "Reset packing and extraction",
   "settings.reset_layout": "Reset file list layout",
   "settings.reset_all": "Restore defaults, keep presets and history",
-  "settings.not_found": "No matching editable setting"
+  "settings.not_found": "No matching editable setting",
+  "theme.custom": "Custom theme",
+  "theme.preview_file": "Preview theme from file above",
+  "theme.invalid": "Invalid theme or insufficient contrast",
+  "theme.confirm": "Theme preview. OK to save, Esc to discard."
 }

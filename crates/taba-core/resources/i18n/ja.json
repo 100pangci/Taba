@@ -1640,5 +1640,9 @@
   "settings.reset_archive": "圧縮と展開をリセット",
   "settings.reset_layout": "ファイル一覧の配置をリセット",
   "settings.reset_all": "プリセットと履歴を残して初期化",
-  "settings.not_found": "該当する編集可能な設定がありません"
+  "settings.not_found": "該当する編集可能な設定がありません",
+  "theme.custom": "カスタムテーマ",
+  "theme.preview_file": "上記ファイルのテーマをプレビュー",
+  "theme.invalid": "テーマが無効か、コントラストが不足しています",
+  "theme.confirm": "テーマをプレビュー中。決定で保存、Esc で取り消し"
 }

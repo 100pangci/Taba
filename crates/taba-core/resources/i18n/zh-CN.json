@@ -1640,5 +1640,9 @@
   "settings.reset_archive": "重置压缩与解压",
   "settings.reset_layout": "重置文件列表",
   "settings.reset_all": "恢复默认，保留预设和记录",
-  "settings.not_found": "未找到可编辑的匹配设置"
+  "settings.not_found": "未找到可编辑的匹配设置",
+  "theme.custom": "自定义主题",
+  "theme.preview_file": "从上方路径预览主题",
+  "theme.invalid": "主题文件无效或对比度不足",
+  "theme.confirm": "已预览主题，确定保存，Esc 放弃"
 }

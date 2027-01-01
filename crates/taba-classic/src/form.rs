@@ -594,6 +594,7 @@ pub struct Dialog {
     pub(crate) target_edited: bool,
     pub(crate) binding: Binding,
     pub(crate) settings_base: Option<Arc<Preferences>>,
+    pub(crate) preview_theme: Option<ThemeChoice>,
     pub(crate) backend_lookup: Option<(usize, mpsc::Receiver<(bool, PathBuf)>)>,
     /// Captured when the form opens. A background navigation cannot change
     /// how relative destination names are resolved at submission.
@@ -819,6 +820,7 @@ impl Dialog {
             target_edited: false,
             binding: Binding::default(),
             settings_base: None,
+            preview_theme: None,
             backend_lookup: None,
             fields: Vec::new(),
             field_rows: Vec::new(),
