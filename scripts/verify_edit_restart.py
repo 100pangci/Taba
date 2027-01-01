@@ -64,7 +64,10 @@ def scenario(fault, external=False, new_save=False):
             document.write_bytes(b'later')
             args[-1] = edit('check', copy['id'])['data']['sha256']
         version = source.stat()
-        for _ in range(2):
+        session = root / 'another-session'
+        session.mkdir(mode=0o755)
+        for runtime in (str(session), ''):
+            env['XDG_RUNTIME_DIR'] = runtime
             assert edit('list')['data']['copies'][0]['id'] == copy['id']
             if unproven or external or new_save:
                 assert edit(*args, code=3)['error']['code'] == 'changed'

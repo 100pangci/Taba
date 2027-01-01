@@ -47,6 +47,20 @@ with tempfile.TemporaryDirectory(prefix='taba-p2-') as tmp:
     assert not call('engines',override=missing)['rar']['available']
     shutil.copyfile(fixture,root/'a.zip')
     call('list','a.zip',override=missing)
+    runtime = root / 'run'
+    runtime.chmod(0o755)
+    assert call('test','a.zip')['verified']
+    assert call('edit','list')['copies'] == []
+    assert not any(runtime.iterdir()) and not (root/'state').exists()
+    bad_state = root / 'wrong-state'
+    bad_state.symlink_to(runtime)
+    invalid = {'XDG_STATE_HOME': str(bad_state)}
+    call('list','a.zip',override=invalid)
+    call('edit','list',codes=(1,),override=invalid)
+    call('extract','a.zip','--dest','blocked',codes=(1,),override=invalid)
+    assert not (root/'blocked').exists() and not any(runtime.iterdir())
+    bad_state.unlink()
+    runtime.chmod(0o700)
     call('extract','a.zip','--base','Drivers/x64','--entry','打印机.inf','--entry','打印机.cat','--dest','selected')
     with zipfile.ZipFile(fixture) as z:
         assert {p.name:p.read_bytes() for p in (root/'selected').iterdir()}=={n:z.read('Drivers/x64/'+n) for n in ['打印机.inf','打印机.cat']}

@@ -28,8 +28,28 @@ def check(executable, root):
         old.write_bytes(b"old")
         for name in ("first", "second", "other"):
             lab.write_zip(root / (name + ".zip"), {"file.txt": name.encode()})
-        first = submit("first", "out", "ask")
-        runner.worker()
+        runtime = runner.paths["runtime"]
+        runtime.chmod(0o755)
+        args = ("extract", "first.zip", "--dest", "out", "--background",
+                "--on-conflict", "ask", "--request-id", "concurrent-first")
+        with ThreadPoolExecutor(2) as pool:
+            first, duplicate = pool.map(lambda _: call(*args)["job_id"], range(2))
+        assert first == duplicate
+        pid = runner.worker()
+        assert (runtime / "taba").stat().st_mode & 0o777 == 0o700
+        assert runtime.stat().st_mode & 0o777 == 0o755
+        runtime.chmod(0o700)
+        other = lab.private_directory(root / "another-session")
+        for directory in (None, "", str(other)):
+            env = runner.env.copy()
+            if directory is None:
+                del env["XDG_RUNTIME_DIR"]
+            else:
+                env["XDG_RUNTIME_DIR"] = directory
+            client = lab.Runner(executable, root, env, runner.paths)
+            assert client.call(*args)["job_id"] == first
+            assert client.show(first)["attempt"] == 1
+        assert runner.worker() == pid and not any(other.iterdir())
         runner.wait(first, "conflict", codes=(4,))
         second = submit("second", "out", "overwrite")
         unrelated = submit("other", "separate", "fail")
@@ -172,7 +192,7 @@ def check(executable, root):
         runner.worker()
         with subprocess.Popen(
             [executable, "extract", "other.zip", "--dest", "out", "--on-conflict", "overwrite", "--json"],
-            cwd=root, env=runner.env, stdin=subprocess.DEVNULL,
+            cwd=root, env=dict(runner.env, XDG_RUNTIME_DIR=str(other)), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE
         ) as child:
             try:
