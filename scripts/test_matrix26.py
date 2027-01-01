@@ -228,8 +228,8 @@ class Audit(unittest.TestCase):
                 report = json.loads((self.root/'matrix.json').read_text())
                 self.assertIs(report['supplement']['full/gui-keys'][str(flow)], not changed)
                 if flow in (301, 302):
-                    name = 'Append' if flow == 301 else 'Salvage'
-                    status = report['command_audit'][name]['full/gui-keys']
+                    command = 'Append' if flow == 301 else 'Salvage'
+                    status = report['command_audit'][command]['full/gui-keys']
                     self.assertEqual(status == '通过', not changed)
 
     def test_phase26_evidence_loss(self):
