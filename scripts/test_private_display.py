@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -67,6 +68,36 @@ class PrivateDisplay(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.connect(name, self.server)
             open_display.assert_not_called()
+
+
+class SelectionServer(unittest.TestCase):
+    def test_reader_binds_both_x_servers_to_their_recorded_authority(self):
+        check = runpy.run_path(str(Path(__file__).with_name('read_x_selection.py')))['selection_server']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / 'clients'
+            home.mkdir()
+            client = home / 'client-authority'
+            nested = home / 'run' / 'nested-auth'
+            nested.parent.mkdir()
+            outside = root / 'other'
+            for path in (client, nested, outside):
+                path.touch()
+            for name, path, native in ((':47', client, ''), (':48', nested, 'wayland-2')):
+                pair = home / 'server-pair'
+                pair.write_text(f'{name}\n{path}\n{native}\n')
+                self.assertEqual(check(home, name, path), name)
+                for display_name, cookie in ((':49', path), (name, outside),
+                                             (name, nested if path == client else client)):
+                    with self.assertRaises(ValueError):
+                        check(home, display_name, cookie)
+            for display_name, path in (('localhost:0', client), (':47', outside)):
+                pair.write_text(f'{display_name}\n{path}\n\n')
+                with self.assertRaises(ValueError):
+                    check(home, display_name, path)
+            pair.unlink()
+            with self.assertRaises(FileNotFoundError):
+                check(home, ':47', client)
 
 
 if __name__ == '__main__':

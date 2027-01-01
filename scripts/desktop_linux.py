@@ -272,6 +272,9 @@ class Desktop:
                 self.dolphin_env = wenv if self.backend == 'xwayland-native' else xenv
         else:
             self.env.update(DISPLAY=self.name, XAUTHORITY=str(auth))
+            # The selection probe must verify both the server and its client
+            # authority. A direct X11 session has no paired Wayland socket.
+            (self.home / 'server-pair').write_text(f'{self.name}\n{auth}\n\n')
         self.run('dbus-update-activation-environment', 'WAYLAND_DISPLAY' if 'WAYLAND_DISPLAY' in self.env else 'DISPLAY',
                  'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'QT_QPA_PLATFORM')
 
@@ -363,7 +366,7 @@ class Desktop:
         if rect:
             args.extend(['-crop', rect, '+repage'])
         path = (self.home if private else self.out) / (tag + '.png')
-        sp.run([*args, path], env=dict(self.env, DISPLAY=self.name, XAUTHORITY=str(self.home/'authority')),
+        sp.run([*args, path], env=dict(self.env, DISPLAY=self.name, XAUTHORITY=str(self.home/'client-authority')),
                timeout=10, check=True)
         return path
 
