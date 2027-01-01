@@ -731,6 +731,7 @@
   "task.test_memory": "（メモリ上でテスト）",
   "task.count": "{count} 個のアーカイブ",
   "task.header": "ヘッダー警告",
+  "task.unprocessed": "未処理",
   "task.result": "完了 {done}   スキップ {skipped}   名前変更 {renamed}   失敗 {failed}",
   "compact.details": "詳細",
   "compact.password": "パスワード",

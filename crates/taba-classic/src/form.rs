@@ -781,6 +781,24 @@ impl Dialog {
             Err(i) => self.messages.insert(i, (row, message)),
         }
     }
+    pub(crate) fn conflict_start(&self) -> Option<usize> {
+        if !matches!(self.sheet, Sheet::Conflict | Sheet::QueueResolve { .. }) {
+            return None;
+        }
+        self.messages.windows(4).find_map(|rows| {
+            let labels = [
+                "task.existing",
+                "task.file_info",
+                "task.incoming",
+                "task.file_info",
+            ];
+            rows.iter()
+                .zip(labels)
+                .enumerate()
+                .all(|(offset, ((i, msg), key))| *i == rows[0].0 + offset && msg.key == key)
+                .then_some(rows[0].0)
+        })
+    }
     pub(crate) fn translated(&self, row: usize, lang: Language) -> Option<String> {
         self.messages
             .binary_search_by_key(&row, |(i, _)| *i)

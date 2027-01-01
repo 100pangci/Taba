@@ -717,6 +717,7 @@ fn skipped_before_a_later_cancel_is_visible_without_publishing_anything() {
     c.cancel();
     let error = job.join().unwrap().unwrap_err();
     assert_eq!(error.exit_code(), 130);
+    assert_eq!(&*error.unprocessed, &["打印机.inf"]);
     let report = error.partial.expect("The first file was already skipped");
     assert_eq!(report.skipped, ["打印机.cat"]);
     assert!(report.failed.is_empty() && report.completed.is_empty());

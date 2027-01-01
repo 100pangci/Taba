@@ -731,6 +731,7 @@
   "task.test_memory": "（内存测试）",
   "task.count": "{count} 个压缩包",
   "task.header": "包头警告",
+  "task.unprocessed": "未处理",
   "task.result": "完成 {done}   跳过 {skipped}   改名 {renamed}   失败 {failed}",
   "compact.details": "详情",
   "compact.password": "密码",

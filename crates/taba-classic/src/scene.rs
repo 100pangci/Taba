@@ -1354,12 +1354,15 @@ impl Scene {
         }
         .max(1) as usize;
         let window = d.windowed().then(|| d.page(lang, width, max_lines));
+        let mut comparison = None;
         let rendered;
         let lines = if let Some(page) = &window {
             &page.lines
         } else if directory || records || matches!(d.sheet, Sheet::Preview | Sheet::Delete { .. }) {
             &d.lines
         } else {
+            let paired_at = d.conflict_start().filter(|_| !t && inner >= 580);
+            let mut row = 0;
             rendered = d
                 .lines
                 .iter()
@@ -1367,11 +1370,36 @@ impl Scene {
                 .filter(|(i, _)| !packing || t || d.pack_page == 2 || d.space_row() != Some(*i))
                 .flat_map(|(i, line)| {
                     let translated = localized_line(lang, d, i, line);
-                    if translated.width() > width {
+                    if let Some(start) = paired_at
+                        && (start..start + 4).contains(&i)
+                    {
+                        if i != start {
+                            return Vec::new();
+                        }
+                        let cell_width = ((inner - 40) / 18).max(1) as usize;
+                        let mut pairs = Vec::new();
+                        for offset in 0..2 {
+                            let column = |idx| {
+                                wrap_label(&localized_line(lang, d, idx, &d.lines[idx]), cell_width)
+                            };
+                            let mut a = column(start + offset);
+                            let mut b = column(start + 2 + offset);
+                            let n = a.len().max(b.len());
+                            a.resize(n, String::new());
+                            b.resize(n, String::new());
+                            pairs.extend(a.into_iter().zip(b));
+                        }
+                        let blank = vec![String::new(); pairs.len()];
+                        comparison = Some((row, pairs));
+                        return blank;
+                    }
+                    let parts = if translated.width() > width {
                         wrap_label(&translated, width)
                     } else {
                         vec![translated]
-                    }
+                    };
+                    row += parts.len();
+                    parts
                 })
                 .collect::<Vec<_>>();
             &rendered
@@ -1546,6 +1574,25 @@ impl Scene {
             .skip(skip)
             .take(if picture { 0 } else { count })
         {
+            if let Some((start, pairs)) = &comparison
+                && let Some((a, b)) = i.checked_sub(*start).and_then(|idx| pairs.get(idx))
+            {
+                let w = (inner - 12 - if scroll { 3 * u } else { 0 }) / 2;
+                for (x, label) in [(left, a), (left + w + 12, b)] {
+                    self.put(
+                        x,
+                        py,
+                        w,
+                        line,
+                        Role::Text,
+                        label.clone(),
+                        Target::Popup,
+                        false,
+                    );
+                }
+                py += line;
+                continue;
+            }
             if table
                 && self.edit_row(
                     d,

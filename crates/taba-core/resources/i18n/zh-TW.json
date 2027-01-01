@@ -731,6 +731,7 @@
   "task.test_memory": "（記憶體測試）",
   "task.count": "{count} 個壓縮檔",
   "task.header": "包頭警告",
+  "task.unprocessed": "未處理",
   "task.result": "完成 {done}   跳過 {skipped}   改名 {renamed}   失敗 {failed}",
   "compact.details": "詳情",
   "compact.password": "密碼",

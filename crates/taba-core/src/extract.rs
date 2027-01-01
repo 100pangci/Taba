@@ -616,7 +616,15 @@ fn resolve(
             let group = usize::from(mixed);
             // The decision applies only to the object shown to the user, even
             // if another process changes it while the question is open.
-            let observed = (!mixed).then(|| stamp(&out)).transpose()?;
+            let (m, observed) = if mixed {
+                (m, None)
+            } else {
+                let (current, identity) = crate::paths::stamped_metadata(&out)?;
+                if !current.is_file() {
+                    return Err(Error::conflict(&out));
+                }
+                (current, Some(identity))
+            };
             let mut action = policies[group];
             if action == Conflict::Ask {
                 let (p, all) = c.ask(conflict_detail(&out, archive, &rel, e, &m, dir))?;
@@ -937,8 +945,11 @@ fn extract_mapped(
     let _guard = DirGuard::take(&base, false)?;
     // A pending decision may follow successful skips. Carry those decisions
     // into all later error paths, including preflight and staging cancellation.
+    let prior_skips = report.skipped.len();
+    let mut planned = None;
     let result = (|| {
         let output = resolve(archive, &root, mapped, req.conflict, c, &mut report)?;
+        let output = planned.insert(output);
         let ids = output.iter().filter_map(|v| v.id).collect::<Vec<_>>();
         #[cfg(target_os = "linux")]
         _guard.verify(&base)?;
@@ -1021,6 +1032,25 @@ fn extract_mapped(
         })
     })();
     result.map_err(|mut err| {
+        if err.code == Code::Cancelled {
+            // Delivery is ordered. Implicit parent creation does not consume
+            // an archive member, and a renamed output still consumes one.
+            err.unprocessed = if let Some(output) = planned {
+                output
+                    .into_iter()
+                    .filter(|d| d.id.is_some())
+                    .skip(report.completed.len())
+                    .map(|d| d.relative)
+                    .collect()
+            } else {
+                let skipped = report.skipped[prior_skips..].iter().collect::<HashSet<_>>();
+                mapped
+                    .iter()
+                    .filter(|m| !skipped.contains(&m.output))
+                    .map(|m| m.output.clone())
+                    .collect()
+            };
+        }
         if err.partial.is_none()
             && (report.has_output() || !report.skipped.is_empty() || !report.failed.is_empty())
         {

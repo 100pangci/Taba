@@ -1142,10 +1142,23 @@ impl Ui {
                         lines.insert(0, Message::pair("task.parts", part.to_string_lossy()));
                     }
                 }
+                let pending = std::mem::take(&mut e.unprocessed);
                 let partial = e.partial.take();
                 lines.insert(0, Message::error(e));
-                if let Some(r) = partial {
-                    lines.extend(report_lines(&r, Vec::new()));
+                let mut issues = Vec::new();
+                if !pending.is_empty() {
+                    issues.push(Message::pair("task.unprocessed", pending.len()));
+                    issues.extend(
+                        pending
+                            .into_vec()
+                            .into_iter()
+                            .map(|path| Message::raw(format!("…  {path}"))),
+                    );
+                }
+                if partial.is_some() || !issues.is_empty() {
+                    let mut report = report_lines(&partial.unwrap_or_default(), Vec::new());
+                    report.splice(1..1, issues);
+                    lines.extend(report);
                 }
             }
         }

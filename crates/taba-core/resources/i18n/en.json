@@ -731,6 +731,7 @@
   "task.test_memory": "(Test in memory)",
   "task.count": "{count} archives",
   "task.header": "Header warning",
+  "task.unprocessed": "Not processed",
   "task.result": "Completed {done}   Skipped {skipped}   Renamed {renamed}   Failed {failed}",
   "compact.details": "Details",
   "compact.password": "Password",
