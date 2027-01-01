@@ -116,8 +116,13 @@ impl Action {
                     d
                 }
                 Operation::Extract(a, req, policy) => {
-                    let plan = SmartPlan::new(a, req, *policy, &[], c)?;
-                    smart_dialog(a, req, *policy, plan, *background, c)?
+                    let mut plan = SmartPlan::new(a, req, *policy, &[], c)?;
+                    let suggested = plan.suggest_sibling(c)?;
+                    let mut d = smart_dialog(a, req, *policy, plan, *background, c)?;
+                    if suggested {
+                        d.message(Message::text("extract.suggested"));
+                    }
+                    d
                 }
                 _ => return Err(invalid()),
             },
@@ -187,7 +192,12 @@ fn smart_dialog(
             preview: None,
         })),
         "form.smart",
-        &[Button::Close, Button::Refresh, Button::Apply],
+        &[
+            Button::Close,
+            Button::Details,
+            Button::Refresh,
+            Button::Apply,
+        ],
     );
     d.message(Message::new(
         "extract.smart_space",
@@ -355,12 +365,19 @@ impl Ui {
                 }
                 None
             }
-            (Kind::Smart(_, _, _, plan), Button::Refresh | Button::Apply) => {
+            (Kind::Smart(archive, _, _, plan), Button::Details) => {
+                let mut details = Dialog::named(Sheet::Message, "button.details", &[Button::Close]);
+                details.mapping_detail = Some((archive.clone(), plan.clone()));
+                self.push(details);
+                return Ok(true);
+            }
+            (Kind::Smart(_, _, _, plan), Button::Refresh | Button::Apply | Button::Ok) => {
                 if d.get("path").trim().is_empty() {
                     return Err(Error::option("batch.goal"));
                 }
                 let target = normal(&resolve_input(&d.directory, d.get("path")))?;
-                if button == Button::Apply && (target != plan.target() || form.preview.is_some()) {
+                if button != Button::Refresh && (target != plan.target() || form.preview.is_some())
+                {
                     return Err(Error::option("hint.check"));
                 }
                 if button == Button::Refresh {

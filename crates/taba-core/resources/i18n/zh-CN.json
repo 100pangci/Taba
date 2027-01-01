@@ -1426,6 +1426,7 @@
   "cli.delete_plan": "仅预览归档目标、全部待删除路径与确认标识",
   "form.smart": "智能解压（先预览目标）",
   "extract.smart_space": "新建目录 · 需要 {need}，可用 {free}",
+  "extract.suggested": "原目录名已占用，请核对建议的新名称。",
   "extract.smart_count": "写入 {count} 项 · 跳过 {skip} 项",
   "extract.smart_occupied": "目标已占用，请改名或返回选择其他位置。",
   "model.gzip_threads": "TAR.GZ 的 GZip 写入器只支持单线程",

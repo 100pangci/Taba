@@ -6068,7 +6068,19 @@ fn smart_rename_rejects_stale_apply_and_never_writes_during_preview() {
             ui.poll();
         }
         assert!(!target.exists());
+        ui.press(Button::Details);
+        assert!(ui.dialogs.last().unwrap().windowed());
+        ui.key("end", false);
+        frame(&mut ui);
         ui.key("escape", false);
-        assert!(!target.exists());
+        if terminal {
+            ui.key("enter", false);
+            ui.key("enter", false);
+            settle(&mut ui);
+            assert!(target.is_dir());
+        } else {
+            ui.key("escape", false);
+            assert!(!target.exists());
+        }
     }
 }

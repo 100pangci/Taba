@@ -1309,7 +1309,15 @@ impl Scene {
         };
         let nf = d.fields.iter().filter(|f| d.visible_field(f)).count() as i32
             - inline
-            - if paired { 2 } else { 0 };
+            - if paired {
+                2 + i32::from(
+                    d.fields
+                        .iter()
+                        .any(|f| f.id == "unit" && d.visible_field(f)),
+                )
+            } else {
+                0
+            };
         // Preserve the logical Tab order even when action labels require a
         // second line. Chinese task actions fit the normal single-row layout.
         let min_button = match (t, lang != Language::Chinese) {
@@ -1713,8 +1721,12 @@ impl Scene {
             if !(d.first_field_row..d.first_field_row + nf as usize).contains(&d.field_rows[i]) {
                 continue;
             }
-            let second = paired && matches!(f.id, "level" | "preset");
-            let half = paired && matches!(f.id, "format" | "level" | "advanced" | "preset");
+            let second = paired && matches!(f.id, "level" | "preset" | "unit");
+            let half = paired
+                && matches!(
+                    f.id,
+                    "format" | "level" | "advanced" | "preset" | "volume" | "unit"
+                );
             let inner = if half { (inner - 12) / 2 } else { inner };
             let left = if second { left + inner + 12 } else { left };
             if second {

@@ -132,6 +132,44 @@ impl SmartPlan {
         &self.skipped
     }
 
+    /// Suggest an unused sibling on initial interactive preview only. Never
+    /// change the target during execution or when checking an explicit name.
+    pub fn suggest_sibling(&mut self, control: &Control) -> Result<bool> {
+        if self.collisions.is_empty() {
+            return Ok(false);
+        }
+        let parent = &self.target_parent;
+        let mut names = HashSet::new();
+        if existing(parent)?.is_some() {
+            for entry in fs::read_dir(parent).map_err(|e| Error::io(e, parent))? {
+                control.check()?;
+                names.insert(key(&entry
+                    .map_err(|e| Error::io(e, parent))?
+                    .file_name()
+                    .to_string_lossy()));
+            }
+        }
+        let base = self
+            .target
+            .file_name()
+            .ok_or_else(|| Error::option("extract.smart_name"))?
+            .to_string_lossy();
+        for n in 2..=100_000 {
+            control.check()?;
+            let name = format!("{base} ({n})");
+            if names.contains(&key(&name)) {
+                continue;
+            }
+            let candidate = parent.join(name);
+            if self.reserved.iter().any(|p| overlaps(p, &candidate)) {
+                continue;
+            }
+            self.set_target(candidate, control)?;
+            return Ok(self.collisions.is_empty());
+        }
+        Err(Error::msg(Code::Limit, "plan.limit"))
+    }
+
     /// Explicitly change the output directory and refresh its collision and
     /// temporary-space preview. The new directory must remain under the
     /// original request parent.

@@ -1426,6 +1426,7 @@
   "cli.delete_plan": "僅預覽封存目標、全部待刪除路徑與確認標識",
   "form.smart": "智慧解壓縮（先預覽目標）",
   "extract.smart_space": "新建資料夾 · 需要 {need}，可用 {free}",
+  "extract.suggested": "原資料夾名稱已被使用，請確認建議的新名稱。",
   "extract.smart_count": "寫入 {count} 項 · 略過 {skip} 項",
   "extract.smart_occupied": "目標已佔用，請改名或返回選取其他位置。",
   "model.gzip_threads": "TAR.GZ 的 GZip 寫入器只支援單執行緒",

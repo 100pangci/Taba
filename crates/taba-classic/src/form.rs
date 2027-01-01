@@ -632,6 +632,7 @@ pub struct Dialog {
     pub browse_key: &'static str,
     pub continuation: Option<(Control, Option<Secret>)>,
     pub(crate) previewed: Option<usize>,
+    pub(crate) mapping_detail: Option<(Arc<Archive>, Arc<SmartPlan>)>,
     pub(crate) mapping_read: Option<crate::range::MappingRead>,
     pub(crate) pack_preview: Option<crate::range::PackRead>,
     pub(crate) space: Option<crate::range::SpaceRead>,
@@ -874,6 +875,7 @@ impl Dialog {
             browse_key: "path",
             continuation: None,
             previewed: None,
+            mapping_detail: None,
             mapping_read: None,
             pack_preview: None,
             space: None,
@@ -996,7 +998,7 @@ impl Dialog {
                 continue;
             }
             if terminal
-                || !(paired && matches!(field.id, "level" | "preset"))
+                || !(paired && matches!(field.id, "level" | "preset" | "unit"))
                     && !matches!(
                         field.value,
                         Value::Link(Button::Browse | Button::ChooseFile)

@@ -419,16 +419,20 @@ def run_legacy():
                     a.key('tab')
                 else:
                     raise AssertionError('Keyboard cannot focus background submission')
-                a.key('tab')
+                a.key('tab','tab')
                 def check_style(label):
                     x, y, _ = a.find(label)
                     cell = a.screen.buffer[y - 1][x - 1]
                     return cell.fg, cell.bg, cell.reverse, cell.bold
-                assert check_style('后台提交') != check_style('删除源文件')
+                assert check_style('后台提交') != check_style('设置密码')
                 a.key('space')
                 a.capture('confirm', '后台提交')
                 assert any('[x]' in line and '后台提交' in line for line in a.text_screen().splitlines())
+                a.key('\x1b[5;5~')
+                a.wait_for('删除源文件')
                 assert any('[ ]' in line and '删除源文件' in line for line in a.text_screen().splitlines())
+                a.key('\x1b[6;5~')
+                a.wait_for('后台提交')
                 for _ in range(15):
                     if '<确定>' in a.text_screen():
                         break
@@ -463,9 +467,9 @@ def run_legacy():
                 a.click(3, 8)
                 a.click(15, 3)
                 a.capture('extract', '解压')
-                a.click(77, 22)
+                a.click_button('确定')
                 a.capture('result', '完成')
-                a.click(89, 11)
+                a.click_button('关闭')
                 for _ in range(3):
                     a.click(10, 4)
                 a.capture('return', '打印机驱动.zip')
@@ -1203,7 +1207,7 @@ def tui_scenario(route, n):
                     a.click_text('7z', last=True)
                     a.capture('selected-format')
                     a.wait_for('随机数据.7z')
-                    a.click_text('字典、分卷与密码')
+                    a.click_text('更多选项')
                 else:
                     a.key('tab', 'tab', 'tab', 'right')
                     a.wait_for('随机数据.7z')
@@ -1237,7 +1241,11 @@ def tui_scenario(route, n):
                     a.capture('advanced', '1 MiB')
                     a.key_button('确定')
                     a.wait_for('压缩预设')
+                    a.key('\x1b[5;5~')
+                    a.wait_for('删除源文件')
                     assert any('[ ]' in line and '删除源文件' in line for line in a.text_screen().splitlines())
+                    a.key('\x1b[6;5~')
+                    a.wait_for('后台提交')
                     a.key_button('确定')
                 a.wait_for('任务进度', timeout=15)
                 if mouse:
