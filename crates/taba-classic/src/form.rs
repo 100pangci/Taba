@@ -634,6 +634,9 @@ pub struct Dialog {
     pub options: Option<usize>,
     pub option_cursor: usize,
     pub copy_text: Option<String>,
+    pub(crate) automatic_name: String,
+    pub(crate) active_writer: Option<(Format, Level)>,
+    pub(crate) writer_drafts: Vec<(Format, Level, Vec<Field>)>,
     pub advanced: Vec<Field>,
     pub reveal_until: Option<Instant>,
 }
@@ -844,6 +847,9 @@ impl Dialog {
             options: None,
             option_cursor: 0,
             copy_text: None,
+            automatic_name: String::new(),
+            active_writer: None,
+            writer_drafts: Vec::new(),
             advanced: vec![],
             reveal_until: None,
         }

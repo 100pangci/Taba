@@ -703,7 +703,7 @@ def extras(c):
             header = c.screen.display[4]
         assert wcswidth(header[: header.index("│")]) == x + 3
         c.send(ESC + "[<0;6;3M" + ESC + "[<32;25;5M" + ESC + "[<0;25;5m")
-        assert "添加到新压缩包" not in c.text
+        assert "添加到压缩包" not in c.text
     else:
         c.menu(3, "显示与排序", 1)
         c.keys(TAB, TAB, TAB)

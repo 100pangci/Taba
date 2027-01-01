@@ -706,7 +706,7 @@ def tui_scenario(route, n):
                     a.click_button('添加')
                 else:
                     a.key('f2')
-                a.wait_for('添加到新压缩包')
+                a.wait_for('添加到压缩包')
                 if fmt == '7z':
                     if mouse:
                         a.click_field('压缩格式')
@@ -830,7 +830,7 @@ def tui_scenario(route, n):
                     a.click_button('添加')
                 else:
                     a.key('f2')
-                a.wait_for('添加到新压缩包')
+                a.wait_for('添加到压缩包')
                 if mouse:
                     a.click_button('确定')
                 else:
@@ -1197,7 +1197,7 @@ def tui_scenario(route, n):
                 else:
                     a.mark_by_name('随机数据.bin')
                     a.key('f2')
-                a.wait_for('添加到新压缩包')
+                a.wait_for('添加到压缩包')
                 if mouse:
                     a.click_field('压缩格式')
                     a.click_text('7z', last=True)
@@ -1467,7 +1467,7 @@ def tui_scenario(route, n):
                 else:
                     a.mark_by_name(cancel_source.name)
                     a.key('f2')
-                a.wait_for('添加到新压缩包')
+                a.wait_for('添加到压缩包')
                 if mouse:
                     a.click_button('确定')
                 else:

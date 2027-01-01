@@ -480,7 +480,7 @@ impl Harness<'_> {
         self.mark(mouse, "素材");
         self.mark(mouse, "说明.txt");
         self.command(mouse, Cmd::Add, "alt-a");
-        self.title("添加到新压缩包");
+        self.title("添加到压缩包");
         let name = format!(
             "{}.{}",
             dir.file_name().unwrap().to_string_lossy(),
@@ -819,7 +819,7 @@ fn protected_delivery(cx: &mut TestAppContext, mouse: bool) {
         h.tab_to_ok();
     }
     h.accept(mouse);
-    h.title("添加到新压缩包");
+    h.title("添加到压缩包");
     h.accept(mouse);
     h.pause_task(mouse, false, "添加");
     let first = "数据.7z.001";
@@ -972,7 +972,7 @@ fn secret_reconceal_keeps_in_progress_value(cx: &mut TestAppContext) {
     h.key("tab");
     h.typed_secret(&password);
     h.key("enter");
-    h.title("添加到新压缩包");
+    h.title("添加到压缩包");
     h.key("escape");
 }
 
@@ -1389,10 +1389,10 @@ fn ordinary_seven_and_zip_aes(cx: &mut TestAppContext, mouse: bool) {
         "corrected field did not receive text"
     );
     h.accept(mouse);
-    h.title("添加到新压缩包");
+    h.title("添加到压缩包");
     h.accept(mouse);
     h.settle();
-    h.title("添加到新压缩包");
+    h.title("添加到压缩包");
     assert!(h.inspect(|v| v.ui.dialogs[0].error.contains("修改文件名")));
     assert_eq!(fs::read(&sentinel).unwrap(), b"keep this");
     if mouse {
@@ -1788,7 +1788,7 @@ fn recovery_notice(cx: &mut TestAppContext, mouse: bool) {
     h.up(mouse);
     h.mark(mouse, name);
     h.command(mouse, Cmd::Add, "f2");
-    h.title("添加到新压缩包");
+    h.title("添加到压缩包");
     h.accept(mouse);
     h.settle();
     assert!(h.inspect(|v| {

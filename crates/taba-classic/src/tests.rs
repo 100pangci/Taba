@@ -5932,3 +5932,39 @@ fn dialog_grip_resizes_within_window_without_losing_text() {
     point(&small, &Target::Button(Button::Close));
     assert_eq!(ui.dialogs.last().unwrap().get("settings_query"), "preserve");
 }
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn writer_drafts_preserve_custom_names_and_writer_options() {
+    let dir = sandbox();
+    for terminal in [false, true] {
+        let mut ui = run(dir.path(), terminal);
+        focus(&mut ui, "说明.txt");
+        ui.execute(Cmd::Add);
+        let d = ui.dialogs.last_mut().unwrap();
+        d.set("name", "manual.zip");
+        for (format, expected, new) in [
+            (Format::Zip, "", "2"),
+            (Format::Seven, "", "3"),
+            (Format::Rar, "", "4"),
+            (Format::Zip, "2", "2"),
+            (Format::Seven, "3", "3"),
+        ] {
+            let d = ui.dialogs.last_mut().unwrap();
+            d.focus = d.fields.iter().position(|f| f.id == "format").unwrap();
+            let Value::Option(_, idx) = &mut d.fields[d.focus].value else {
+                panic!()
+            };
+            *idx = actions::FORMATS.iter().position(|v| *v == format).unwrap();
+            ui.changed();
+            let d = ui.dialogs.last_mut().unwrap();
+            assert_eq!(d.get("name"), "manual.zip");
+            let field = d.advanced.iter_mut().find(|f| f.id == "threads").unwrap();
+            let Value::Edit(edit) = &mut field.value else {
+                panic!()
+            };
+            assert_eq!(edit.text.as_str(), expected);
+            edit.set(new);
+        }
+    }
+}

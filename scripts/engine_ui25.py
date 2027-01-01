@@ -447,7 +447,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                 if cancel:
                     if mouse:a.click_button('取消')
                     else:a.key('esc')
-                    a.wait_for('添加到新压缩包');a.capture('cancelled','/work/pick.zip')
+                    a.wait_for('添加到压缩包');a.capture('cancelled','/work/pick.zip')
             if mouse:a.click_text('新建目录')
             else:a.key(*['tab']*4,'enter')
             a.wait_for('目录名称');a.capture('mkdir')
@@ -458,7 +458,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             a.wait_for('/chosen');a.capture('chosen')
             if mouse:a.click_button('确定')
             else:a.key('space')
-            a.wait_for('添加到新压缩包');a.capture('destination','/chosen')
+            a.wait_for('添加到压缩包');a.capture('destination','/chosen')
             if mouse:a.click_button('确定')
             else:a.key('enter')
             a.wait_for('添加 · 完成');a.capture('published')
@@ -868,7 +868,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             a.wait_for('data.bin')
             if mouse:a.click_mark('data.bin');a.click_button('添加')
             else:a.key('space','f2')
-            a.wait_for('添加到新压缩包')
+            a.wait_for('添加到压缩包')
             if mouse:a.click_field('压缩格式',dx=45);a.click_text('RAR',last=True);a.click_text('字典、分卷与密码')
             else:a.key('tab','tab','tab','right','right','tab','tab','enter')
             a.wait_for('分卷大小');a.capture('advanced')
@@ -910,7 +910,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
             if mouse:
                 a.click_mark('left' if roots_rar else 'a.txt');a.click_mark('right' if roots_rar else 'b.txt');a.click_button('添加')
             else:a.key('space','down','space','f2')
-            a.wait_for('添加到新压缩包')
+            a.wait_for('添加到压缩包')
             if mouse:
                 a.click_field('压缩格式',dx=45);a.capture('choices');a.click_text('RAR',last=True)
             else:a.key('tab','tab','tab','right','right')
@@ -1000,7 +1000,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                     a.wait_for('source.rar');a.settle()
                     if mouse:a.click_mark('source.rar');a.click_mark('verify');a.click_button('添加')
                     else:a.mark_by_name('verify');a.key('f2')
-                    a.wait_for('添加到新压缩包')
+                    a.wait_for('添加到压缩包')
                     if mouse:a.click_field('压缩格式',dx=45);a.click_text('RAR',last=True)
                     else:a.key('tab','tab','tab','right','right')
                     a.wait_for('RAR 引擎不可用');a.capture('retained','verify.rar')
@@ -1012,7 +1012,7 @@ with workspace(ui.exe, 'engine-ui-', 'run') as tmp:
                     a.wait_for('错误详情');a.capture('error-details','指定路径不可用')
                     if mouse:a.click_button('关闭')
                     else:a.key('esc')
-                    a.wait_for('添加到新压缩包');a.capture('after-error','verify.rar')
+                    a.wait_for('添加到压缩包');a.capture('after-error','verify.rar')
                     for page in ['retained','refused','after-error']:
                         summary=''.join((ui.output/f'engine-{ui.mode}-{page}.txt').read_text().split())
                         if any(t not in summary for t in ('1个来源verify','文件名verify.rar','压缩格式‹RAR›')):raise RuntimeError('创建表单发生改变')

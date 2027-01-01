@@ -160,7 +160,7 @@
   "settings.column": "Column",
   "settings.width": "Width 6–128",
   "settings.offset": "Offset",
-  "form.add": "Add to new archive",
+  "form.add": "Add to archive",
   "form.name": "File name",
   "form.dir": "Save in",
   "form.format": "Format",

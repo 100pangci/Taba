@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[cfg(any(windows, target_os = "linux"))]
-const FORMATS: [Format; 7] = [
+pub(super) const FORMATS: [Format; 7] = [
     Format::Zip,
     Format::Seven,
     Format::Rar,
@@ -15,7 +15,7 @@ const FORMATS: [Format; 7] = [
     Format::Xz,
 ];
 #[cfg(not(any(windows, target_os = "linux")))]
-const FORMATS: [Format; 2] = [Format::Zip, Format::Seven];
+pub(super) const FORMATS: [Format; 2] = [Format::Zip, Format::Seven];
 pub(super) fn levels(format: Format) -> &'static [Level] {
     if format == Format::Tar {
         &[Level::Store]
@@ -329,6 +329,8 @@ pub(super) fn apply_preset(d: &mut Dialog, preset: &Preset) {
         d.set("path", path.display().to_string())
     }
     // 口令不会随预设切换。如果预设要求加密，必须重新输入。
+    d.writer_drafts.clear();
+    d.active_writer = Some(format_and_level(d));
     d.advanced = advanced();
     apply_options(&mut d.advanced, preset);
 }
@@ -681,6 +683,8 @@ impl Ui {
                 d.binding.source = b.snapshot(false);
                 d.fields
                     .push(Field::check("delete_sources", "form.delete_sources", false));
+                d.automatic_name = d.get("name").to_owned();
+                d.active_writer = Some(format_and_level(&d));
                 d.advanced = advanced_from_prefs(&self.prefs);
                 d.fields.extend([
                     Field::link("import_preset", Button::ImportPreset),
@@ -935,13 +939,41 @@ impl Ui {
                     set_choice(&mut d.fields, "preset", 0);
                 }
                 let (format, level) = format_and_level(d);
-                if matches!(focus, Some("format" | "level"))
+                if focus == Some("format")
+                    && let Some((previous, previous_level)) = d.active_writer
+                    && previous != format
+                {
+                    let (next_level, fields) = d
+                        .writer_drafts
+                        .iter()
+                        .position(|(writer, ..)| *writer == format)
+                        .map(|i| {
+                            let (_, level, fields) = d.writer_drafts.swap_remove(i);
+                            (level, fields)
+                        })
+                        .unwrap_or_else(|| {
+                            let mut fields = advanced();
+                            if let Some(method) = fields.iter_mut().find(|f| f.id == "algorithm") {
+                                *method = algorithm_field(format, level, Algorithm::Auto);
+                            }
+                            (level, fields)
+                        });
+                    d.writer_drafts.push((
+                        previous,
+                        previous_level,
+                        std::mem::replace(&mut d.advanced, fields),
+                    ));
+                    set_level(d, format, next_level);
+                } else if focus == Some("level")
+                    && d.active_writer != Some((format, level))
                     && let Some(method) =
                         d.advanced.iter_mut().find(|field| field.id == "algorithm")
                 {
                     *method = algorithm_field(format, level, Algorithm::Auto);
                 }
-                if matches!(focus, Some("format" | "preset")) {
+                let (format, level) = format_and_level(d);
+                d.active_writer = Some((format, level));
+                if matches!(focus, Some("format" | "preset")) && d.get("name") == d.automatic_name {
                     let mut name = PathBuf::from(d.get("name"));
                     if Format::for_path(&name).is_some_and(Format::tar_stream)
                         && name.file_stem().is_some_and(|stem| {
@@ -958,7 +990,8 @@ impl Ui {
                     } else {
                         name.set_extension(format.output_extension());
                     }
-                    d.set("name", name.display().to_string())
+                    d.automatic_name = name.display().to_string();
+                    d.set("name", d.automatic_name.clone())
                 }
                 let method = selected_method(&d.advanced, format, level);
                 if let Some(f) = d.fields.iter_mut().find(|v| v.id == "method") {
@@ -1302,10 +1335,11 @@ impl Ui {
                     .for_each(|f| f.value = Value::Check(false));
                 let parent = self.dialogs.last_mut().unwrap();
                 parent.advanced = advanced.fields;
-                if was_sfx != opts.sfx {
+                if was_sfx != opts.sfx && parent.get("name") == parent.automatic_name {
                     let mut path = PathBuf::from(parent.get("name"));
                     path.set_extension(opts.output_extension());
-                    parent.set("name", path.display().to_string());
+                    parent.automatic_name = path.display().to_string();
+                    parent.set("name", parent.automatic_name.clone());
                 }
                 if let Some(Field {
                     value: Value::Option(_, n),

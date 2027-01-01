@@ -160,7 +160,7 @@
   "settings.column": "要調整的列",
   "settings.width": "寬度 6–128",
   "settings.offset": "水平偏移",
-  "form.add": "新增到新壓縮檔",
+  "form.add": "新增到壓縮檔",
   "form.name": "檔名",
   "form.dir": "儲存位置",
   "form.format": "壓縮格式",

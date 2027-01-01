@@ -160,7 +160,7 @@
   "settings.column": "要调整的列",
   "settings.width": "宽度 6–128",
   "settings.offset": "水平偏移",
-  "form.add": "添加到新压缩包",
+  "form.add": "添加到压缩包",
   "form.name": "文件名",
   "form.dir": "保存位置",
   "form.format": "压缩格式",
