@@ -146,6 +146,12 @@ impl Preferences {
                     )+ };
                 }
                 merge!(
+                    reduce_motion,
+                    show_toolbar,
+                    tool_order,
+                    status_counts,
+                    status_size,
+                    status_position,
                     remember_directory,
                     start_tree,
                     viewer_wrap,
@@ -211,7 +217,8 @@ impl Preferences {
                 latest.navigation.clone_from(&self.navigation);
             }
         }
-        if latest.task_order > 2
+        if !latest.valid_toolbar()
+            || latest.task_order > 2
             || !latest.bindings.valid()
             || !actions::levels(latest.format).contains(&latest.level)
             || !latest.format.writable()
@@ -444,6 +451,12 @@ impl Ui {
                                 self.toggle_tree();
                             }
                             self.prefs = merged;
+                            if !self.terminal
+                                && !self.prefs.show_toolbar
+                                && self.focus == Focus::Tools
+                            {
+                                self.focus = Focus::List;
+                            }
                             self.queue_sync_dialog();
                             if changed {
                                 self.reset_rar();

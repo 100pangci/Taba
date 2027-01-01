@@ -91,7 +91,17 @@ impl Desktop {
             .bg(rgb(bg))
             .whitespace_nowrap();
         if role == Shade {
-            return node.bg(rgba(p.shade)).into_any_element();
+            let shade = node.bg(rgba(p.shade));
+            if self.ui.prefs.reduce_motion {
+                return shade.into_any_element();
+            }
+            return shade
+                .with_animation(
+                    "modal-shade",
+                    Animation::new(Duration::from_millis(90)),
+                    |node, t| node.opacity(t),
+                )
+                .into_any_element();
         }
         if let Target::Field(i) = t.target
             && let Some(dialog) = self.ui.dialogs.last()

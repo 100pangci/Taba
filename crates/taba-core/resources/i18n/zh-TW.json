@@ -136,7 +136,7 @@
   "nav.edit": "Enter 轉到   Esc 還原   Ctrl+V 內部貼上",
   "nav.mouse": "m 功能表  Enter 開啟  Space 標記  ↑↓ 移動  Ctrl+G 關閉滑鼠",
   "nav.keyboard": "鍵盤模式 · m 功能表 · Ctrl+G 恢復滑鼠",
-  "nav.small": "請調整終端至 80 × 24，操作狀態已保留",
+  "nav.small": "請調整終端至 57 × 15，操作狀態已保留",
   "session_only": "僅本次工作階段生效，未能儲存",
   "theme.label": "外觀 · {theme}",
   "language.label": "語言 · {language}",
@@ -329,7 +329,7 @@
   "cli.batch": "批次處理獨立封存",
   "cli.jobs": "查詢與管理本機後臺工作",
   "cli.tui": "進入全屏終端，預設開啟當前目錄",
-  "cli.interactive": "需要互動式標準輸入和輸出。建議至少 80 × 24，Ctrl+G 切換滑鼠捕獲。",
+  "cli.interactive": "需要互動式標準輸入和輸出。建議至少 57 × 15，Ctrl+G 切換滑鼠捕獲。",
   "cli.local": "本機目錄或壓縮檔",
   "cli.list": "列舉壓縮檔條目",
   "cli.test": "完整性測試",
@@ -1659,5 +1659,10 @@
   "settings.tasks": "工作預設排序",
   "settings.probe": "重新偵測已儲存的 RAR 引擎",
   "settings.reset_session": "重設導覽、檢視、編輯與工作",
-  "settings.group_session": "啟動、導覽與工作偏好"
+  "settings.group_session": "啟動、導覽與工作偏好",
+  "layout.tools": "顯示桌面工具列",
+  "layout.counts": "狀態列顯示項目數",
+  "layout.size": "狀態列顯示大小",
+  "layout.position": "狀態列顯示位置",
+  "layout.motion": "關閉對話方塊淡入效果"
 }

@@ -198,7 +198,7 @@ impl Scene {
             modal_content: Rect::default(),
             tiles: Vec::new(),
             terminal: t,
-            small: t && (w < 80 || h < 18),
+            small: t && (w < 57 || h < 15),
         };
         if s.small {
             s.put(
@@ -262,7 +262,13 @@ impl Scene {
         let a = b.archive().is_some();
         let mut y = 0;
         let bar = if t { 1 } else { 28 };
-        let tool = if t { 1 } else { 70 };
+        let tool = if t {
+            1
+        } else if ui.prefs.show_toolbar {
+            70
+        } else {
+            0
+        };
         let addr = if t { 1 } else { 34 };
         self.put(0, 0, w, h, Base, "", Target::Background, false);
         if t {
@@ -303,7 +309,11 @@ impl Scene {
             let hot = ui.menu == Some(crate::Menu::Main(i))
                 || (ui.focus == Focus::Menu && ui.menu.is_none() && ui.active == i);
             let title = lang.text(label);
-            let width = (title.width() as i32 + 2).max(7) * u;
+            let width = if t && w < 80 {
+                (w - 16) / MENUS.len() as i32
+            } else {
+                (title.width() as i32 + 2).max(7) * u
+            };
             self.put(
                 x,
                 y,
@@ -316,10 +326,11 @@ impl Scene {
             );
             x += width;
         }
+        let action_w = if t && w < 80 { 8 } else { 10 * u };
         self.put(
-            w - 20 * u,
+            w - 2 * action_w,
             y,
-            10 * u,
+            action_w,
             bar,
             Menu,
             lang.text("menu.action"),
@@ -327,9 +338,9 @@ impl Scene {
             true,
         );
         self.put(
-            w - 10 * u,
+            w - action_w,
             y,
-            10 * u,
+            action_w,
             bar,
             if ui.busy() || ui.nav.is_some() || ui.focus == Focus::Status {
                 Active
@@ -351,54 +362,56 @@ impl Scene {
         x = if t { 0 } else { 5 };
         let toolw = if t { 10 } else { 76 };
         ui.visible_tools = 0;
-        for (i, &cmd) in TOOLBAR.iter().enumerate() {
-            if x + toolw + 8 * u > w {
-                break;
+        if tool > 0 {
+            for (i, &cmd) in ui.toolbar().iter().enumerate() {
+                if x + toolw + 8 * u > w {
+                    break;
+                }
+                let disabled = ui.reason(cmd).is_some();
+                let hot = ui.focus == Focus::Tools && ui.active == i;
+                let text = if t && disabled {
+                    format!("·{}·", cmd.localized(lang))
+                } else if t {
+                    format!("[{}]", cmd.localized(lang))
+                } else {
+                    cmd.localized(lang).into()
+                };
+                self.put(
+                    x,
+                    y,
+                    toolw,
+                    tool,
+                    if hot {
+                        Active
+                    } else if disabled {
+                        ToolOff(cmd)
+                    } else {
+                        Tool(cmd)
+                    },
+                    text,
+                    Target::Command(cmd),
+                    true,
+                );
+                self.decorate(Decoration::Tool(cmd, disabled));
+                ui.visible_tools += 1;
+                x += toolw;
             }
-            let disabled = ui.reason(cmd).is_some();
-            let hot = ui.focus == Focus::Tools && ui.active == i;
-            let text = if t && disabled {
-                format!("·{}·", cmd.localized(lang))
-            } else if t {
-                format!("[{}]", cmd.localized(lang))
-            } else {
-                cmd.localized(lang).into()
-            };
-            self.put(
-                x,
-                y,
-                toolw,
-                tool,
-                if hot {
-                    Active
-                } else if disabled {
-                    ToolOff(cmd)
-                } else {
-                    Tool(cmd)
-                },
-                text,
-                Target::Command(cmd),
-                true,
-            );
-            self.decorate(Decoration::Tool(cmd, disabled));
-            ui.visible_tools += 1;
-            x += toolw;
-        }
-        if t || ui.visible_tools < TOOLBAR.len() {
-            self.put(
-                w - 9 * u,
-                y,
-                9 * u,
-                tool,
-                if ui.focus == Focus::Tools && ui.active >= ui.visible_tools {
-                    Active
-                } else {
-                    Button
-                },
-                lang.text("menu.more"),
-                Target::More,
-                true,
-            );
+            if t || ui.visible_tools < TOOLBAR.len() {
+                self.put(
+                    w - 9 * u,
+                    y,
+                    9 * u,
+                    tool,
+                    if ui.focus == Focus::Tools && ui.active >= ui.visible_tools {
+                        Active
+                    } else {
+                        Button
+                    },
+                    lang.text("menu.more"),
+                    Target::More,
+                    true,
+                );
+            }
         }
         y += tool;
         if ui.tab_count() > 1 {
@@ -864,6 +877,30 @@ impl Scene {
             b.pos.cursor,
             b.count()
         ));
+        if !ui.prefs.status_counts || !ui.prefs.status_size || !ui.prefs.status_position {
+            let mut details = Vec::new();
+            if t || count > 0 {
+                details.push(lang.format("menu.scope", &[("count", &count.to_string())]));
+            }
+            if ui.prefs.status_counts {
+                details.push(lang.count("folders", b.view.dirs));
+                details.push(lang.count("files", b.view.files));
+            }
+            if ui.prefs.status_size {
+                if count > 0 {
+                    details.push(ui.selected_size_label());
+                }
+                details.push(if b.view.unknown_sizes {
+                    "–".into()
+                } else {
+                    size(b.view.bytes)
+                });
+            }
+            if ui.prefs.status_position {
+                details.push(format!("{}/{}", b.pos.cursor, b.count()));
+            }
+            status = details.join("   ");
+        }
         let sh = if t { 1 } else { 27 };
         self.put(0, y, w, sh, Status, status, Target::Background, false);
         y += sh;
@@ -967,10 +1004,18 @@ impl Scene {
                     cmd.footer(lang)
                 };
                 let start = i as i32 * w / count;
+                let width = (i as i32 + 1) * w / count - start;
+                let label = if label.width() + usize::from(disabled) > width as usize
+                    && !ui.shortcut(cmd).is_empty()
+                {
+                    ui.shortcut(cmd)
+                } else {
+                    label
+                };
                 self.put(
                     start,
                     y,
-                    (i as i32 + 1) * w / count - start,
+                    width,
                     1,
                     if disabled { Off } else { Top },
                     if disabled {
@@ -1008,7 +1053,12 @@ impl Scene {
             .unwrap_or(0)
             .clamp(24, 68);
         let w = (if self.terminal { 42 } else { columns as i32 } * u).min(self.w);
-        let h = (commands.len() as i32 + 1) * r;
+        let rows = commands.len().min((self.h / r - 1).max(1) as usize);
+        let first = ui
+            .menu_item
+            .saturating_sub(rows / 2)
+            .min(commands.len() - rows);
+        let h = (rows as i32 + 1) * r;
         let (x, y) = match menu {
             Menu::Main(i) => self
                 .tiles
@@ -1023,7 +1073,7 @@ impl Scene {
         let x = x.clamp(0, (self.w - w).max(0));
         let y = y.clamp(0, (self.h - h).max(0));
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
-        for (i, cmd) in commands.iter().enumerate() {
+        for (i, cmd) in commands.iter().enumerate().skip(first).take(rows) {
             let why = &ui.menu_reasons[i];
             let hot = i == ui.menu_item;
             let hint = if menu == Menu::Context && *cmd == Cmd::Actions {
@@ -1050,7 +1100,7 @@ impl Scene {
             );
             self.put(
                 x,
-                y + i as i32 * r,
+                y + (i - first) as i32 * r,
                 w,
                 r,
                 if hot {
@@ -1069,6 +1119,9 @@ impl Scene {
         // The footer of the popup states what the menu works on, so the scope
         // is never left to the label of a single entry.
         let mut status = format!(" {}", lang.text("menu.close"));
+        if rows < commands.len() {
+            status = format!("{}/{}  ↑↓  {}", ui.menu_item + 1, commands.len(), status);
+        }
         if let Some(Some(reason)) = ui.menu_reasons.get(ui.menu_item) {
             status = format!(" {reason}");
         }
@@ -1128,7 +1181,11 @@ impl Scene {
         let viewing = d.viewer.is_some();
         let picture = d.viewer.as_ref().is_some_and(|p| p.picture());
         let table = d.edit_table().is_some();
-        let w = (if viewing || table {
+        let extent = d.extent.filter(|_| !t);
+        let height = extent.map_or(self.h, |(_, h)| self.h.min(h + 2 * gap));
+        let w = (if let Some((width, _)) = extent {
+            width.min(self.w - 2 * gap)
+        } else if viewing || table {
             if t { self.w - 2 } else { self.w.min(1500) - 36 }
         } else if t {
             self.w.min(88) - 4
@@ -1167,18 +1224,18 @@ impl Scene {
         let r = if t {
             default_row
         } else {
-            let spare = self.h - top - gap * 4 - line * 3 - 12;
+            let spare = height - top - gap * 4 - line * 3 - 12;
             default_row.min((spare / (nf + button_rows)).max(22))
         };
         // Never put confirmation, cancellation or errors below the viewport.
         // Scroll the field rows separately from the preview and help text.
         let chrome = top + gap * 2 + line + r * button_rows + if t { 1 } else { 12 };
-        let capacity = ((self.h - 2 * gap - chrome - 2 * line) / r).max(1);
+        let capacity = ((height - 2 * gap - chrome - 2 * line) / r).max(1);
         let all_rows = nf;
         let nf = all_rows.min(capacity);
         d.layout_fields(t, nf as usize);
         let fixed = chrome + nf * r;
-        let max_lines = ((self.h - 2 * gap - fixed) / line).max(1) as usize;
+        let max_lines = ((height - 2 * gap - fixed) / line).max(1) as usize;
         // Translate complete semantic lines before wrapping. Otherwise a long
         // source path can displace the scope, and wrapping a progress report
         // can leave stale fragments of the previous language on screen.
@@ -1219,7 +1276,11 @@ impl Scene {
         } else {
             lines.len().min(max_lines)
         };
-        let h = fixed + line * count as i32;
+        let h = (fixed + line * count as i32).max(if extent.is_some() {
+            height - 2 * gap
+        } else {
+            0
+        });
         let y = (self.h - h).max(0) / 2;
         let bottom = y + h;
         self.modal = Rect { x, y, w, h };
@@ -1518,7 +1579,9 @@ impl Scene {
                 field_y += r;
                 continue;
             }
-            let field_width = if lang != Language::Chinese {
+            let field_width = if !t && matches!(d.sheet, Sheet::Settings) {
+                (26 * u).min(inner / 3)
+            } else if lang != Language::Chinese {
                 if t { 17 * u } else { (18 * u).min(inner / 3) }
             } else if t && matches!(f.id, "rar" | "recovery" | "cache") {
                 16 * u
@@ -1880,6 +1943,18 @@ impl Scene {
                 true,
             );
             bx -= u;
+        }
+        if !t {
+            self.put(
+                x + w - 16,
+                bottom - 16,
+                16,
+                16,
+                Role::Muted,
+                "◢",
+                Target::ResizeDialog,
+                true,
+            );
         }
         if let Some((y, options, selected, indent)) = dropdown {
             self.tiles.iter_mut().for_each(|v| v.target = Target::Popup);

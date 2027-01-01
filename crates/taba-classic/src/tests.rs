@@ -513,6 +513,11 @@ fn every_command_activates_from_both_menus_and_both_input_routes() {
                             "viewer_wrap",
                             "external_editor",
                             "task_order",
+                            "reduce_motion",
+                            "show_toolbar",
+                            "status_counts",
+                            "status_size",
+                            "status_position",
                             "settings_query",
                             "settings_file",
                             "binding_cmd",
@@ -5820,4 +5825,75 @@ fn help_does_not_advertise_a_reassigned_extract_key() {
                 .any(|s| s.contains("Alt+J") && s.contains(Cmd::Extract.localized(lang)))
         );
     }
+}
+
+#[test]
+fn compact_terminal_keeps_menus_and_dialog_actions_reachable() {
+    let root = sandbox();
+    let mut ui = run(root.path(), true);
+    for &lang in &Language::ALL[1..] {
+        ui.prefs.language = lang;
+        for (w, h) in [(57, 15), (63, 19), (80, 24)] {
+            let scene = Scene::build(&mut ui, w, h);
+            assert!(!scene.small);
+            assert!(scene.list.h >= 2);
+            for i in 0..MENUS.len() {
+                point(&scene, &Target::Menu(i));
+                ui.select_menu(Menu::Main(i), 0, 0);
+                for j in 0..ui.menu_snapshot.len() {
+                    ui.menu_item = j;
+                    point(&Scene::build(&mut ui, w, h), &Target::MenuItem(j));
+                }
+                ui.close_menu();
+            }
+            ui.execute(Cmd::Settings);
+            let scene = Scene::build(&mut ui, w, h);
+            point(&scene, &Target::Button(Button::Ok));
+            point(&scene, &Target::Button(Button::Close));
+            ui.close_dialog();
+        }
+    }
+    assert!(Scene::build(&mut ui, 45, 12).small);
+}
+
+#[test]
+fn desktop_drag_reorders_without_running_or_changing_terminal() {
+    let root = sandbox();
+    let mut ui = run(root.path(), false);
+    let scene = frame(&mut ui);
+    let (x, y) = point(&scene, &Target::Command(Cmd::Add));
+    let (x2, y2) = point(&scene, &Target::Command(Cmd::Test));
+    ui.pointer(&scene, x, y, Pointer::Left, Mods::default());
+    ui.pointer(&scene, x2, y2, Pointer::Move, Mods::default());
+    ui.pointer(&scene, x2, y2, Pointer::Up, Mods::default());
+    settle(&mut ui);
+    assert!(ui.dialogs.is_empty());
+    let after = frame(&mut ui);
+    assert_eq!(after.hit(x2, y2), Target::Command(Cmd::Add));
+    let saved = Preferences::read(&Preferences::write_path()).unwrap().0;
+    let mut tty = Ui::new(root.path(), true, saved);
+    settle(&mut tty);
+    assert_eq!(frame(&mut tty).hit(4, 2), Target::Command(Cmd::Add));
+}
+
+#[test]
+fn dialog_grip_resizes_within_window_without_losing_text() {
+    let root = sandbox();
+    let mut ui = run(root.path(), false);
+    ui.execute(Cmd::Settings);
+    ui.dialogs
+        .last_mut()
+        .unwrap()
+        .set("settings_query", "preserve");
+    let scene = Scene::build(&mut ui, 1100, 800);
+    let (x, y) = point(&scene, &Target::ResizeDialog);
+    ui.pointer(&scene, x, y, Pointer::Left, Mods::default());
+    ui.pointer(&scene, x + 82, y - 112, Pointer::Move, Mods::default());
+    ui.pointer(&scene, x + 82, y - 112, Pointer::Up, Mods::default());
+    let after = Scene::build(&mut ui, 1100, 800);
+    assert!(after.modal.w > scene.modal.w && after.modal.h < scene.modal.h);
+    let small = Scene::build(&mut ui, 540, 480);
+    assert!(small.modal.w <= 540 && small.modal.h <= 480);
+    point(&small, &Target::Button(Button::Close));
+    assert_eq!(ui.dialogs.last().unwrap().get("settings_query"), "preserve");
 }

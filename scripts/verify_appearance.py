@@ -321,13 +321,21 @@ def terminal(exe, cfg, root, work, output):
             t.wait_for('关闭菜单')
             t.key('esc')
             t.resize(63, 19)
-            t.wait_for('80 × 24')
+            t.capture('compact', FIXTURE.name)
+            t.key('ctrl-l', 'ctrl-a')
+            t.paste('目录-e\u0301')
+            t.resize(57, 15)
+            t.capture('narrow', '目录-é')
+            t.resize(45, 12)
+            t.wait_for('57 × 15')
             t.capture('small')
             t.resize(104, 31)
+            t.wait_for('目录-é')
+            t.key('esc')
             t.wait_for(FIXTURE.name)
             t.capture('restored')
             quit_clean(t)
-            colors[name] = '80x24, 63x19, 104x31, termios'
+            colors[name] = '80x24, 63x19, 57x15, 45x12, 104x31, termios'
         finally:
             t.close()
     original = cfg.read_bytes()

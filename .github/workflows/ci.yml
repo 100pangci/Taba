@@ -238,6 +238,7 @@ jobs:
           cmp docs/integration.md "$unpack/docs/integration.md"
           python3 -I scripts/verify_integration.py "$unpack/taba"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_ci_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_display_matrix.py "$unpack/taba" "$RUNNER_TEMP/taba-views/display"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_viewer_gui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/viewer" xvfb
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_viewer_pty.py "$unpack/taba" "$RUNNER_TEMP/taba-views"
           env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS /usr/bin/python3 -I scripts/verify_task_ui.py "$unpack/taba" "$RUNNER_TEMP/taba-views/tasks" xvfb
@@ -257,6 +258,8 @@ jobs:
             ${{ runner.temp }}/taba-views/*.png
             ${{ runner.temp }}/taba-views/*.txt
             ${{ runner.temp }}/taba-views/viewer/*.png
+            ${{ runner.temp }}/taba-views/display/*.png
+            ${{ runner.temp }}/taba-views/display/*.txt
             ${{ runner.temp }}/taba-views/tasks/*.png
             ${{ runner.temp }}/taba-views/tasks/*.txt
             ${{ runner.temp }}/taba-views/tasks/task-ui.json

@@ -183,6 +183,13 @@ pub enum Menu {
     More,
 }
 impl Ui {
+    pub(crate) fn toolbar(&self) -> [Cmd; 7] {
+        if self.terminal || !self.prefs.valid_toolbar() {
+            TOOLBAR
+        } else {
+            self.prefs.tool_order.map(|i| TOOLBAR[i as usize])
+        }
+    }
     pub fn commands(&self, menu: Menu) -> Vec<Cmd> {
         use Cmd::*;
         match menu {
@@ -230,9 +237,9 @@ impl Ui {
             .filter(|&cmd| self.reason(cmd).is_none())
             .collect(),
             Menu::More if !self.terminal && self.visible_tools < TOOLBAR.len() => {
-                TOOLBAR[self.visible_tools..].to_vec()
+                self.toolbar()[self.visible_tools..].to_vec()
             }
-            Menu::More => TOOLBAR.to_vec(),
+            Menu::More => self.toolbar().to_vec(),
         }
     }
     /// A short description of what an open context menu acts on.

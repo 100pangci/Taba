@@ -37,6 +37,7 @@ pub enum Target {
     EditMark(usize),
     EditColumn(usize),
     Option(usize),
+    ResizeDialog,
     Popup,
     Cancel,
     Page(isize),
@@ -1735,6 +1736,9 @@ impl Ui {
                 Focus::Header,
                 Focus::Status,
             ];
+            if !self.terminal && !self.prefs.show_toolbar {
+                zones.retain(|z| *z != Focus::Tools);
+            }
             if self.sidebar.visible {
                 zones.push(Focus::Tree);
             }
@@ -1796,7 +1800,7 @@ impl Ui {
                     Focus::Tools if self.active >= self.visible_tools => {
                         self.select_menu(Menu::More, 0, 0)
                     }
-                    Focus::Tools => self.execute(TOOLBAR[self.active]),
+                    Focus::Tools => self.execute(self.toolbar()[self.active]),
                     Focus::Header => self.sort_by(self.active % n),
                     Focus::Status => self.execute(Cmd::Tasks),
                     _ => (),
@@ -1884,6 +1888,16 @@ impl Ui {
         }
         if let Pointer::Wheel(n) = event {
             if self.menu.is_some() {
+                if scene.terminal
+                    && self.menu_snapshot.len() >= scene.h as usize
+                    && matches!(hit, Target::MenuItem(_) | Target::Popup)
+                {
+                    self.menu_item = self
+                        .menu_item
+                        .saturating_add_signed(n.signum() as isize)
+                        .min(self.menu_snapshot.len() - 1);
+                    self.dirty = true;
+                }
                 return;
             }
             if let Some(d) = self.dialogs.last_mut() {
@@ -1946,6 +1960,15 @@ impl Ui {
                     c.moved = true;
                 }
                 match c.target {
+                    Target::ResizeDialog if !c.right && c.moved && !self.terminal => {
+                        if let Some(d) = self.dialogs.last_mut() {
+                            d.extent = Some((
+                                (2 * x - scene.w + 16).clamp(480, scene.w.max(480)),
+                                (2 * y - scene.h + 16).clamp(300, scene.h.max(300)),
+                            ));
+                            self.dirty = true;
+                        }
+                    }
                     Target::Divider(i) => {
                         self.prefs.resized[i] = true;
                         self.prefs.widths[i] =
@@ -2015,6 +2038,33 @@ impl Ui {
             && self.dialogs.is_empty()
             && self.menu.is_none()
         {
+            if !self.terminal && self.prefs.show_toolbar && c.target != hit && c.moved {
+                let tool_at = |at: (i32, i32)| {
+                    scene.tiles.iter().find_map(|tile| {
+                        if let Decoration::Tool(cmd, _) = tile.decoration
+                            && tile.area.contains(at.0, at.1)
+                        {
+                            self.toolbar().iter().position(|&v| v == cmd)
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let (Some(from), Some(to)) = (tool_at(c.at), tool_at((x, y))) {
+                    let mut draft = self.prefs.clone();
+                    if from < to {
+                        draft.tool_order[from..=to].rotate_left(1);
+                    } else {
+                        draft.tool_order[to..=from].rotate_right(1);
+                    }
+                    if let Err(e) =
+                        self.persist(draft, SaveGroup::Settings(Box::new(self.prefs.clone())))
+                    {
+                        self.fail(e);
+                    }
+                    return;
+                }
+            }
             match (&c.target, &hit) {
                 (Target::Tab(id), Target::Tab(dest) | Target::CloseTab(dest)) => {
                     self.reorder_tab(*id, *dest);

@@ -136,7 +136,7 @@
   "nav.edit": "Enter 转到   Esc 还原   Ctrl+V 内部粘贴",
   "nav.mouse": "m 菜单  Enter 打开  Space 标记  ↑↓ 移动  Ctrl+G 关闭鼠标",
   "nav.keyboard": "键盘模式 · m 菜单 · Ctrl+G 恢复鼠标",
-  "nav.small": "请调整终端至 80 × 24，操作状态已保留",
+  "nav.small": "请调整终端至 57 × 15，操作状态已保留",
   "session_only": "仅本次会话生效，未能保存",
   "theme.label": "外观 · {theme}",
   "language.label": "语言 · {language}",
@@ -329,7 +329,7 @@
   "cli.batch": "批量处理独立归档",
   "cli.jobs": "查询与管理本机后台任务",
   "cli.tui": "进入全屏终端，默认打开当前目录",
-  "cli.interactive": "需要交互式标准输入和输出。建议至少 80 × 24，Ctrl+G 切换鼠标捕获。",
+  "cli.interactive": "需要交互式标准输入和输出。建议至少 57 × 15，Ctrl+G 切换鼠标捕获。",
   "cli.local": "本机目录或压缩包",
   "cli.list": "列举压缩包条目",
   "cli.test": "完整性测试",
@@ -1659,5 +1659,10 @@
   "settings.tasks": "任务默认排序",
   "settings.probe": "重新检测已保存的 RAR 引擎",
   "settings.reset_session": "重置导航、查看、编辑与任务",
-  "settings.group_session": "启动、导航与工作偏好"
+  "settings.group_session": "启动、导航与工作偏好",
+  "layout.tools": "显示桌面工具栏",
+  "layout.counts": "状态栏显示项目数",
+  "layout.size": "状态栏显示大小",
+  "layout.position": "状态栏显示位置",
+  "layout.motion": "关闭弹窗淡入效果"
 }

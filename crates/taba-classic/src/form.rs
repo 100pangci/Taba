@@ -588,6 +588,7 @@ impl Message {
 }
 
 pub struct Dialog {
+    pub(crate) extent: Option<(i32, i32)>,
     pub(crate) viewer: Option<Box<view_ui::Panel>>,
     pub(crate) suggestion: Option<Suggestion>,
     pub(crate) recovery: Option<Arc<rar::RecoveryPlan>>,
@@ -819,6 +820,7 @@ impl Dialog {
             recovery: None,
             target_edited: false,
             binding: Binding::default(),
+            extent: None,
             settings_base: None,
             preview_theme: None,
             backend_lookup: None,

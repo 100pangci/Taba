@@ -521,20 +521,40 @@ fn is_window_tab_shortcut(chord: &str) -> bool {
         .is_some_and(|key| key.len() == 1 && matches!(key.as_bytes()[0], b'1'..=b'9'))
 }
 
+fn window_on(work: Bounds<Pixels>) -> Bounds<Pixels> {
+    let width = work.size.width.min(px(1000.));
+    let height = work.size.height.min(px(660.));
+    Bounds::new(
+        point(
+            work.origin.x + (work.size.width - width) / 2.,
+            work.origin.y + (work.size.height - height) / 2.,
+        ),
+        size(width, height),
+    )
+}
+
 fn open_desktop_window(
     ui: Ui,
     focus: bool,
     startup: Option<std::time::Instant>,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<Desktop>)>> {
-    let rect = Bounds::centered(None, size(px(1000.), px(660.)), cx);
+    let display = cx.active_display().or_else(|| cx.primary_display());
+    let rect = display
+        .as_ref()
+        .map(|d| window_on(d.visible_bounds()))
+        .unwrap_or_else(|| Bounds::centered(None, size(px(1000.), px(660.)), cx));
     gpui_kit::open_window(
         WindowOptions {
             focus,
             #[cfg(target_os = "linux")]
             app_id: Some("taba".into()),
             window_bounds: Some(WindowBounds::Windowed(rect)),
-            window_min_size: Some(size(px(540.), px(480.))),
+            display_id: display.map(|d| d.id()),
+            window_min_size: Some(size(
+                px(540.).min(rect.size.width),
+                px(480.).min(rect.size.height),
+            )),
             ..Default::default()
         },
         cx,
@@ -598,3 +618,18 @@ fn desktop(ui: Ui, probe: Option<std::time::Instant>, inbox: Option<instance::In
 
 #[cfg(all(test, windows))]
 mod frames;
+
+#[core::prelude::v1::test]
+fn logical_window_fits_small_and_negative_origin_displays() {
+    for (x, y, w, h) in [
+        (-1920., -80., 1920., 1080.),
+        (0., 0., 800., 560.),
+        (1200., 460., 960., 540.),
+    ] {
+        let screen = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let rect = window_on(screen);
+        assert!(rect.origin.x >= screen.origin.x && rect.origin.y >= screen.origin.y);
+        assert!(rect.right() <= screen.right() && rect.bottom() <= screen.bottom());
+        assert_eq!(rect.size.width, px(w.min(1000.)));
+    }
+}

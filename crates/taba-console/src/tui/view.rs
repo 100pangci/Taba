@@ -1,5 +1,6 @@
 use ratatui::{
     Frame,
+    buffer::{Buffer, CellDiffOption},
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
 };
@@ -155,6 +156,27 @@ pub fn crop(s: &str, max: usize, end: bool) -> String {
     }
     v
 }
+fn clear(buf: &mut Buffer, rect: Rect, style: Style) {
+    for row in rect.top()..rect.bottom() {
+        let mut column = buf.area.left();
+        while column < rect.right() {
+            let width = buf[(column, row)].symbol().width().max(1);
+            let next = column.saturating_add(width as u16).min(buf.area.right());
+            if next > rect.left() && (column < rect.left() || next > rect.right()) {
+                for covered in column..next {
+                    buf[(covered, row)]
+                        .set_symbol(" ")
+                        .set_diff_option(CellDiffOption::None);
+                }
+            }
+            column = next;
+        }
+        for column in rect.left()..rect.right() {
+            buf[(column, row)].reset();
+            buf[(column, row)].set_style(style);
+        }
+    }
+}
 pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
     let depth = Depth::detect();
     let theme = ui.theme();
@@ -171,12 +193,7 @@ pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
         }
         let style = depth.style(tile.role, theme);
         let buf = f.buffer_mut();
-        for y in rect.top()..rect.bottom() {
-            for x in rect.left()..rect.right() {
-                buf[(x, y)].reset();
-                buf[(x, y)].set_style(style);
-            }
-        }
+        clear(buf, rect, style);
         let w = rect.width as usize;
         let mut value = if matches!(tile.target, taba_classic::Target::MenuItem(_)) {
             let (label, hint) = tile.text.rsplit_once("  ").unwrap_or((&tile.text, ""));
@@ -244,7 +261,7 @@ pub fn draw(f: &mut Frame, scene: &Scene, ui: &mut Ui) {
         while x < bounds.right() {
             let width = buf[(x, y)].symbol().width().max(1) as u16;
             for tail in x + 1..(x + width).min(bounds.right()) {
-                buf[(tail, y)].set_diff_option(ratatui::buffer::CellDiffOption::Skip);
+                buf[(tail, y)].set_diff_option(CellDiffOption::Skip);
             }
             x += width;
         }
@@ -300,5 +317,152 @@ fn xterm_colors_preserve_readable_contrast() {
             let b = luminance(style.bg.unwrap());
             assert!(a.max(b) / a.min(b) >= 4.5, "{theme:?} {role:?}: {style:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{
+        Terminal,
+        backend::{Backend, TestBackend},
+    };
+    use taba_classic::{Cmd, Decoration, Preferences, Target, Tile};
+
+    fn scene(tiles: Vec<Tile>) -> Scene {
+        Scene {
+            w: 12,
+            h: 2,
+            unit: 1,
+            row: 1,
+            list: Default::default(),
+            modal: Default::default(),
+            modal_content: Default::default(),
+            tiles,
+            terminal: true,
+            small: false,
+        }
+    }
+
+    fn tile(left: i32, width: i32, text: &str) -> Tile {
+        Tile {
+            decoration: Decoration::None,
+            area: taba_classic::Rect {
+                x: left,
+                y: 0,
+                w: width,
+                h: 1,
+            },
+            text: text.into(),
+            role: Role::Text,
+            target: Target::None,
+            center: false,
+        }
+    }
+
+    #[test]
+    fn overlays_clear_intersecting_wide_graphemes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ui = Ui::new(root.path(), true, Preferences::default());
+        let mut terminal = Terminal::new(TestBackend::new(12, 2)).unwrap();
+        let background = scene(vec![tile(0, 4, "中界")]);
+        let overlay = scene(vec![tile(0, 4, "中界"), tile(1, 2, "e\u{301}")]);
+        terminal
+            .draw(|frame| draw(frame, &background, &mut ui))
+            .unwrap();
+        terminal
+            .draw(|frame| draw(frame, &overlay, &mut ui))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].symbol(), " ");
+        assert_eq!(buffer[(1, 0)].symbol(), "e\u{301}");
+        assert_eq!(buffer[(2, 0)].symbol(), " ");
+        assert_eq!(buffer[(3, 0)].symbol(), " ");
+        terminal
+            .draw(|frame| draw(frame, &background, &mut ui))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].symbol(), "中");
+        assert_eq!(buffer[(2, 0)].symbol(), "界");
+    }
+
+    #[test]
+    fn wide_graphemes_clear_when_replaced_with_narrow_text() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ui = Ui::new(root.path(), true, Preferences::default());
+        let mut terminal = Terminal::new(TestBackend::new(12, 2)).unwrap();
+        for text in ["中文", "e\u{301}", "👩‍💻", "", "かな", "x"] {
+            let scene = scene(vec![tile(0, 4, text)]);
+            terminal.draw(|frame| draw(frame, &scene, &mut ui)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut column = 0;
+            for cluster in text.graphemes(true) {
+                assert_eq!(buffer[(column, 0)].symbol(), cluster);
+                column += cluster.width() as u16;
+            }
+            for column in column..12 {
+                assert_eq!(buffer[(column, 0)].symbol(), " ", "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn centered_clusters_stay_inside_the_tile() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ui = Ui::new(root.path(), true, Preferences::default());
+        let mut terminal = Terminal::new(TestBackend::new(12, 2)).unwrap();
+        let mut centered = tile(2, 6, "e\u{301}中");
+        centered.center = true;
+        terminal
+            .draw(|frame| draw(frame, &scene(vec![centered.clone()]), &mut ui))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 0)].symbol(), " ");
+        assert_eq!(buffer[(3, 0)].symbol(), "e\u{301}");
+        assert_eq!(buffer[(4, 0)].symbol(), "中");
+        assert_eq!(buffer[(6, 0)].symbol(), " ");
+        assert_eq!(buffer[(8, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn editing_scroll_and_caret_follow_grapheme_cells() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ui = Ui::new(root.path(), true, Preferences::default());
+        ui.execute(Cmd::Address);
+        let text = "中e\u{301}👩‍💻尾";
+        ui.address.set(text);
+        let mut terminal = Terminal::new(TestBackend::new(12, 2)).unwrap();
+        for width in 1..=8 {
+            let mut editing = tile(1, width, text);
+            editing.role = Role::Editing;
+            let scene = scene(vec![editing]);
+            for caret in text
+                .grapheme_indices(true)
+                .map(|(offset, _)| offset)
+                .chain([text.len()])
+            {
+                ui.address.move_to(caret, false);
+                terminal.draw(|frame| draw(frame, &scene, &mut ui)).unwrap();
+                let cursor = terminal.backend_mut().get_cursor_position().unwrap();
+                assert_eq!(cursor.y, 0);
+                assert!(
+                    (1..1 + width as u16).contains(&cursor.x),
+                    "{width} {caret} {cursor:?}"
+                );
+            }
+        }
+        ui.address.select();
+        let mut editing = tile(1, 4, text);
+        editing.role = Role::Editing;
+        terminal
+            .draw(|frame| draw(frame, &scene(vec![editing.clone()]), &mut ui))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 0)].symbol(), "尾");
+        assert!(buffer[(1, 0)].modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(
+            terminal.backend_mut().get_cursor_position().unwrap(),
+            Position::new(3, 0)
+        );
     }
 }
