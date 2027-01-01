@@ -44,6 +44,7 @@ pub enum Target {
     Page(isize),
     FieldPage(isize),
     PackPage(usize),
+    PackHelp,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Mods {
@@ -1369,6 +1370,18 @@ impl Ui {
             self.fail(e)
         }
     }
+    fn pack_help(&mut self) {
+        let mut help = Dialog::named(Sheet::Message, "compact.pack.help", &[Button::Ok]);
+        for id in [
+            "compact.pack.instructions",
+            "form.password_note",
+            "form.pattern_hint",
+            "pack.unavailable",
+        ] {
+            help.message(Message::text(id));
+        }
+        self.push(help);
+    }
     fn pack_page(&mut self, page: usize) {
         let Some(d) = self.dialogs.last_mut() else {
             return;
@@ -1411,6 +1424,14 @@ impl Ui {
             return;
         }
         if self.queue_handle_key(k) {
+            return;
+        }
+        if self.bound(Cmd::Help, k)
+            && self.dialogs.last().is_some_and(|d| {
+                matches!(d.sheet, Sheet::Add { .. }) && d.options.is_none() && d.error.is_empty()
+            })
+        {
+            self.pack_help();
             return;
         }
         let d = self.dialogs.last_mut().unwrap();
@@ -2421,6 +2442,7 @@ impl Ui {
                     }
                 }
             }
+            Target::PackHelp => self.pack_help(),
             Target::PackPage(page) => self.pack_page(page),
             Target::FieldPage(n) => {
                 if let Some(d) = self.dialogs.last_mut() {

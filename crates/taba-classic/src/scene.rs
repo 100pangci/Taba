@@ -1385,6 +1385,14 @@ impl Scene {
             self.put(0, y, self.w, h, Role::Base, "", Target::Popup, false);
         }
         self.put(x, y, w, h, Role::Popup, "", Target::Popup, false);
+        let pages = [
+            "pack.general",
+            "pack.advanced",
+            "compact.pack.files",
+            "pack.backup",
+            "compact.pack.time",
+            "pack.comment",
+        ];
         let title = if matches!(d.sheet, Sheet::Settings) && !t {
             let group = match d.fields.get(d.focus).map(|f| f.id) {
                 Some("theme" | "language") => "settings.group_theme",
@@ -1409,6 +1417,21 @@ impl Scene {
             d.title_message
                 .as_ref()
                 .map_or_else(|| d.title.clone(), |m| m.render(lang))
+        };
+        let title = if t && packing {
+            let page = format!(
+                "{} {}/{} · Esc",
+                lang.text(pages[d.pack_page]),
+                d.pack_page + 1,
+                pages.len()
+            );
+            if (title.width() + page.width() + 20) as i32 <= w {
+                format!("{title} · {page}")
+            } else {
+                page
+            }
+        } else {
+            title
         };
         self.put(
             x,
@@ -1601,14 +1624,6 @@ impl Scene {
             );
         }
         if packing {
-            let pages = [
-                "pack.general",
-                "pack.advanced",
-                "compact.pack.files",
-                "pack.backup",
-                "compact.pack.time",
-                "pack.comment",
-            ];
             let width = inner / 6;
             for (i, key) in pages.iter().enumerate() {
                 let role = if i == d.pack_page {
@@ -1945,6 +1960,18 @@ impl Scene {
             }) = d.fields.get(d.focus)
         {
             self.text_actions(left + inner, btn_y - line, ed, ui.clipboard.is_some(), lang);
+        }
+        if packing && !t && per_row as i32 * min_button + 86 <= inner {
+            self.put(
+                left,
+                btn_y,
+                78,
+                r - 2,
+                Role::Button,
+                lang.text("compact.pack.help"),
+                Target::PackHelp,
+                true,
+            );
         }
         let mut bx = x + w - inset;
         let manager = matches!(d.sheet, Sheet::Tasks | Sheet::QueueActions { .. });

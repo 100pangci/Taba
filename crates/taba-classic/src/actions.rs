@@ -54,7 +54,7 @@ const DICT: [&str; 17] = [
     "2 MiB",
 ];
 const SPLITS: [&str; 5] = [
-    "button.close",
+    "compact.pack.off",
     "10 MiB",
     "100 MiB",
     "700 MiB",
@@ -621,7 +621,7 @@ pub(super) fn options_message(opts: &CreateOptions) -> Message {
             (
                 "split",
                 opts.volume
-                    .map_or(Text("button.close"), |v| Raw(exact_capacity(v))),
+                    .map_or(Text("compact.pack.off"), |v| Raw(exact_capacity(v))),
             ),
             (
                 "encryption",
