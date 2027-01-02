@@ -741,7 +741,17 @@ impl Scene {
         let sh = if t { 1 } else { 24 };
         let footer = if t { 3 } else { sh };
         let available = (h - y - footer).max(1);
-        ui.page = (available / r).max(1) as usize;
+        let page = (available / r).max(1) as usize;
+        if page != ui.page {
+            // Follow a visible cursor across resizes, but preserve a viewport
+            // deliberately scrolled away from it.
+            let top = b.pos.top.min((b.count() + 1).saturating_sub(ui.page));
+            if (top..top + ui.page).contains(&b.pos.cursor) {
+                ui.browser.ensure_visible(page);
+            }
+            ui.page = page;
+        }
+        let b = &ui.browser;
         self.list = Rect {
             x: side,
             y,

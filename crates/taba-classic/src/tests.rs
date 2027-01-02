@@ -6143,3 +6143,27 @@ fn destination_choices_preserve_an_explicit_smart_parent_and_selection() {
         assert!(Path::new(ui.dialogs[0].get("path")).ends_with("素材"));
     }
 }
+
+#[test]
+fn shrinking_a_list_preserves_visible_cursor_and_independent_scroll() {
+    let root = tempfile::tempdir().unwrap();
+    for n in 0..64 {
+        fs::write(root.path().join(format!("item-{n}")), b"x").unwrap();
+    }
+    for terminal in [true, false] {
+        let mut ui = run(root.path(), terminal);
+        let (w, h) = if terminal { (120, 32) } else { (1000, 800) };
+        Scene::build(&mut ui, w, h);
+        ui.key("end", false);
+        assert_eq!(ui.browser.pos.cursor, 64);
+        let previous = ui.page;
+        frame(&mut ui);
+        assert!(ui.page < previous);
+        assert_eq!(ui.browser.pos.top + ui.page, 65);
+        ui.browser.scroll(-40, ui.page);
+        let top = ui.browser.pos.top;
+        Scene::build(&mut ui, w, h);
+        assert_eq!(ui.browser.pos.top, top);
+        assert_eq!(ui.browser.pos.cursor, 64);
+    }
+}
