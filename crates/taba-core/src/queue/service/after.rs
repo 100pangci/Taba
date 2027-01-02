@@ -271,7 +271,8 @@ mod tests {
         let held = reservation::enter(&path, &Control::default()).unwrap();
         assert!(store.after.arm(&arm, &store.jobs, start, &path).is_err());
         drop(held);
-        store.after.arm(&arm, &store.jobs, start, &path).unwrap();
+        reservation::after_lock_release(|| store.after.arm(&arm, &store.jobs, start, &path))
+            .unwrap();
         store.jobs.get_mut(id).unwrap().children[0].status = "completed".into();
         store.after.tick(&store.jobs, start, &mut recorder);
         assert_eq!(store.after.view()["remaining"], 30);
@@ -353,10 +354,12 @@ mod tests {
         assert!(recorder.0.is_empty());
         store.jobs.get_mut(id).unwrap().children[0].status = "queued".into();
         arm.answer = "hibernate:30".into();
-        store
-            .after
-            .arm(&arm, &store.jobs, start, &dir.path().join("targets.lock"))
-            .unwrap();
+        reservation::after_lock_release(|| {
+            store
+                .after
+                .arm(&arm, &store.jobs, start, &dir.path().join("targets.lock"))
+        })
+        .unwrap();
         store.jobs.get_mut(id).unwrap().children[0].status = "completed".into();
         for delay in [0, 30, 45] {
             store.after.tick(

@@ -384,6 +384,26 @@ pub(crate) fn reserve(target: &Path, c: &Control) -> Result<Arc<File>> {
     }
 }
 
+// Parallel tests can fork while a reader or a failed acquisition holds an
+// OFD. Even a CLOEXEC descriptor stays locked in the child until exec. Only
+// wait for release in tests. A live reader must veto immediately.
+#[cfg(test)]
+pub(super) fn after_lock_release<T>(mut acquire: impl FnMut() -> Result<T>) -> Result<T> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        match acquire() {
+            Err(e)
+                if cfg!(target_os = "linux")
+                    && e.diagnostic_id() == Some("service.arm_unsafe")
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,7 +473,7 @@ mod tests {
         assert!(Power::take(&lock).is_err());
         assert!(before_first_lock(&lock).unwrap().is_none());
         drop(guard);
-        drop(Power::take(&lock).unwrap());
+        after_lock_release(|| Power::take(&lock)).unwrap();
     }
 
     #[test]
