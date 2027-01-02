@@ -1495,6 +1495,16 @@ impl Browser {
                 }
             }
         }
+        // Back and Forward transfer one entry. Only Visit grows the history.
+        const HISTORY_LIMIT: usize = 128;
+        if self.back.len() > HISTORY_LIMIT {
+            self.back.remove(0);
+        }
+        if self.memory.len() > HISTORY_LIMIT {
+            let reachable: HashSet<_> = self.back.iter().chain(&self.forward).collect();
+            self.memory
+                .retain(|loc, _| loc == &view.location || reachable.contains(loc));
+        }
         if !Arc::ptr_eq(&old_catalog, &view.catalog) {
             // The new catalog decides which locations still exist. A single
             // deleted item may remove any number of synthesized parents.

@@ -1084,3 +1084,29 @@ fn reversed_groups_match_fresh_sort_positions_and_prefixes() {
         }
     }
 }
+
+#[test]
+fn repeated_visits_bound_history_and_preserve_return_position() {
+    let root = setup();
+    let child = root.path().join("sub");
+    fs::create_dir(&child).unwrap();
+    let mut browser = Browser::default();
+    let parent = view_for(
+        read_dir(root.path()),
+        Place::disk(root.path()),
+        None,
+        Sort::default(),
+    );
+    let sub = view_for(read_dir(&child), Place::disk(&child), None, Sort::default());
+    for _ in 0..500 {
+        browser.install(parent.clone(), Travel::Visit, None);
+        browser.pos.cursor = 0;
+        browser.install(sub.clone(), Travel::Visit, None);
+    }
+    assert_eq!(browser.back.len(), 128);
+    browser.install(parent, Travel::Back, None);
+    assert_eq!(browser.pos.cursor, 0);
+    assert_eq!(browser.forward.len(), 1);
+    browser.install(sub, Travel::Forward, None);
+    assert_eq!(browser.back.len(), 128);
+}
