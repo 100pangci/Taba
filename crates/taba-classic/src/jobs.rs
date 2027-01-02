@@ -715,6 +715,8 @@ impl Ui {
             restore_top: None,
             last_draw: Instant::now(),
         });
+        let ready = self.navigation_ready.clone();
+        let previous = cat.as_ref().map(|_| self.browser.view.clone());
         self.readers
             .latest(ReadKind::List(loc.place.source.clone()), move || {
                 if control.check().is_err() {
@@ -762,9 +764,13 @@ impl Ui {
                     if matches!(travel, Travel::Refresh | Travel::Back | Travel::Forward) {
                         cat.restore_location(&mut destination)
                     }
-                    View::read(cat, destination, sort, &control)
+                    View::read_reusing(cat, destination, sort, &control, previous.as_ref())
                 })();
-                let _ = tx.send(result);
+                if tx.send(result).is_ok()
+                    && let Some(wake) = ready
+                {
+                    wake();
+                }
             });
     }
     pub(super) fn enqueue(&mut self, op: Operation, pass: Option<Secret>) {

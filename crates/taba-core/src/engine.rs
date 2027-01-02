@@ -496,7 +496,7 @@ mod progress_tests {
         let entries = [Entry {
             index: 7,
             path: "sample.bin".into(),
-            raw_path: "sample.bin".into(),
+            original_path: None,
             kind: Kind::File,
             size: Some(4096),
             packed_size: None,
@@ -504,7 +504,7 @@ mod progress_tests {
             created: None,
             accessed: None,
             crc: None,
-            method: String::new(),
+            method: "".into(),
             encrypted: false,
             link: false,
             attributes: 0,
@@ -536,8 +536,8 @@ fn fill_single_stream_names(entries: &mut [Entry], path: &Path) {
             } else {
                 format!("{base}-{}", index + 1)
             };
-            entry.path.clone_from(&name);
-            entry.raw_path = name;
+            entry.path = name;
+            entry.original_path = None;
         }
     }
 }
@@ -982,17 +982,23 @@ mod win {
             {
                 return 8;
             }
+            // Adjacent members commonly use the same codec. Never retain
+            // a separate dictionary of untrusted strings.
+            let method = match index.entries.last() {
+                Some(last) if last.method.as_ref() == method => last.method.clone(),
+                _ => method.into(),
+            };
             index.entries.push(Entry {
                 index: r.index,
-                raw_path: name,
+                original_path: (name != path).then(|| name.into_boxed_str()),
                 path,
                 kind,
                 size: (r.size != u64::MAX).then_some(r.size),
                 packed_size: (r.packed != u64::MAX).then_some(r.packed),
                 modified: (r.mtime != 0).then_some(r.mtime),
-                created: (r.ctime != 0).then_some(r.ctime),
-                accessed: (r.atime != 0).then_some(r.atime),
-                crc: (r.flags & 4 != 0).then(|| format!("{:08X}", r.crc)),
+                created: std::num::NonZeroU64::new(r.ctime),
+                accessed: std::num::NonZeroU64::new(r.atime),
+                crc: (r.flags & 4 != 0).then_some(r.crc),
                 method,
                 encrypted: r.flags & 2 != 0,
                 link: r.flags & 8 != 0,
@@ -1318,17 +1324,23 @@ mod unix {
             {
                 return 8;
             }
+            // Adjacent members commonly use the same codec. Never retain
+            // a separate dictionary of untrusted strings.
+            let method = match index.entries.last() {
+                Some(last) if last.method.as_ref() == method => last.method.clone(),
+                _ => method.into(),
+            };
             index.entries.push(Entry {
                 index: r.index,
-                raw_path: name,
+                original_path: (name != path).then(|| name.into_boxed_str()),
                 path,
                 kind,
                 size: (r.size != u64::MAX).then_some(r.size),
                 packed_size: (r.packed != u64::MAX).then_some(r.packed),
                 modified: (r.mtime != 0).then_some(r.mtime),
-                created: (r.ctime != 0).then_some(r.ctime),
-                accessed: (r.atime != 0).then_some(r.atime),
-                crc: (r.flags & 4 != 0).then(|| format!("{:08X}", r.crc)),
+                created: std::num::NonZeroU64::new(r.ctime),
+                accessed: std::num::NonZeroU64::new(r.atime),
+                crc: (r.flags & 4 != 0).then_some(r.crc),
                 method,
                 encrypted: r.flags & 2 != 0,
                 link: r.flags & 8 != 0,

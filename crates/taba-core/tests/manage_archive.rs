@@ -18,17 +18,17 @@ type MemberMetadata = (
     Option<u64>,
     Option<u64>,
     u32,
-    Option<String>,
+    Option<u32>,
 );
 fn entry_metadata(entry: &Entry) -> MemberMetadata {
     (
         entry.dir(),
         entry.size,
         entry.modified,
-        entry.created,
-        entry.accessed,
+        entry.created.map(std::num::NonZeroU64::get),
+        entry.accessed.map(std::num::NonZeroU64::get),
         entry.attributes,
-        entry.crc.clone(),
+        entry.crc,
     )
 }
 

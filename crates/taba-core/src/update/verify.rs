@@ -198,7 +198,7 @@ pub(super) fn contents(
         // ZIP write-back proofs bind the raw central-directory ordinal.
         if (before.format == Format::Zip && e.index != new.index)
             || e.path != new.path
-            || e.raw_path != new.raw_path
+            || e.raw_path() != new.raw_path()
             || !same_metadata(e, new)
         {
             return Err(Error::msg(Code::ReadOnly, "update.metadata").at(&e.path));
@@ -307,7 +307,7 @@ pub(super) fn managed_contents(
         let renamed = path != &old.path;
         if !same_metadata(old, new)
             || old.size != new.size
-            || (!renamed && old.raw_path != new.raw_path)
+            || (!renamed && old.raw_path() != new.raw_path())
             || old.crc != new.crc
             || before.format == Format::Zip
                 && (old.method != new.method || old.packed_size != new.packed_size)

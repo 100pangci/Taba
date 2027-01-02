@@ -85,7 +85,7 @@ impl QueryMatcher {
     }
     pub(super) fn matches(&self, row: &Row) -> bool {
         match self {
-            Self::Contains(query) => row.lower.contains(query),
+            Self::Contains(query) => row.lower().contains(query),
             Self::Pattern(regex) => regex.is_match(row.name()),
         }
     }

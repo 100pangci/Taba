@@ -36,6 +36,7 @@ struct Desktop {
     _keys: Option<Subscription>,
     _window_observers: Vec<Subscription>,
     _poll: Option<Task<()>>,
+    _navigation: Option<Task<()>>,
     detaching: bool,
     #[cfg(test)]
     routed: Vec<String>,
@@ -70,6 +71,7 @@ impl Desktop {
             _keys: None,
             _window_observers: Vec::new(),
             _poll: None,
+            _navigation: None,
             detaching: false,
             #[cfg(test)]
             routed: Vec::new(),
@@ -82,6 +84,30 @@ impl Desktop {
                 this.appearance(window, cx);
                 cx.notify();
             }));
+        // Coalesce wakeups only. Classic still owns the result and rejects
+        // superseded requests, including replies from a previous tab.
+        // GPUI's deterministic scheduler forbids external thread wakeups.
+        // In that host the existing virtual-clock poll delivers the reply.
+        if !cx.is_test() {
+            let (tx, rx) = async_channel::bounded(1);
+            view.ui.on_navigation_ready(move || {
+                let _ = tx.try_send(());
+            });
+            view._navigation = Some(cx.spawn_in(window, async move |this, cx| {
+                while rx.recv().await.is_ok() {
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            if !this.detaching && this.ui.poll() {
+                                this.sync(window, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
         view.ui.poll();
         view.sync(window, cx);
         let window_handle = window.window_handle();

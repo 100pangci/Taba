@@ -1015,3 +1015,98 @@ fn cancelled_navigation_stops_before_probing_fresh_and_cached_locations() {
     );
     assert!(Catalog::navigate(&place, None, None, &control()).is_ok());
 }
+
+#[test]
+fn reversed_groups_match_fresh_sort_positions_and_prefixes() {
+    let root = setup();
+    let zip = make_archive(
+        root.path(),
+        "order.zip",
+        &[
+            ("foo/A10.txt", b"x"),
+            ("foo/a02.txt", b"x"),
+            ("foo/a2.txt", b"yy"),
+            ("foo/子/a2.txt", b"x"),
+            ("foo/文書/e\u{301}", b""),
+            ("foobar/a2.txt", b"x"),
+        ],
+    );
+    let cat = read_dir(&zip);
+    let mut place = Place::disk(&zip);
+    place.base = "foo".into();
+    for recursive in [true, false] {
+        let loc = Location {
+            place: place.clone(),
+            filter: Some(Filter {
+                query: "re:.".into(),
+                recursive,
+            }),
+        };
+        for column in COLUMNS {
+            let mut sort = Sort {
+                column,
+                reverse: false,
+            };
+            let mut v = View::read(cat.clone(), loc.clone(), sort, &control()).unwrap();
+            assert_eq!(v.files, if recursive { 5 } else { 3 });
+            assert_eq!(v.dirs, 2);
+            for reverse in [true, false] {
+                sort.reverse = reverse;
+                let expected = View::read(cat.clone(), loc.clone(), sort, &control()).unwrap();
+                v = View::read_reusing(cat.clone(), loc.clone(), sort, &control(), Some(&v))
+                    .unwrap();
+                assert_eq!(ids(&v), ids(&expected));
+                for (i, id) in ids(&v).iter().enumerate() {
+                    assert_eq!(v.pos(id), Some(i + 1));
+                    assert!(id.starts_with("foo/"));
+                }
+                for query in ["a", "A2", "文", "子", "e", "absent"] {
+                    assert_eq!(v.locate_prefix(query), expected.locate_prefix(query));
+                }
+                assert_eq!(v.bytes, expected.bytes);
+            }
+            let cancelled = control();
+            cancelled.cancel();
+            sort.reverse = true;
+            assert!(
+                matches!(View::read_reusing(cat.clone(),loc.clone(),sort,&cancelled,Some(&v)),Err(e) if e.code==Code::Cancelled)
+            );
+            let other = View::read_reusing(
+                cat.clone(),
+                Place::disk(&zip).into(),
+                sort,
+                &control(),
+                Some(&v),
+            )
+            .unwrap();
+            assert_eq!(other.dirs, 2);
+            assert_eq!(other.files, 0);
+        }
+    }
+}
+
+#[test]
+fn repeated_visits_bound_history_and_preserve_return_position() {
+    let root = setup();
+    let child = root.path().join("sub");
+    fs::create_dir(&child).unwrap();
+    let mut browser = Browser::default();
+    let parent = view_for(
+        read_dir(root.path()),
+        Place::disk(root.path()),
+        None,
+        Sort::default(),
+    );
+    let sub = view_for(read_dir(&child), Place::disk(&child), None, Sort::default());
+    for _ in 0..500 {
+        browser.install(parent.clone(), Travel::Visit, None);
+        browser.pos.cursor = 0;
+        browser.install(sub.clone(), Travel::Visit, None);
+    }
+    assert_eq!(browser.back.len(), 128);
+    browser.install(parent, Travel::Back, None);
+    assert_eq!(browser.pos.cursor, 0);
+    assert_eq!(browser.forward.len(), 1);
+    browser.install(sub, Travel::Forward, None);
+    assert_eq!(browser.back.len(), 128);
+}

@@ -83,7 +83,7 @@ fn verify_retained(
     for file in keep {
         let old = &before.entries[file.index as usize];
         let new = by_name.get(old.path.as_str()).ok_or_else(fail)?;
-        if old.raw_path != new.raw_path
+        if old.raw_path() != new.raw_path()
             || old.kind != new.kind
             || old.size != new.size
             || old.crc != new.crc

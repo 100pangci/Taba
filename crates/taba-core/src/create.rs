@@ -534,7 +534,7 @@ pub(crate) fn create_named(
             .entries
             .iter()
             .filter(|e| !e.dir() && !e.method.is_empty())
-            .map(|e| e.method.clone())
+            .map(|e| e.method.to_string())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();

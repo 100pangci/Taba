@@ -254,6 +254,10 @@ mod tests {
 
     #[test]
     fn foreground_work_vetoes_and_revokes_a_countdown() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("targets.lock");
         let source = dir.path().join("example.zip");
@@ -293,6 +297,10 @@ mod tests {
 
     #[test]
     fn single_use_with_no_persisted_intent_and_no_implicit_replacement() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("example.zip");
         fs::write(&source, b"sample").unwrap();

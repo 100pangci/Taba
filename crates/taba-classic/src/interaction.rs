@@ -670,7 +670,7 @@ impl Ui {
                     .entries
                     .iter()
                     .filter(|v| !v.method.is_empty())
-                    .map(|v| v.method.as_str())
+                    .map(|v| v.method.as_ref())
                     .collect::<std::collections::BTreeSet<_>>();
                 let raw = arc
                     .entries

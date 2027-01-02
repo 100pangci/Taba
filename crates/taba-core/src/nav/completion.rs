@@ -301,7 +301,7 @@ fn complete_archive(text: &str, catalog: &Catalog, c: &Control) -> Result<Vec<St
                 c.check()?;
             }
             let row = &catalog.rows[row_index];
-            if row.link || !row.lower.starts_with(&needle) {
+            if row.link || !row.lower().starts_with(&needle) {
                 continue;
             }
             let candidate = if row.dir {

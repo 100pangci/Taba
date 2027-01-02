@@ -9,6 +9,7 @@ integration = ["windows-sys/Win32_System_StationsAndDesktops", "windows-sys/Win3
 viewer-images = ["dep:image"]
 
 [dependencies]
+hashbrown = { version = "0.17", default-features = false }
 libc = "0.2"
 serde_json.workspace = true
 serde.workspace = true

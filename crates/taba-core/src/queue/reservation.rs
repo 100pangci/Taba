@@ -440,6 +440,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn first_reader_leaves_no_files_and_blocks_power_across_lock_creation() {
+        #[cfg(target_os = "linux")]
+        if crate::lease_test_in_child() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("taba/targets.lock");
         let guard = before_first_lock(&lock).unwrap().unwrap();
