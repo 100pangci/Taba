@@ -1,3 +1,7 @@
+#[cfg(target_os = "linux")]
+#[path = "../../lease_test.rs"]
+mod lease_test;
+
 use super::*;
 use std::{collections::HashSet, fs, thread, time::Duration};
 
@@ -5603,6 +5607,10 @@ fn viewer_pages_search_hash_and_reject_external_changes() {
 
 #[test]
 fn edit_table_uses_visible_checked_ids_and_revalidates_before_discarding() {
+    #[cfg(target_os = "linux")]
+    if lease_test::lease_test_in_child() {
+        return;
+    }
     for terminal in [true, false] {
         let dir = sandbox();
         let c = Control::default();

@@ -50,23 +50,7 @@ pub use locale::Language;
 pub mod queue;
 
 #[cfg(all(test, target_os = "linux"))]
-fn lease_test_in_child() -> bool {
-    // Parallel tests spawning children can inherit every open descriptor
-    // between fork and exec, including those marked CLOEXEC. Isolate the
-    // assertion that the last close permits immediate exclusive leasing.
-    const CHILD: &str = "TABA_ISOLATED_LEASE_TEST";
-    if std::env::var_os(CHILD).is_none() {
-        let name = std::thread::current().name().unwrap().to_owned();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
-            "{result:?}"
-        );
-        return true;
-    }
-    false
-}
+#[path = "../../lease_test.rs"]
+mod lease_test;
+#[cfg(all(test, target_os = "linux"))]
+use lease_test::lease_test_in_child;
