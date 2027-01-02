@@ -505,6 +505,7 @@ pub struct Ui {
     pub serial: u64,
     events: InputCounts,
     nav: Option<Navigation>,
+    navigation_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     picker_job: Option<picker::Picker>,
     stats: stats::SelectionStats,
     readers: Readers,
@@ -612,6 +613,7 @@ impl Ui {
             serial: 0,
             events: InputCounts::default(),
             nav: None,
+            navigation_ready: None,
             picker_job: None,
             stats: stats::SelectionStats::default(),
             readers: Readers::default(),
@@ -642,6 +644,10 @@ impl Ui {
             queue_tick: None,
             batch: None,
         }
+    }
+    /// Hosts with a sleeping event loop can wake it after the reply is queued.
+    pub fn on_navigation_ready(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.navigation_ready = Some(Arc::new(wake));
     }
     pub fn is_loading(&self) -> bool {
         #[cfg(feature = "integration")]
