@@ -141,7 +141,7 @@ impl MemberPolicy {
 fn link_record(e: &Entry) -> bool {
     e.link
         || (e.dir()
-            && e.method == "-lhd-"
+            && e.method.as_ref() == "-lhd-"
             && e.size == Some(0)
             && e.path
                 .split_once('|')

@@ -163,9 +163,7 @@ impl Directory {
                 || e.index as usize != index
                 || u64::from(unpacked) != e.size.unwrap_or_default()
                 || e.packed_size.is_some_and(|n| n != u64::from(packed))
-                || e.crc
-                    .as_ref()
-                    .is_some_and(|s| *s != format!("{:08X}", u32_at(fixed, 16)))
+                || e.crc.is_some_and(|s| s != u32_at(fixed, 16))
             {
                 return Err(unsupported());
             }
@@ -291,7 +289,7 @@ pub(crate) fn recover_names(a: &mut Archive, c: &Control) -> Result<()> {
     match parsed {
         Ok(_) => {
             for (i, path) in changes {
-                a.entries[i].path = path;
+                a.entries[i].set_decoded_path(path);
             }
             Ok(())
         }
@@ -797,7 +795,7 @@ impl Archive {
             };
             match decode_name(raw, choice) {
                 Ok(name) if name != entry.path => {
-                    entry.path = name;
+                    entry.set_decoded_path(name);
                     // Deletion does not replay the decoder. Checked updates do.
                     result.metadata_lock = true;
                 }

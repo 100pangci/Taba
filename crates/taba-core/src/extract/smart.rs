@@ -426,7 +426,7 @@ fn archive_binding(archive: &Archive, control: &Control) -> Result<[u8; 32]> {
         }
         digest.update(entry.index.to_le_bytes());
         feed_text(&mut digest, &entry.path);
-        feed_text(&mut digest, &entry.raw_path);
+        feed_text(&mut digest, entry.raw_path());
         digest.update([match entry.kind {
             Kind::File => 0,
             Kind::Directory => 1,
@@ -434,9 +434,12 @@ fn archive_binding(archive: &Archive, control: &Control) -> Result<[u8; 32]> {
         feed_option_u64(&mut digest, entry.size);
         feed_option_u64(&mut digest, entry.packed_size);
         feed_option_u64(&mut digest, entry.modified);
-        feed_option_u64(&mut digest, entry.created);
-        feed_option_u64(&mut digest, entry.accessed);
-        feed_option_text(&mut digest, entry.crc.as_deref());
+        feed_option_u64(&mut digest, entry.created.map(std::num::NonZeroU64::get));
+        feed_option_u64(&mut digest, entry.accessed.map(std::num::NonZeroU64::get));
+        feed_option_text(
+            &mut digest,
+            entry.crc.map(|n| format!("{n:08X}")).as_deref(),
+        );
         feed_text(&mut digest, &entry.method);
         digest.update([u8::from(entry.encrypted), u8::from(entry.link)]);
         digest.update(entry.attributes.to_le_bytes());

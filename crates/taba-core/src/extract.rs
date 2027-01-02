@@ -49,7 +49,12 @@ fn check_paths<'a>(
     control: Option<&Control>,
 ) -> Result<()> {
     let mut budget = IndexBudget::default();
-    let mut paths = HashMap::<String, (&str, bool, bool)>::new();
+    use std::hash::{BuildHasher, RandomState};
+    // Keep the original spelling borrowed. Hash collisions must still
+    // compare the full canonical key before applying ambiguity rules.
+    let hashes = RandomState::new();
+    let mut paths =
+        hashbrown::HashTable::<(&str, bool, bool)>::with_capacity(entries.size_hint().0);
     for (e, output) in entries {
         if e.index.is_multiple_of(256)
             && let Some(c) = control
@@ -66,7 +71,10 @@ fn check_paths<'a>(
         while !name.is_empty() {
             let dir = !exact || e.dir();
             let k = key(name);
-            if let Some((previous, was_dir, explicit)) = paths.get_mut(&k) {
+            let hash = hashes.hash_one(&k);
+            if let Some((previous, was_dir, explicit)) =
+                paths.find_mut(hash, |&(prior, _, _)| prior == name || key(prior) == k)
+            {
                 if *previous != name || *was_dir != dir || (exact && *explicit) {
                     return Err(Error::msg(Code::Ambiguous, "extract.ambiguity").at(name));
                 }
@@ -74,7 +82,9 @@ fn check_paths<'a>(
                 break;
             }
             budget.charge(k.len())?;
-            paths.insert(k, (name, dir, exact));
+            paths.insert_unique(hash, (name, dir, exact), |&(prior, _, _)| {
+                hashes.hash_one(key(prior))
+            });
             name = parent_entry(name);
             exact = false;
         }

@@ -1697,7 +1697,10 @@ fn manual_zip_mapping_is_scoped_and_preserves_member_identity() {
     let original = std::sync::Arc::new(list(&archive, None, c).unwrap());
     let decoded = original.zip_names("gbk", c).unwrap();
     assert_eq!(decoded.entries[0].path, "中her.txt");
-    assert_eq!(decoded.entries[0].raw_path, original.entries[0].raw_path);
+    assert_eq!(
+        decoded.entries[0].raw_path(),
+        original.entries[0].raw_path()
+    );
     assert_eq!(
         preview_entry(&decoded, "中her.txt", None, c).unwrap().text,
         "text"

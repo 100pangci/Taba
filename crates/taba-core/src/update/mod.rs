@@ -86,7 +86,7 @@ fn member_mapping(archive: &Archive, c: &Control) -> Result<[u8; 32]> {
         }
         mapping.update(entry.index.to_le_bytes());
         mapping.update([u8::from(entry.dir()), u8::from(entry.link)]);
-        for name in [&entry.path, &entry.raw_path] {
+        for name in [entry.path.as_str(), entry.raw_path()] {
             mapping.update((name.len() as u64).to_le_bytes());
             mapping.update(name.as_bytes());
         }

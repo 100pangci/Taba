@@ -237,7 +237,7 @@ fn explicit_nsis_and_lzh_member_policies_are_kept() {
     let mut link = lzh.entries[0].clone();
     link.index = lzh.entries.len() as u32;
     link.path = "links/link|../outside".into();
-    link.raw_path.clone_from(&link.path);
+    assert_eq!(link.raw_path(), link.path);
     link.kind = Kind::Directory;
     link.method = "-lhd-".into();
     link.size = Some(0);

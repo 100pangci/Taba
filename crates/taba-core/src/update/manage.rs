@@ -87,7 +87,7 @@ impl ArchiveChange {
                 names.push(Some(new_path.clone()));
                 paths.push(new_path.clone());
                 renamed.push((entry.path.clone(), new_path.clone()));
-                probe.entries[i].path = new_path;
+                probe.entries[i].set_decoded_path(new_path);
             } else {
                 names.push(Some(entry.path.clone()));
             }

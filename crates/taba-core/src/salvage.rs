@@ -48,11 +48,7 @@ fn check(
     if entry.size.is_none() {
         return Err((Unverified, "salvage.unknown"));
     }
-    entry
-        .crc
-        .as_ref()
-        .and_then(|s| u32::from_str_radix(s, 16).ok())
-        .ok_or((Unverified, "salvage.no_crc"))
+    entry.crc.ok_or((Unverified, "salvage.no_crc"))
 }
 
 fn verify(stage: &Stage, path: &Path, expected: u32, c: &Control) -> Result<Option<String>> {

@@ -7339,6 +7339,7 @@ dependencies = [
  "filetime",
  "fs2",
  "getrandom 0.4.4",
+ "hashbrown 0.17.2",
  "image",
  "libc",
  "linux-raw-sys",

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
+    hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -120,12 +121,13 @@ pub struct Row {
     pub size: Option<u64>,
     pub modified: Option<u64>,
     pub packed: Option<u64>,
-    pub crc: Option<String>,
+    pub crc: Option<u32>,
     pub archive: Option<Format>,
     pub encrypted: bool,
     pub link: bool,
     pub staging: bool,
-    lower: String,
+    lower: Option<Box<str>>,
+    name_start: usize,
 }
 impl Row {
     fn new(id: String, dir: bool) -> Self {
@@ -134,8 +136,11 @@ impl Row {
         } else {
             Format::for_path(Path::new(&id))
         };
+        let name = leaf(&id);
+        let lower = name.to_lowercase();
         Self {
-            lower: leaf(&id).to_lowercase(),
+            name_start: id.len() - name.len(),
+            lower: (lower != name).then(|| lower.into_boxed_str()),
             id,
             dir,
             archive,
@@ -149,7 +154,10 @@ impl Row {
         }
     }
     pub fn name(&self) -> &str {
-        leaf(&self.id)
+        &self.id[self.name_start..]
+    }
+    fn lower(&self) -> &str {
+        self.lower.as_deref().unwrap_or_else(|| self.name())
     }
     pub fn archive_candidate(&self) -> bool {
         !self.dir
@@ -181,7 +189,7 @@ impl Row {
             Column::Modified => self.modified.map(timestamp).unwrap_or("–".into()),
             Column::Size => self.size.map(size).unwrap_or("–".into()),
             Column::Packed => self.packed.map(size).unwrap_or("–".into()),
-            Column::Crc => self.crc.clone().unwrap_or("–".into()),
+            Column::Crc => self.crc.map_or_else(|| "–".into(), |n| format!("{n:08X}")),
         }
     }
 }
@@ -483,7 +491,11 @@ impl Catalog {
             cat.unsafe_reason = Some(e);
         }
         let mut budget = IndexBudget::default();
-        let mut known = HashMap::<String, usize>::new();
+        cat.rows.reserve(a.entries.len());
+        // A successful check_index rules out duplicate files and files
+        // used as parents. Only directories can then have implicit rows.
+        // Unsafe archives still need the original last-entry-wins behavior.
+        let mut known = HashMap::<&str, usize>::new();
         for (n, e) in a.entries.iter().enumerate() {
             if n % 512 == 0 {
                 c.check()?
@@ -492,7 +504,7 @@ impl Catalog {
             let mut dir = parent_entry(&e.path);
             while !dir.is_empty() && !known.contains_key(dir) {
                 budget.charge(dir.len())?;
-                known.insert(dir.into(), cat.rows.len());
+                known.insert(dir, cat.rows.len());
                 cat.rows.push(Row::new(dir.into(), true));
                 dir = parent_entry(dir);
             }
@@ -500,17 +512,21 @@ impl Catalog {
             r.size = if r.dir { None } else { e.size };
             r.packed = e.packed_size;
             r.modified = e.modified;
-            r.crc = e.crc.clone();
+            r.crc = e.crc;
             r.encrypted = e.encrypted;
             r.link = e.link;
-            if let Some(id) = known.get(&e.path) {
+            if !r.dir && cat.unsafe_reason.is_none() {
+                budget.charge(e.path.len())?;
+                cat.rows.push(r);
+            } else if let Some(id) = known.get(e.path.as_str()) {
                 cat.rows[*id] = r
             } else {
                 budget.charge(e.path.len())?;
-                known.insert(e.path.clone(), cat.rows.len());
+                known.insert(&e.path, cat.rows.len());
                 cat.rows.push(r)
             }
         }
+        drop(known);
         cat.delete_block = a.delete_block();
         cat.update_block = a.update_block();
         if cat.unsafe_reason.is_none()
@@ -764,12 +780,23 @@ pub struct View {
     pub dirs: usize,
     pub bytes: u64,
     pub unknown_sizes: bool,
-    positions: Arc<HashMap<String, usize>>,
+    positions: Arc<hashbrown::HashTable<u32>>,
+    hashes: RandomState,
     prefix_order: Arc<Vec<u32>>,
     prefix_rmq: Arc<Vec<u32>>,
 }
 impl View {
-    pub fn read(cat: Arc<Catalog>, mut loc: Location, sort: Sort, c: &Control) -> Result<Self> {
+    pub fn read(cat: Arc<Catalog>, loc: Location, sort: Sort, c: &Control) -> Result<Self> {
+        Self::read_reusing(cat, loc, sort, c, None)
+    }
+    pub fn read_reusing(
+        cat: Arc<Catalog>,
+        mut loc: Location,
+        sort: Sort,
+        c: &Control,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        c.check()?;
         loc.place.source = cat.source.clone();
         loc.place.chain = cat
             .archive
@@ -781,25 +808,44 @@ impl View {
             .children
             .get(dir)
             .ok_or_else(|| Error::msg(Code::MissingEntry, "nav.absent").at(dir))?;
+        // The full path breaks every tie within a group. Changing direction
+        // reverses those ties too, but directories must stay above files.
+        let reverse = previous.filter(|v| {
+            Arc::ptr_eq(&cat, &v.catalog)
+                && v.location == loc
+                && v.sort.column == sort.column
+                && v.sort.reverse != sort.reverse
+        });
         let matcher = loc
             .filter
             .as_ref()
             .map(|filter| QueryMatcher::new(&filter.query))
             .transpose()?;
         let mut order = Vec::new();
-        if let Some(f) = &loc.filter {
-            let matcher = matcher.as_ref().expect("filter matcher");
-            c.begin("form.find", Some(cat.rows.len() as u64))?;
-            for (i, r) in cat.rows.iter().enumerate() {
-                if i % 256 == 0 {
-                    c.update(|p| p.done = i as u64)?
+        if let Some(v) = reverse {
+            order.reserve(v.order.len());
+            let (dirs, files) = v.order.split_at(v.dirs);
+            for group in [dirs, files] {
+                for chunk in group.rchunks(4096) {
+                    c.check()?;
+                    order.extend(chunk.iter().rev().copied());
                 }
-                if (if f.recursive {
-                    is_below(&r.id, dir)
-                } else {
-                    parent_entry(&r.id) == dir
-                }) && matcher.matches(r)
-                {
+            }
+        } else if let Some(f) = &loc.filter {
+            let matcher = matcher.as_ref().expect("filter matcher");
+            let count = if f.recursive {
+                cat.rows.len()
+            } else {
+                children.len()
+            };
+            c.begin("form.find", Some(count as u64))?;
+            let candidates = (0..count).map(|i| if f.recursive { i } else { children[i] });
+            for (offset, i) in candidates.enumerate() {
+                if offset % 256 == 0 {
+                    c.update(|p| p.done = offset as u64)?
+                }
+                let r = &cat.rows[i];
+                if (!f.recursive || is_below(&r.id, dir)) && matcher.matches(r) {
                     order.push(i)
                 }
             }
@@ -807,27 +853,36 @@ impl View {
             order.clone_from(children);
         }
         c.begin("stage.sort", None)?;
-        sort_index(&mut order, c, |&i, &j| {
-            let a = &cat.rows[i];
-            let b = &cat.rows[j];
-            b.dir.cmp(&a.dir).then_with(|| {
-                let v = match sort.column {
-                    Column::Name => natord::compare(&a.lower, &b.lower),
-                    Column::Type => a.lower.rsplit('.').next().cmp(&b.lower.rsplit('.').next()),
-                    Column::Size => a.size.cmp(&b.size),
-                    Column::Packed => a.packed.cmp(&b.packed),
-                    Column::Modified => a.modified.cmp(&b.modified),
-                    Column::Crc => a.crc.cmp(&b.crc),
-                }
-                .then_with(|| a.id.cmp(&b.id));
-                if sort.reverse { v.reverse() } else { v }
-            })
-        })?;
+        if reverse.is_none() {
+            sort_index(&mut order, c, |&i, &j| {
+                let a = &cat.rows[i];
+                let b = &cat.rows[j];
+                b.dir.cmp(&a.dir).then_with(|| {
+                    let v = match sort.column {
+                        Column::Name => natord::compare(a.lower(), b.lower()),
+                        Column::Type => a
+                            .lower()
+                            .rsplit('.')
+                            .next()
+                            .cmp(&b.lower().rsplit('.').next()),
+                        Column::Size => a.size.cmp(&b.size),
+                        Column::Packed => a.packed.cmp(&b.packed),
+                        Column::Modified => a.modified.cmp(&b.modified),
+                        Column::Crc => a.crc.cmp(&b.crc),
+                    }
+                    .then_with(|| a.id.cmp(&b.id));
+                    if sort.reverse { v.reverse() } else { v }
+                })
+            })?;
+        }
         c.check()?;
         let mut dirs = 0;
         let mut bytes = 0u64;
         let mut unknown_sizes = false;
-        let mut positions = HashMap::with_capacity(order.len());
+        let len = u32::try_from(order.len()).map_err(|_| Error::msg(Code::Limit, "model.limit"))?;
+        let hashes = RandomState::new();
+        let mut positions = hashbrown::HashTable::with_capacity(order.len());
+        let hash_at = |&pos: &u32| hashes.hash_one(&cat.rows[order[pos as usize - 1]].id);
         for (position, &i) in order.iter().enumerate() {
             if position % 512 == 0 {
                 c.check()?;
@@ -842,18 +897,35 @@ impl View {
                     unknown_sizes = true;
                 }
             }
-            positions.insert(r.id.clone(), position + 1);
+            // Both disk names and the deduplicated catalog paths are unique.
+            positions.insert_unique(hashes.hash_one(&r.id), (position + 1) as u32, hash_at);
         }
-        let mut prefix_order = (1..=order.len() as u32).collect::<Vec<_>>();
-        sort_index(&mut prefix_order, c, |&left, &right| {
-            let left_row = &cat.rows[order[left as usize - 1]];
-            let right_row = &cat.rows[order[right as usize - 1]];
-            left_row
-                .lower
-                .cmp(&right_row.lower)
-                .then_with(|| left_row.id.cmp(&right_row.id))
-                .then_with(|| left.cmp(&right))
-        })?;
+        let mut prefix_order = Vec::with_capacity(order.len());
+        if let Some(v) = reverse {
+            // Lexical order stays fixed. Only the one-based display positions change.
+            for chunk in v.prefix_order.chunks(4096) {
+                c.check()?;
+                prefix_order.extend(chunk.iter().map(|&p| {
+                    let dirs = dirs as u32;
+                    if p <= dirs {
+                        dirs - p + 1
+                    } else {
+                        len - p + dirs + 1
+                    }
+                }));
+            }
+        } else {
+            prefix_order.extend(1..=len);
+            sort_index(&mut prefix_order, c, |&left, &right| {
+                let left_row = &cat.rows[order[left as usize - 1]];
+                let right_row = &cat.rows[order[right as usize - 1]];
+                left_row
+                    .lower()
+                    .cmp(right_row.lower())
+                    .then_with(|| left_row.id.cmp(&right_row.id))
+                    .then_with(|| left.cmp(&right))
+            })?;
+        }
         let mut prefix_rmq = vec![u32::MAX; prefix_order.len() * 2];
         let leaf_start = prefix_order.len();
         prefix_rmq[leaf_start..].copy_from_slice(&prefix_order);
@@ -873,6 +945,7 @@ impl View {
             bytes,
             unknown_sizes,
             positions: Arc::new(positions),
+            hashes,
             prefix_order: Arc::new(prefix_order),
             prefix_rmq: Arc::new(prefix_rmq),
         })
@@ -896,7 +969,11 @@ impl View {
         })
     }
     pub fn pos(&self, id: &str) -> Option<usize> {
-        self.positions.get(id).copied()
+        self.positions
+            .find(self.hashes.hash_one(id), |&p| {
+                self.catalog.rows[self.order[p as usize - 1]].id == id
+            })
+            .map(|&p| p as usize)
     }
     pub fn locate_prefix(&self, query: &str) -> Option<usize> {
         if query.is_empty() {
@@ -905,7 +982,7 @@ impl View {
         let needle = query.to_lowercase();
         let lower_at = |position: u32| {
             let row = &self.catalog.rows[self.order[position as usize - 1]];
-            row.lower.as_str() < needle.as_str()
+            row.lower() < needle.as_str()
         };
         let start = self
             .prefix_order
@@ -914,7 +991,7 @@ impl View {
         let end = upper.as_ref().map_or(self.prefix_order.len(), |upper| {
             self.prefix_order.partition_point(|&position| {
                 let row = &self.catalog.rows[self.order[position as usize - 1]];
-                row.lower.as_str() < upper.as_str()
+                row.lower() < upper.as_str()
             })
         });
         range_min(&self.prefix_rmq, start, end).map(|position| position as usize)
@@ -1456,7 +1533,7 @@ impl Browser {
             .unwrap_or(self.pos.cursor.min(self.count()));
         self.pos.top = self.pos.top.min(self.count());
         if !self.pos.marked.is_empty() {
-            Arc::make_mut(&mut self.pos.marked).retain(|k| self.view.positions.contains_key(k));
+            Arc::make_mut(&mut self.pos.marked).retain(|k| self.view.pos(k).is_some());
             self.recount();
         }
         if self

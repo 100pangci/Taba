@@ -651,22 +651,20 @@ impl Conflict {
         crate::Language::Chinese.text(self.label_id())
     }
 }
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub index: u32,
     pub path: String,
-    pub raw_path: String,
-    #[serde(rename = "type")]
+    /// SDK spelling when it differs from the display path. Read via raw_path().
+    pub original_path: Option<Box<str>>,
     pub kind: Kind,
     pub size: Option<u64>,
     pub packed_size: Option<u64>,
     pub modified: Option<u64>,
-    #[serde(skip)]
-    pub created: Option<u64>,
-    #[serde(skip)]
-    pub accessed: Option<u64>,
-    pub crc: Option<String>,
-    pub method: String,
+    pub created: Option<std::num::NonZeroU64>,
+    pub accessed: Option<std::num::NonZeroU64>,
+    pub crc: Option<u32>,
+    pub method: std::sync::Arc<str>,
     pub encrypted: bool,
     pub link: bool,
     pub attributes: u32,
@@ -677,7 +675,39 @@ pub enum Kind {
     File,
     Directory,
 }
+impl Serialize for Entry {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut record = serializer.serialize_struct("Entry", 12)?;
+        record.serialize_field("index", &self.index)?;
+        record.serialize_field("path", &self.path)?;
+        record.serialize_field("raw_path", self.raw_path())?;
+        record.serialize_field("type", &self.kind)?;
+        record.serialize_field("size", &self.size)?;
+        record.serialize_field("packed_size", &self.packed_size)?;
+        record.serialize_field("modified", &self.modified)?;
+        record.serialize_field("crc", &self.crc.map(|n| format!("{n:08X}")))?;
+        record.serialize_field("method", self.method.as_ref())?;
+        record.serialize_field("encrypted", &self.encrypted)?;
+        record.serialize_field("link", &self.link)?;
+        record.serialize_field("attributes", &self.attributes)?;
+        record.end()
+    }
+}
 impl Entry {
+    pub fn raw_path(&self) -> &str {
+        self.original_path.as_deref().unwrap_or(&self.path)
+    }
+    // Pin the SDK spelling before applying a different display encoding.
+    pub(crate) fn set_decoded_path(&mut self, path: String) {
+        let old = std::mem::replace(&mut self.path, path);
+        if self.original_path.is_none() && old != self.path {
+            self.original_path = Some(old.into_boxed_str());
+        }
+    }
     pub fn dir(&self) -> bool {
         self.kind == Kind::Directory
     }
