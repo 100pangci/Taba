@@ -603,3 +603,13 @@ bash scripts/isolated-kde.sh "$PWD/.venv/bin/python" -I scripts/verify_gpui_soak
 在 Linux 90×28 PTY 中用单个 text.txt 测试默认 ZIP，从选中输入到提交，旧版与新版均为 F2、Enter，零滚动。100×32 PTY 中同一输入切到 7z 并设置内容密码，旧版点击高级入口、密码输入框、确定，新版点击设置密码、确定。两次均使用 7 个按键、2 次粘贴、零滚动，返回后按 Enter 提交。以系统 7z 独立解出并比对内容。
 
 在创建窗口按帮助快捷键（默认 F1）或点桌面底栏的帮助按钮，可查看翻页、筛选和密码说明。存在错误时 F1 优先显示详情。窄终端的标题栏标明当前页、序号及 Esc 返回方式。
+
+## 大目录交互测量
+
+在私有目录用 `scripts/fixtures.py` 的 `make_zip(path, large_files(n))` 分别生成 100000 和 1000000 项 ZIP。用同一套发行构建参数和引擎，在隔离 KDE 中运行以下命令，每轮换用空输出目录。
+
+```sh
+bash scripts/isolated-kde.sh .venv/bin/python -I scripts/measure_archive_ui.py "$exe" "$zip" "$n" "$out"
+```
+
+从 XTEST 按键到新布局按 4 ms 间隔采样。启动包含测试框架的窗口激活和轮询。排序验证末项移至目录后的第二行。filter_ms 是 F3 递归查找 099998 到只剩一行，不能当作当前目录过滤或纯字符串匹配时间。initial、opened、sorted、found 分别记录初始目录、打开、排序和查找后的 Linux 进程数据。VmHWM 是截至该点的累计 RSS 峰值，单位 KiB。CPU 时间单位为系统时钟滴答。
