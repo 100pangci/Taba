@@ -1366,8 +1366,44 @@ impl Browser {
         self.back.retain(|loc| outside(&loc.place.source));
         self.forward.retain(|loc| outside(&loc.place.source));
         self.encodings.retain(|key, _| outside(&key.source));
+        self.sorts.retain(|(path, _), _| outside(path));
         self.archive_stamps.retain(|path, _| outside(path));
         self.disk_roots.retain(|path, _| outside(path));
+    }
+    fn prune_metadata(&mut self) {
+        // Allow slack above history + saved positions + recent + current.
+        // A nested archive can depend on a decoder at every parent layer.
+        const LIMIT: usize = 320;
+        if self.disk_roots.len() + self.archive_stamps.len() <= LIMIT
+            && self.sorts.len() <= LIMIT
+            && self.encodings.len() <= LIMIT * MAX_LAYERS
+        {
+            return;
+        }
+        let mut sources = HashSet::new();
+        let mut visited = HashSet::new();
+        let mut layers = HashSet::new();
+        for place in self
+            .back
+            .iter()
+            .chain(&self.forward)
+            .chain(self.memory.keys())
+            .map(|loc| &loc.place)
+            .chain(self.recent.iter().map(|(p, _)| p))
+            .chain(std::iter::once(&self.view.location.place))
+        {
+            sources.insert(&place.source);
+            visited.insert((&place.source, place.chain.as_slice()));
+            for depth in 0..=place.chain.len() {
+                layers.insert((&place.source, &place.chain[..depth]));
+            }
+        }
+        self.disk_roots.retain(|path, _| sources.contains(path));
+        self.archive_stamps.retain(|path, _| sources.contains(path));
+        self.sorts
+            .retain(|(path, chain), _| visited.contains(&(path, chain.as_slice())));
+        self.encodings
+            .retain(|key, _| layers.contains(&(&key.source, key.chain.as_slice())));
     }
     fn preserve_decoded_refresh(&self, view: &View, travel: Travel) -> Option<View> {
         if travel != Travel::Refresh
@@ -1537,6 +1573,7 @@ impl Browser {
                 cursor: usize::from(self.count() > 0),
                 ..Position::default()
             });
+        self.prune_metadata();
         let preferred = locate.as_ref().or(self.pos.current.as_ref());
         self.pos.cursor = preferred
             .and_then(|v| self.view.pos(v))
@@ -1820,5 +1857,36 @@ impl Scope {
             Self::Archive => "form.archive",
             Self::Resolve(policy) => policy.label(),
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn changing_sources_retires_metadata_but_keeps_parent_decoders() {
+        let mut browser = Browser::default();
+        for n in 0..1000 {
+            let source = PathBuf::from(format!("archive-{n}.zip"));
+            browser.disk_roots.insert(source.clone(), DiskRoot(n));
+            browser
+                .sorts
+                .insert((source.clone(), vec![]), Sort::default());
+            let mut place = Place::disk(&source);
+            place.chain.push("inner.zip".into());
+            browser.remember_encodings(&place, vec!["gbk".into(), "cp932".into()]);
+            browser.view.location.place = place;
+            browser.prune_metadata();
+        }
+        assert!(browser.disk_roots.len() <= 320);
+        assert!(browser.sorts.len() <= 320);
+        assert!(browser.encodings.len() <= 640);
+        assert_eq!(browser.encodings_for(browser.place()).len(), 2);
+        assert!(
+            browser
+                .encodings_for(&Place::disk("archive-0.zip"))
+                .is_empty()
+        );
     }
 }
